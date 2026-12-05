@@ -1265,6 +1265,9 @@ type envVarRequest struct {
 	Value    string `json:"value"`
 	IsSecret bool   `json:"isSecret"`
 	IsBuild  bool   `json:"isBuild"`
+	// KeepValue leaves the stored value untouched, for edits that only change
+	// the secret/build flags from the Normal view.
+	KeepValue bool `json:"keepValue"`
 }
 
 func (s *Server) upsertEnvVar(w http.ResponseWriter, r *http.Request) {
@@ -1278,11 +1281,26 @@ func (s *Server) upsertEnvVar(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "key is required")
 		return
 	}
-
-	sealed, err := s.auth.Seal(req.Value)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if !envKeyPattern.MatchString(key) {
+		writeError(w, http.StatusBadRequest, "invalid key: use letters, digits and underscores, starting with a letter or underscore")
 		return
+	}
+
+	sealed := ""
+	if req.KeepValue && req.Value == "" {
+		existing, err := s.store.Applications.EnvVarByKey(r.Context(), db.TargetApplication, chi.URLParam(r, "id"), key, req.IsBuild)
+		if err != nil {
+			mapError(w, err)
+			return
+		}
+		sealed = existing.ValueEnc
+	} else {
+		var err error
+		sealed, err = s.auth.Seal(req.Value)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
 	}
 	variable := &db.EnvVar{
 		ID:       db.NewID(),

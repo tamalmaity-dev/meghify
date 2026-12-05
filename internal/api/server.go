@@ -239,6 +239,10 @@ func (s *Server) Router() http.Handler {
 
 				r.Put("/{id}/env", s.upsertEnvVar)
 				r.Delete("/env/{envID}", s.deleteEnvVar)
+				// Raw .env text round-trips values, so it stays admin-only
+				// while the values-hidden list above is member-readable.
+				r.Get("/{id}/env/raw", s.getEnvRaw)
+				r.Put("/{id}/env/raw", s.putEnvRaw)
 
 				r.Post("/{id}/volumes", s.createVolume)
 				r.Delete("/volumes/{volumeID}", s.deleteVolume)

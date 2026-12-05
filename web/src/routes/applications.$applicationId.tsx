@@ -34,6 +34,7 @@ import { useSession } from "@/lib/session";
 import { PageHeader } from "@/components/app-shell";
 import { XTerminal } from "@/components/terminal";
 import { ApplicationResourceGuardCard } from "@/components/resource-guard";
+import { EnvPanel } from "@/components/env-panel";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
@@ -2035,104 +2036,6 @@ function RuntimeLogs({ applicationId, running }: { applicationId: string; runnin
         </pre>
       </CardContent>
     </Card>
-  );
-}
-
-function EnvPanel({ applicationId, vars }: { applicationId: string; vars: EnvVar[] }) {
-  const [key, setKey] = useState("");
-  const [value, setValue] = useState("");
-  const [isSecret, setIsSecret] = useState(false);
-  const queryClient = useQueryClient();
-
-  const save = useMutation({
-    mutationFn: () => api.put(`/applications/${applicationId}/env`, { key, value, isSecret }),
-    onSuccess: async () => {
-      setKey("");
-      setValue("");
-      await queryClient.invalidateQueries({ queryKey: ["env", applicationId] });
-    },
-  });
-
-  return (
-    <div className="grid gap-3 lg:grid-cols-[1fr_320px]">
-      <Card>
-        <CardHeader>
-          <CardTitle>Variables</CardTitle>
-        </CardHeader>
-        <CardContent className="p-0">
-          <Table
-            head={
-              <>
-                <Th>Key</Th>
-                <Th>Secret</Th>
-                <Th>Scope</Th>
-              </>
-            }
-          >
-            {vars.map((variable) => (
-              <Tr key={variable.id}>
-                <Td className="font-mono text-[12px] text-ink">{variable.key}</Td>
-                <Td className="text-muted">{variable.isSecret ? "yes" : "no"}</Td>
-                <Td className="text-muted">
-                  {variable.isBuild ? "build" : "runtime"}
-                </Td>
-              </Tr>
-            ))}
-            {vars.length === 0 && (
-              <tr>
-                <td colSpan={3} className="px-4 py-8 text-center text-[12px] text-muted">
-                  No environment variables configured yet.
-                </td>
-              </tr>
-            )}
-          </Table>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Add variable</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div>
-            <Label htmlFor="env-key">Key</Label>
-            <Input
-              id="env-key"
-              value={key}
-              onChange={(event) => setKey(event.target.value)}
-              placeholder="DATABASE_URL"
-              className="font-mono text-[12px]"
-            />
-          </div>
-          <div>
-            <Label htmlFor="env-value">Value</Label>
-            <Input
-              id="env-value"
-              value={value}
-              onChange={(event) => setValue(event.target.value)}
-              type={isSecret ? "password" : "text"}
-              className="font-mono text-[12px]"
-            />
-          </div>
-          <label className="flex items-center gap-2 text-[12px] text-ink">
-            <input
-              type="checkbox"
-              checked={isSecret}
-              onChange={(event) => setIsSecret(event.target.checked)}
-            />
-            Store encrypted
-          </label>
-          <Button
-            variant="primary"
-            className="w-full"
-            disabled={!key.trim()}
-            onClick={() => save.mutate()}
-          >
-            Save variable
-          </Button>
-        </CardContent>
-      </Card>
-    </div>
   );
 }
 

@@ -382,6 +382,59 @@ func (r *AppRepo) EnvVarsByTarget(ctx context.Context, target, targetID string) 
 	return out, rows.Err()
 }
 
+// EnvVarByKey returns one variable by key and scope. Build and runtime rows
+// share a key namespace, so both parts are needed to pick one.
+func (r *AppRepo) EnvVarByKey(ctx context.Context, target, targetID, key string, isBuild bool) (*EnvVar, error) {
+	var v EnvVar
+	var createdAt string
+	err := r.db.QueryRowContext(ctx,
+		`SELECT id, target, target_id, key, value_enc, is_secret, is_build, created_at
+		   FROM env_vars WHERE target = ? AND target_id = ? AND key = ? AND is_build = ?`,
+		target, targetID, key, isBuild).Scan(
+		&v.ID, &v.Target, &v.TargetID, &v.Key, &v.ValueEnc, &v.IsSecret, &v.IsBuild, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	v.CreatedAt = Parse(createdAt)
+	return &v, nil
+}
+
+// ReplaceEnvVars swaps the whole variable set for a resource in one
+// transaction, so a raw-text save either lands completely or not at all.
+func (r *AppRepo) ReplaceEnvVars(ctx context.Context, target, targetID string, vars []*EnvVar) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM env_vars WHERE target = ? AND target_id = ?`, target, targetID); err != nil {
+		return fmt.Errorf("clear env vars: %w", err)
+	}
+	now := Text(time.Now().UTC())
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO env_vars (id, target, target_id, key, value_enc, is_secret, is_build, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+	for _, v := range vars {
+		if _, err := stmt.ExecContext(ctx,
+			v.ID, target, targetID, v.Key, v.ValueEnc, v.IsSecret, v.IsBuild, now); err != nil {
+			return fmt.Errorf("insert env var %s: %w", v.Key, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("replace env vars: %w", err)
+	}
+	return nil
+}
+
 // DeleteEnvVar removes a single variable.
 func (r *AppRepo) DeleteEnvVar(ctx context.Context, id string) error {
 	res, err := r.db.ExecContext(ctx, `DELETE FROM env_vars WHERE id = ?`, id)
