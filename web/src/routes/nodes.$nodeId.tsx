@@ -11,6 +11,7 @@ import {
   ShieldCheck,
   TerminalSquare,
   Trash2,
+  Wrench,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -26,6 +27,7 @@ import { SystemMetrics } from "@/components/system-metrics";
 import { DockerCleanupPanel } from "@/components/docker-cleanup";
 import { ResourceGuardPanel } from "@/components/resource-guard";
 import { MalwareScanPanel } from "@/components/malware-scan";
+import { PatchingPanel } from "@/components/patching-panel";
 import { cn } from "@/lib/utils";
 import type { Node } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
@@ -39,6 +41,7 @@ const SECTIONS = [
   { key: "docker", label: "Docker cleanup", icon: HardDrive },
   { key: "guard", label: "Resource protection", icon: ShieldCheck },
   { key: "security", label: "Malware scan", icon: Bug },
+  { key: "patching", label: "Patching", icon: Wrench },
   { key: "danger", label: "Danger zone", icon: ShieldAlert },
 ] as const;
 
@@ -79,7 +82,10 @@ export function NodeDetailPage() {
 
   useEffect(() => {
     if (
-      (section === "docker" || section === "guard" || section === "security") &&
+      (section === "docker" ||
+        section === "guard" ||
+        section === "security" ||
+        section === "patching") &&
       node.data &&
       node.data.id !== LOCAL_NODE_ID
     ) {
@@ -144,7 +150,11 @@ export function NodeDetailPage() {
   const sections = isLocal
     ? SECTIONS
     : SECTIONS.filter(
-        (item) => item.key !== "docker" && item.key !== "guard" && item.key !== "security",
+        (item) =>
+          item.key !== "docker" &&
+          item.key !== "guard" &&
+          item.key !== "security" &&
+          item.key !== "patching",
       );
   const ready = server.status === "online";
   const protocol = window.location.protocol === "https:" ? "wss" : "ws";
@@ -405,6 +415,8 @@ export function NodeDetailPage() {
           {section === "guard" && isLocal && <ResourceGuardPanel />}
 
           {section === "security" && isLocal && <MalwareScanPanel />}
+
+          {section === "patching" && isLocal && <PatchingPanel />}
 
           {section === "danger" && (
             <Card className={isLocal ? undefined : "border-danger/30"}>

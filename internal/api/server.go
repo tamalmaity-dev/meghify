@@ -312,6 +312,17 @@ func (s *Server) Router() http.Handler {
 			r.Delete("/scans/{id}", s.deleteMalwareScan)
 		})
 
+		// OS package patching for the local server.
+		r.Route("/patching", func(r chi.Router) {
+			r.Use(s.authMW.RequireAdmin)
+			r.Get("/status", s.patchStatus)
+			r.Put("/settings", s.updatePatchSettings)
+			r.Post("/check", s.startPatchCheck)
+			r.Post("/apply", s.startPatchApply)
+			r.Get("/runs", s.listPatchRuns)
+			r.Get("/runs/{id}", s.getPatchRun)
+		})
+
 		r.Route("/deployments", func(r chi.Router) {
 			r.Get("/{id}", s.getDeployment)
 			r.Get("/{id}/logs", s.deploymentLogs)

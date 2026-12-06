@@ -280,6 +280,47 @@ export interface MalwareScanDetail {
   warnings: string[];
 }
 
+export interface PackageUpdate {
+  name: string;
+  currentVersion: string;
+  newVersion: string;
+  security: boolean;
+}
+
+export interface PatchSettings {
+  manager: string;
+  checkFrequency: string;
+  autoSecurity: boolean;
+  maintenanceWindow: string;
+  packages: PackageUpdate[];
+  heldBack: PackageUpdate[];
+  lastCheckedAt?: string;
+  updatedAt: string;
+}
+
+export interface PatchRun {
+  id: string;
+  kind: string;
+  status: string;
+  trigger: string;
+  packages: string[];
+  startedAt: string;
+  finishedAt?: string;
+  durationMs: number;
+  updatesFound: number;
+  appliedCount: number;
+  outputTail?: string;
+  error?: string;
+}
+
+export interface PatchStatus {
+  settings: PatchSettings;
+  manager: string;
+  autoSecuritySupported: boolean;
+  running: PatchRun | null;
+  lastRun: PatchRun | null;
+}
+
 export interface Domain {
   id: string;
   applicationId: string;

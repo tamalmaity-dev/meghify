@@ -24,6 +24,7 @@ type Store struct {
 	DockerCleanup *DockerCleanupRepo
 	ResourceGuard *ResourceGuardRepo
 	MalwareScans  *MalwareScanRepo
+	Patching      *PatchRepo
 }
 
 // OpenStore builds a Store from an already opened handle.
@@ -41,6 +42,7 @@ func OpenStore(handle *sql.DB) *Store {
 		DockerCleanup: &DockerCleanupRepo{db: handle},
 		ResourceGuard: &ResourceGuardRepo{db: handle},
 		MalwareScans:  &MalwareScanRepo{db: handle},
+		Patching:      &PatchRepo{db: handle},
 	}
 }
 

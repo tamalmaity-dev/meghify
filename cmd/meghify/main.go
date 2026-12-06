@@ -28,6 +28,7 @@ import (
 	"github.com/tamalmaity-dev/meghify/internal/github"
 	"github.com/tamalmaity-dev/meghify/internal/jobs"
 	"github.com/tamalmaity-dev/meghify/internal/node"
+	"github.com/tamalmaity-dev/meghify/internal/patching"
 	"github.com/tamalmaity-dev/meghify/internal/realtime"
 	"github.com/tamalmaity-dev/meghify/internal/resourceguard"
 	"github.com/tamalmaity-dev/meghify/internal/version"
@@ -250,6 +251,12 @@ func run() error {
 	} else if stale > 0 {
 		logger.Warn("closed interrupted malware scans", "runs", stale)
 	}
+	if stale, err := store.Patching.FailRunningRuns(recoverCtx,
+		"panel restarted before this patch operation finished"); err != nil {
+		logger.Warn("could not close interrupted patch runs", "error", err)
+	} else if stale > 0 {
+		logger.Warn("closed interrupted patch runs", "runs", stale)
+	}
 	recoverDone()
 
 	// The sandbox is only needed while a build is running. Reconcile left no
@@ -381,6 +388,12 @@ func registerJobs(
 	})
 	runner.RegisterCronFunc("@every 1m", func(ctx context.Context) {
 		scheduleDockerCleanup(ctx, store, logger)
+	})
+	// OS patching: due refresh checks and the nightly automatic
+	// security-update window are evaluated every minute (cheap no-ops when
+	// nothing is due or a run is already active).
+	runner.RegisterCronFunc("@every 1m", func(ctx context.Context) {
+		patching.MaybeScheduled(ctx, store, logger)
 	})
 	if cfg.BuildSandboxIdle > 0 {
 		runner.RegisterCronFunc("@every 5m", func(ctx context.Context) {
