@@ -244,6 +244,12 @@ func run() error {
 	} else if stale > 0 {
 		logger.Warn("closed interrupted docker cleanup runs", "runs", stale)
 	}
+	if stale, err := store.MalwareScans.FailRunningScans(recoverCtx,
+		"panel restarted before this scan finished"); err != nil {
+		logger.Warn("could not close interrupted malware scans", "error", err)
+	} else if stale > 0 {
+		logger.Warn("closed interrupted malware scans", "runs", stale)
+	}
 	recoverDone()
 
 	// The sandbox is only needed while a build is running. Reconcile left no

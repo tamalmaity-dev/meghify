@@ -41,6 +41,28 @@ export interface UpdateStatus {
   applyBlockedReason?: string;
 }
 
+/** Progress snapshot written by the `meghify update` CLI (see /update/status). */
+export interface UpdateProgress {
+  status:
+    | "idle"
+    | "downloading"
+    | "extracting"
+    | "installing"
+    | "restarting"
+    | "healthcheck"
+    | "building"
+    | "done"
+    | "failed"
+    | string;
+  /** 0-100, or -1 when the download size is unknown. */
+  percent: number;
+  message?: string;
+  fromVersion?: string;
+  toVersion?: string;
+  updatedAt?: string;
+  stale?: boolean;
+}
+
 export interface Project {
   id: string;
   name: string;
@@ -220,6 +242,42 @@ export interface EnvVar {
   isSecret: boolean;
   isBuild: boolean;
   createdAt: string;
+}
+
+export type MalwareSeverity = "critical" | "high" | "medium" | "low" | "info";
+
+export interface MalwareFinding {
+  category: string;
+  severity: MalwareSeverity;
+  title: string;
+  detail: string;
+  path?: string;
+  evidence?: string;
+  recommendation?: string;
+}
+
+export interface MalwareScan {
+  id: string;
+  status: string;
+  trigger: string;
+  scope: string;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs: number;
+  filesScanned: number;
+  findingsCount: number;
+  criticalCount: number;
+  highCount: number;
+  mediumCount: number;
+  lowCount: number;
+  infoCount: number;
+  error?: string;
+}
+
+export interface MalwareScanDetail {
+  scan: MalwareScan;
+  findings: MalwareFinding[];
+  warnings: string[];
 }
 
 export interface Domain {

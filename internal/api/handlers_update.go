@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tamalmaity-dev/meghify/internal/updateprogress"
 	"github.com/tamalmaity-dev/meghify/internal/version"
 )
 
@@ -263,6 +264,16 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Seed the progress file so Settings shows a bar immediately; the CLI
+	// overwrites it with real percentages as it downloads.
+	_ = updateprogress.Write(updateprogress.State{
+		Status:      updateprogress.StatusDownloading,
+		Percent:     5,
+		Message:     "Starting the updater…",
+		FromVersion: status.Current,
+		ToVersion:   status.Latest,
+	})
+
 	markUpdateStarted()
 	s.audit(r.Context(), r, "update.apply", "panel", "panel", map[string]any{
 		"from": status.Current,
@@ -273,6 +284,35 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		"from":    status.Current,
 		"to":      status.Latest,
 		"message": "Updating to " + status.Latest + ". The panel restarts when the new binary is in place.",
+	})
+}
+
+// updateProgress reports the CLI updater's latest snapshot for Settings'
+// progress bar. A missing or stale snapshot reads as idle; the browser also
+// watches /api/version, which is how it notices the restart completed.
+func (s *Server) updateProgress(w http.ResponseWriter, r *http.Request) {
+	state, ok := updateprogress.Read()
+	if !ok {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":  updateprogress.StatusIdle,
+			"percent": -1,
+			"stale":   true,
+		})
+		return
+	}
+	stale := state.Stale(time.Now())
+	status := state.Status
+	if stale {
+		status = updateprogress.StatusIdle
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":      status,
+		"percent":     state.Percent,
+		"message":     state.Message,
+		"fromVersion": state.FromVersion,
+		"toVersion":   state.ToVersion,
+		"updatedAt":   state.UpdatedAt,
+		"stale":       stale,
 	})
 }
 

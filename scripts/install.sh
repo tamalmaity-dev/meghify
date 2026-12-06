@@ -121,6 +121,41 @@ fetch() { # fetch <url> <dest>; curl preferred, wget as fallback
   fi
 }
 
+# Self-update progress for the panel's Settings page: while an update runs,
+# each phase is published to $PANEL_DIR/update-status.json (atomically, via
+# tmp + mv) and the panel renders it as a progress bar. Percent -1 means the
+# download size is unknown and the bar is indeterminate.
+UPD_FROM=""; UPD_TO=""
+upd_status() { # <status> <percent> <message>
+  local tmp="${PANEL_DIR}/.update-status.tmp.$$"
+  printf '{"status":"%s","percent":%s,"message":"%s","fromVersion":"%s","toVersion":"%s","updatedAt":"%s"}\n' \
+    "$1" "$2" "$3" "$UPD_FROM" "$UPD_TO" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$tmp" 2>/dev/null \
+    && mv -f "$tmp" "${PANEL_DIR}/update-status.json" 2>/dev/null || true
+}
+fetch_progress() { # <url> <dest> — download while reporting progress (10–60%)
+  local url="$1" dest="$2" total="" pid="" size="" pct=10
+  if command -v curl >/dev/null 2>&1; then
+    total="$(curl -fsSLI "$url" 2>/dev/null | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}')"
+    curl -fsSL "$url" -o "$dest" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+      if [[ -n "$total" && "$total" != "0" && -f "$dest" ]]; then
+        size="$(stat -c%s "$dest" 2>/dev/null || echo 0)"
+        pct=$(( 10 + 50 * size / total ))
+        if (( pct > 60 )); then pct=60; fi
+        upd_status downloading "$pct" "Downloading Meghify ${UPD_TO}…"
+      else
+        upd_status downloading -1 "Downloading Meghify ${UPD_TO}…"
+      fi
+      sleep 1
+    done
+    wait "$pid" || return 1
+  else
+    upd_status downloading -1 "Downloading Meghify ${UPD_TO}…"
+    wget -qO "$dest" "$url"
+  fi
+}
+
 api_get() { fetch "$1" /dev/stdout 2>/dev/null || true; }
 
 # ---------------------------------------------------------------------------
@@ -238,11 +273,12 @@ fetch_release() { # fetch_release <tag> <arch> — extracts meghify.new into
                   # can fall back to a source build
   local tag="$1" name="$2" stage
   stage="$(mktemp -d /tmp/meghify-rel.XXXXXX)"
-  if ! fetch "${REPO_URL}/releases/download/${tag}/meghify-linux-${name}.tar.gz" \
+  if ! fetch_progress "${REPO_URL}/releases/download/${tag}/meghify-linux-${name}.tar.gz" \
     "$stage/rel.tar.gz"; then
     rm -rf "$stage"
     return 1
   fi
+  upd_status extracting 65 "Extracting Meghify ${tag}…"
   if ! tar -xzf "$stage/rel.tar.gz" -C "$stage"; then
     rm -rf "$stage"
     return 1
@@ -272,18 +308,22 @@ wait_healthy() { # wait_healthy — returns non-zero on timeout
 }
 
 swap_and_check() { # binary swap with rollback — used by --update
+  upd_status installing 75 "Installing Meghify ${UPD_TO}…"
   chmod +x "$PANEL_DIR/meghify.new"
   if [[ -f "$PANEL_DIR/meghify" ]]; then
     mv -f "$PANEL_DIR/meghify" "$PANEL_DIR/meghify.old"
   fi
   mv -f "$PANEL_DIR/meghify.new" "$PANEL_DIR/meghify"
+  upd_status restarting 85 "Restarting the panel…"
   if [[ -f /etc/systemd/system/meghify.service ]]; then
     systemctl restart meghify
   else
     systemctl enable --now meghify >/dev/null 2>&1 || systemctl start meghify
   fi
+  upd_status healthcheck 93 "Waiting for the panel to come back…"
   if wait_healthy; then
     rm -f "$PANEL_DIR/meghify.old"
+    upd_status done 100 "Updated to ${UPD_TO}"
     return 0
   fi
   if [[ -f "$PANEL_DIR/meghify.old" ]]; then
@@ -291,6 +331,7 @@ swap_and_check() { # binary swap with rollback — used by --update
     mv -f "$PANEL_DIR/meghify.old" "$PANEL_DIR/meghify"
     systemctl restart meghify 2>/dev/null || true
   fi
+  upd_status failed 100 "The new release failed its health check — the previous version is back"
   return 1
 }
 
@@ -493,6 +534,8 @@ do_update() {
   current="$(installed_version)"
   current="${current#v}"
   if [[ -n "$current" && "$current" == "$latest_nv" ]]; then
+    UPD_TO="$latest"; UPD_FROM="$current"
+    upd_status done 100 "Already on the newest release (${latest})"
     ok "already on the newest release (${latest})"
     exit 0
   fi
@@ -504,9 +547,12 @@ do_update() {
   if [[ -z "$arch" ]]; then
     die "unsupported architecture: $(uname -m) (want amd64, arm64 or armv7)"
   fi
+  UPD_TO="$latest"; UPD_FROM="$current"
+  upd_status downloading 5 "Downloading Meghify ${latest}…"
   if [[ -f /etc/systemd/system/meghify.service ]]; then
     say "updating to ${latest} (release binary)"
     if ! fetch_release "$latest" "$arch"; then
+      upd_status failed 100 "Could not download the release tarball for ${latest}"
       die "could not download the release tarball for ${latest} (${arch})"
     fi
     if swap_and_check; then
@@ -519,12 +565,15 @@ do_update() {
     rm -rf "$PANEL_DIR/repo"
     local stage src_root
     stage="$(mktemp -d /tmp/meghify-src.XXXXXX)"
-    if ! fetch "${REPO_URL}/archive/refs/tags/${latest}.tar.gz" "$stage/src.tar.gz"; then
+    if ! fetch_progress "${REPO_URL}/archive/refs/tags/${latest}.tar.gz" "$stage/src.tar.gz"; then
       rm -rf "$stage"
+      upd_status failed 100 "Could not download the ${latest} source archive"
       die "could not download the ${latest} source archive"
     fi
+    upd_status extracting 65 "Extracting Meghify ${latest}…"
     if ! tar -xzf "$stage/src.tar.gz" -C "$stage"; then
       rm -rf "$stage"
+      upd_status failed 100 "The ${latest} source archive is corrupted"
       die "the ${latest} source archive is corrupted"
     fi
     src_root="$(find "$stage" -mindepth 1 -maxdepth 1 -type d | head -n1)"
@@ -532,14 +581,18 @@ do_update() {
     mv "$src_root" "$PANEL_DIR/repo"
     rm -rf "$stage"
     say "building and starting the updated stack (a few minutes)"
+    upd_status building 80 "Building the updated stack…"
     if (( VERBOSE )); then
       dc up -d --build || die "compose rebuild failed — see the output above"
     else
       out="$(dc up -d --build 2>&1)" || { printf '%s\n' "$out" | tail -30 >&2; die "compose rebuild failed — re-run with --verbose for the full log"; }
     fi
+    upd_status healthcheck 93 "Waiting for the panel to come back…"
     if wait_compose_rebuild; then
+      upd_status done 100 "Updated to ${latest}"
       ok "updated to ${latest}"
     else
+      upd_status failed 100 "The rebuilt stack did not become healthy in time"
       die "the rebuilt stack did not become healthy in time — check: docker compose -p meghify logs"
     fi
   else
@@ -984,6 +1037,41 @@ fetch() { # fetch <url> <dest>
   fi
 }
 fetch_txt() { fetch "$1" /dev/stdout 2>/dev/null || true; }
+
+# Self-update progress for the panel's Settings page: while `meghify update`
+# runs, each phase is published to $DIR/update-status.json (atomically, via
+# tmp + mv) and the panel renders it as a progress bar. Percent -1 means the
+# download size is unknown and the bar is indeterminate.
+UPD_FROM=""; UPD_TO=""
+upd_status() { # <status> <percent> <message>
+  upd_tmp="${DIR}/.update-status.tmp.$$"
+  printf '{"status":"%s","percent":%s,"message":"%s","fromVersion":"%s","toVersion":"%s","updatedAt":"%s"}\n' \
+    "$1" "$2" "$3" "$UPD_FROM" "$UPD_TO" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$upd_tmp" 2>/dev/null \
+    && mv -f "$upd_tmp" "${DIR}/update-status.json" 2>/dev/null || true
+}
+fetch_progress() { # <url> <dest> — download while reporting progress (10–60%)
+  local url="$1" dest="$2" total="" pid="" size="" pct=10
+  if command -v curl >/dev/null 2>&1; then
+    total="$(curl -fsSLI "$url" 2>/dev/null | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}')"
+    curl -fsSL "$url" -o "$dest" &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+      if [[ -n "$total" && "$total" != "0" && -f "$dest" ]]; then
+        size="$(stat -c%s "$dest" 2>/dev/null || echo 0)"
+        pct=$(( 10 + 50 * size / total ))
+        if (( pct > 60 )); then pct=60; fi
+        upd_status downloading "$pct" "Downloading Meghify ${UPD_TO}…"
+      else
+        upd_status downloading -1 "Downloading Meghify ${UPD_TO}…"
+      fi
+      sleep 1
+    done
+    wait "$pid" || return 1
+  else
+    upd_status downloading -1 "Downloading Meghify ${UPD_TO}…"
+    wget -qO "$dest" "$url"
+  fi
+}
 ver_ge() { printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1 | grep -qx "$2"; }
 env_get() { sed -n "s/^${2}=//p" "$1" 2>/dev/null | tail -n1 | tr -d '\r'; }
 
@@ -1129,20 +1217,25 @@ purge_meghify_docker() {
 swap_and_check() { # swap_and_check <tag> — binary swap with rollback (systemd)
   local tag="$1" stage
   stage="$(mktemp -d /tmp/meghify-rel.XXXXXX)"
-  fetch "${REPO}/releases/download/${tag}/meghify-linux-$(arch_name).tar.gz" "$stage/rel.tar.gz"
+  fetch_progress "${REPO}/releases/download/${tag}/meghify-linux-$(arch_name).tar.gz" "$stage/rel.tar.gz"
+  upd_status extracting 65 "Extracting Meghify ${tag}…"
   tar -xzf "$stage/rel.tar.gz" -C "$stage"
   if [[ ! -f "$stage/meghify" ]]; then
     echo "release archive is malformed (no meghify binary)" >&2
+    upd_status failed 100 "The release archive for ${tag} is malformed"
     rm -rf "$stage"
     return 1
   fi
   chmod +x "$stage/meghify"
+  upd_status installing 75 "Installing Meghify ${tag}…"
   if [[ -f "$DIR/meghify" ]]; then
     mv -f "$DIR/meghify" "$DIR/meghify.old"
   fi
   mv -f "$stage/meghify" "$DIR/meghify"
   rm -rf "$stage"
+  upd_status restarting 85 "Restarting the panel…"
   systemctl restart meghify
+  upd_status healthcheck 93 "Waiting for the panel to come back…"
   local deadline=$((SECONDS + 90))
   until health; do
     if (( SECONDS >= deadline )); then
@@ -1150,11 +1243,13 @@ swap_and_check() { # swap_and_check <tag> — binary swap with rollback (systemd
         mv -f "$DIR/meghify.old" "$DIR/meghify"
         systemctl restart meghify 2>/dev/null || true
       fi
+      upd_status failed 100 "The new release failed its health check — the previous version is back"
       return 1
     fi
     sleep 2
   done
   rm -f "$DIR/meghify.old"
+  upd_status done 100 "Updated to ${tag}"
 }
 
 cmd="${1:-help}"; shift 2>/dev/null || true
@@ -1222,8 +1317,11 @@ case "$cmd" in
       fi
       exit 0
     fi
+    UPD_TO="$lt"; UPD_FROM="$cur"
+    upd_status downloading 5 "Downloading Meghify ${lt}…"
     if serviced; then
       if [[ -n "$cur" && "$cur" == "$lt_nv" ]]; then
+        upd_status done 100 "Already on the newest release (${lt})"
         echo "already on the newest release (${lt})"
         exit 0
       fi
@@ -1237,21 +1335,26 @@ case "$cmd" in
       echo "==> re-downloading the source (${lt})"
       rm -rf "$DIR/repo"
       STAGE="$(mktemp -d /tmp/meghify-src.XXXXXX)"
-      fetch "${REPO}/archive/refs/tags/${lt}.tar.gz" "$STAGE/src.tar.gz"
+      fetch_progress "${REPO}/archive/refs/tags/${lt}.tar.gz" "$STAGE/src.tar.gz"
+      upd_status extracting 65 "Extracting Meghify ${lt}…"
       tar -xzf "$STAGE/src.tar.gz" -C "$STAGE"
       SRC="$(find "$STAGE" -mindepth 1 -maxdepth 1 -type d | head -n1)"
       mv "$SRC" "$DIR/repo"
       rm -rf "$STAGE"
       echo "==> building and starting the updated stack (a few minutes)"
+      upd_status building 80 "Building the updated stack…"
       dc up -d --build
+      upd_status healthcheck 93 "Waiting for the panel to come back…"
       deadline=$((SECONDS + 120))
       until health; do
         if (( SECONDS >= deadline )); then
+          upd_status failed 100 "The rebuilt stack did not become healthy in time"
           echo "the rebuilt stack did not become healthy in time (docker compose -p meghify logs)" >&2
           exit 1
         fi
         sleep 2
       done
+      upd_status done 100 "Updated to ${lt}"
       echo "updated to ${lt}"
     else
       echo "unknown install layout in ${DIR}" >&2

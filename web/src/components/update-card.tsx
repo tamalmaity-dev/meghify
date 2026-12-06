@@ -2,16 +2,19 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   ArrowUpCircle,
+  Check,
   CheckCircle2,
   Copy,
   ExternalLink,
+  Loader2,
   RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import type { UpdateStatus } from "@/lib/types";
+import { cn } from "@/lib/utils";
+import type { UpdateProgress, UpdateStatus } from "@/lib/types";
 
 async function copyCommand() {
   try {
@@ -27,6 +30,32 @@ interface ApplyResponse {
   from: string;
   to: string;
   message: string;
+}
+
+/** The four phases shown while `meghify update` runs. */
+const UPDATE_STEPS = [
+  { key: "downloading", label: "Downloading" },
+  { key: "installing", label: "Installing" },
+  { key: "restarting", label: "Restarting" },
+  { key: "finishing", label: "Finishing" },
+] as const;
+
+function updateStepIndex(status: string | undefined): number {
+  switch (status) {
+    case "downloading":
+      return 0;
+    case "extracting":
+    case "installing":
+    case "building":
+      return 1;
+    case "restarting":
+      return 2;
+    case "healthcheck":
+    case "done":
+      return 3;
+    default:
+      return 0;
+  }
 }
 
 export function UpdateCard({
@@ -74,6 +103,21 @@ export function UpdateCard({
     retry: 1,
   });
 
+  // Live progress from the CLI updater (download %, phase, restart). Polls
+  // fail while the panel restarts — that failure is itself the signal for
+  // the "Restarting" step.
+  const progress = useQuery({
+    queryKey: ["update-status", updatingTo],
+    queryFn: () => api.get<UpdateProgress>("/update/status"),
+    enabled: updatingTo !== null,
+    refetchInterval: 1_500,
+    retry: false,
+  });
+  const upd = progress.data && !progress.data.stale ? progress.data : null;
+  const unreachable = progress.isError;
+  const stepIndex = unreachable ? 2 : updateStepIndex(upd?.status);
+  const percent = upd && upd.percent >= 0 ? upd.percent : -1;
+
   const status = update.data;
   const current = status?.current ?? currentVersion ?? "dev";
   const dev = current === "" || current === "dev" || current === "unknown";
@@ -89,6 +133,12 @@ export function UpdateCard({
       window.location.reload();
     }
   }, [updatingTo, versionPoll.data, current]);
+
+  useEffect(() => {
+    if (!updatingTo || upd?.status !== "failed") return;
+    toast.error(upd.message ?? "The update failed — the previous version is back.");
+    setUpdatingTo(null);
+  }, [updatingTo, upd]);
 
   useEffect(() => {
     if (!updatingTo) return;
@@ -147,10 +197,62 @@ export function UpdateCard({
             </p>
 
             {updatingTo ? (
-              <p className="flex items-center gap-1.5 text-muted">
-                <RefreshCw className="h-3.5 w-3.5 animate-spin text-brand" />
-                Updating to {updatingTo}… the panel restarts and this page reloads.
-              </p>
+              <div className="space-y-2.5">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-muted">
+                    {upd?.message ??
+                      (unreachable
+                        ? "Panel is restarting — waiting for it to come back…"
+                        : `Updating to ${updatingTo}…`)}
+                  </span>
+                  {percent >= 0 && (
+                    <span className="font-mono font-medium text-ink">{percent}%</span>
+                  )}
+                </div>
+                <div
+                  className="h-2 overflow-hidden rounded-full bg-black/15 dark:bg-white/10"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={percent >= 0 ? percent : undefined}
+                  aria-label="Update progress"
+                >
+                  <div
+                    className={cn(
+                      "h-full rounded-full bg-brand-solid transition-all duration-700 ease-out",
+                      percent < 0 && "w-1/3 animate-pulse",
+                    )}
+                    style={percent >= 0 ? { width: `${percent}%` } : undefined}
+                  />
+                </div>
+                <ol className="flex justify-between gap-1 text-[10px]">
+                  {UPDATE_STEPS.map((step, index) => (
+                    <li
+                      key={step.key}
+                      className={cn(
+                        "flex items-center gap-1",
+                        index < stepIndex
+                          ? "text-ok"
+                          : index === stepIndex
+                            ? "font-medium text-ink"
+                            : "text-faint",
+                      )}
+                    >
+                      {index < stepIndex ? (
+                        <Check className="h-3 w-3" />
+                      ) : index === stepIndex ? (
+                        <Loader2 className="h-3 w-3 animate-spin text-brand" />
+                      ) : (
+                        <span className="h-3 w-3 rounded-full border border-current" />
+                      )}
+                      {step.label}
+                    </li>
+                  ))}
+                </ol>
+                <p className="text-muted">
+                  The page reloads automatically when the new version is back.
+                </p>
+              </div>
             ) : canApply ? (
               confirming ? (
                 <div className="space-y-2">

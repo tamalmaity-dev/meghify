@@ -21,6 +21,7 @@ import (
 	"github.com/tamalmaity-dev/meghify/internal/deploy"
 	"github.com/tamalmaity-dev/meghify/internal/docker"
 	"github.com/tamalmaity-dev/meghify/internal/jobs"
+	"github.com/tamalmaity-dev/meghify/internal/malwarescan"
 	"github.com/tamalmaity-dev/meghify/internal/node"
 	"github.com/tamalmaity-dev/meghify/internal/realtime"
 	"github.com/tamalmaity-dev/meghify/internal/version"
@@ -57,6 +58,11 @@ type Server struct {
 	dockerUsageLoadMu sync.Mutex
 	dockerUsage       *dockerDiskUsagePayload
 	dockerUsageAt     time.Time
+
+	// malwareMu serialises scan launches; hostScanner is a test seam
+	// (nil means the production host sweep).
+	malwareMu   sync.Mutex
+	hostScanner func(ctx context.Context) (*malwarescan.Report, error)
 }
 
 // Options builds a Server.
@@ -141,6 +147,8 @@ func (s *Server) Router() http.Handler {
 		// Settings shows whether a newer release exists. The check is cached
 		// server-side and never exposes credentials.
 		r.Get("/update/check", s.updateCheck)
+		// Self-update progress written by the `meghify update` CLI.
+		r.Get("/update/status", s.updateProgress)
 		// Applying an update is a root-level action, so it stays admin-only.
 		r.Group(func(r chi.Router) {
 			r.Use(s.authMW.RequireAdmin)
@@ -293,6 +301,15 @@ func (s *Server) Router() http.Handler {
 			r.Get("/settings", s.resourceGuardSettings)
 			r.Put("/settings", s.updateResourceGuardSettings)
 			r.Get("/events", s.resourceGuardEvents)
+		})
+
+		// Host malware scans: read-only sweeps with a durable report history.
+		r.Route("/malware", func(r chi.Router) {
+			r.Use(s.authMW.RequireAdmin)
+			r.Post("/scans", s.startMalwareScan)
+			r.Get("/scans", s.listMalwareScans)
+			r.Get("/scans/{id}", s.getMalwareScan)
+			r.Delete("/scans/{id}", s.deleteMalwareScan)
 		})
 
 		r.Route("/deployments", func(r chi.Router) {

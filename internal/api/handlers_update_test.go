@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/tamalmaity-dev/meghify/internal/db"
+	"github.com/tamalmaity-dev/meghify/internal/updateprogress"
 )
 
 func TestFetchLatestRelease(t *testing.T) {
@@ -246,5 +248,55 @@ func TestVersionParts(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+func TestUpdateProgressEndpoint(t *testing.T) {
+	t.Setenv("MEGHIFY_UPDATE_STATUS_FILE", filepath.Join(t.TempDir(), "update-status.json"))
+	server := &Server{}
+
+	get := func() map[string]any {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		server.updateProgress(recorder, httptest.NewRequest(http.MethodGet, "/api/update/status", nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+
+	// No file yet: idle, not an error.
+	if body := get(); body["status"] != "idle" {
+		t.Fatalf("empty state = %v", body)
+	}
+
+	if err := updateprogress.Write(updateprogress.State{
+		Status: updateprogress.StatusDownloading, Percent: 42,
+		Message: "Downloading…", ToVersion: "v0.13.0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := get()
+	if body["status"] != "downloading" || body["percent"] != float64(42) || body["stale"] != false {
+		t.Fatalf("live state = %v", body)
+	}
+	if body["toVersion"] != "v0.13.0" {
+		t.Fatalf("toVersion = %v", body["toVersion"])
+	}
+
+	// An abandoned in-flight state reads as idle.
+	if err := updateprogress.Write(updateprogress.State{
+		Status:    updateprogress.StatusDownloading,
+		Percent:   42,
+		UpdatedAt: time.Now().Add(-2 * time.Hour).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if body := get(); body["status"] != "idle" || body["stale"] != true {
+		t.Fatalf("stale state = %v", body)
 	}
 }

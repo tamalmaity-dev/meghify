@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.13.0](0.13.0.md) | 2026-12-07 | Malware scan for the whole host (processes, ports, persistence, users/SSH, files, containers, kernel) with durable reports; live progress bar and step tracker during panel self-update |
 | [0.12.0](0.12.0.md) | 2026-12-06 | Environment variables: Normal view with search/filter/add/edit/delete, admin-only Developer View for pasting raw `.env` text with `build`/`runtime`/`secret` flags |
 | [0.10.0](0.10.0.md) | 2026-11-27 | Update card in Settings with release notes and an admin **Update now** action, small-VPS Resource Guard defaults (40% CPU / 60% memory, 10s sampling) |
 | [0.9.4](0.9.4.md) | 2026-10-22 | Automatic ACME email from the first admin, WWW redirects, search-indexing and HTTP→HTTPS controls in the domain dialog, Regenerate hostname, live TLS certificate inspector |
