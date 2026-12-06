@@ -21,6 +21,7 @@ import { Route as SourcesRouteImport } from './routes/sources'
 import { Route as TeamRouteImport } from './routes/team'
 import { Route as TerminalRouteImport } from './routes/terminal'
 import { Route as ApplicationsApplicationIdRouteImport } from './routes/applications.$applicationId'
+import { Route as DatabasesDatabaseIdRouteImport } from './routes/databases.$databaseId'
 import { Route as NodesIndexRouteImport } from './routes/nodes.index'
 import { Route as NodesNodeIdRouteImport } from './routes/nodes.$nodeId'
 import { Route as ProjectsIndexRouteImport } from './routes/projects.index'
@@ -89,6 +90,11 @@ const ApplicationsApplicationIdRoute =
     path: '/applications/$applicationId',
     getParentRoute: () => rootRouteImport,
   } as any)
+const DatabasesDatabaseIdRoute = DatabasesDatabaseIdRouteImport.update({
+  id: '/$databaseId',
+  path: '/$databaseId',
+  getParentRoute: () => DatabasesRoute,
+} as any)
 const NodesIndexRoute = NodesIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -122,7 +128,7 @@ const SourcesAppIdRoute = SourcesAppIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
-  '/databases': typeof DatabasesRoute
+  '/databases': typeof DatabasesRouteWithChildren
   '/help': typeof HelpRoute
   '/jobs': typeof JobsRoute
   '/login': typeof LoginRoute
@@ -133,6 +139,7 @@ export interface FileRoutesByFullPath {
   '/team': typeof TeamRoute
   '/terminal': typeof TerminalRoute
   '/applications/$applicationId': typeof ApplicationsApplicationIdRoute
+  '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/nodes/$nodeId': typeof NodesNodeIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
   '/sources/$appId': typeof SourcesAppIdRoute
@@ -142,7 +149,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
-  '/databases': typeof DatabasesRoute
+  '/databases': typeof DatabasesRouteWithChildren
   '/help': typeof HelpRoute
   '/jobs': typeof JobsRoute
   '/login': typeof LoginRoute
@@ -150,6 +157,7 @@ export interface FileRoutesByTo {
   '/team': typeof TeamRoute
   '/terminal': typeof TerminalRoute
   '/applications/$applicationId': typeof ApplicationsApplicationIdRoute
+  '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/nodes/$nodeId': typeof NodesNodeIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
   '/sources/$appId': typeof SourcesAppIdRoute
@@ -160,7 +168,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
-  '/databases': typeof DatabasesRoute
+  '/databases': typeof DatabasesRouteWithChildren
   '/help': typeof HelpRoute
   '/jobs': typeof JobsRoute
   '/login': typeof LoginRoute
@@ -171,6 +179,7 @@ export interface FileRoutesById {
   '/team': typeof TeamRoute
   '/terminal': typeof TerminalRoute
   '/applications/$applicationId': typeof ApplicationsApplicationIdRoute
+  '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/nodes/$nodeId': typeof NodesNodeIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
   '/sources/$appId': typeof SourcesAppIdRoute
@@ -193,6 +202,7 @@ export interface FileRouteTypes {
     | '/team'
     | '/terminal'
     | '/applications/$applicationId'
+    | '/databases/$databaseId'
     | '/nodes/$nodeId'
     | '/projects/$projectId'
     | '/sources/$appId'
@@ -210,6 +220,7 @@ export interface FileRouteTypes {
     | '/team'
     | '/terminal'
     | '/applications/$applicationId'
+    | '/databases/$databaseId'
     | '/nodes/$nodeId'
     | '/projects/$projectId'
     | '/sources/$appId'
@@ -230,6 +241,7 @@ export interface FileRouteTypes {
     | '/team'
     | '/terminal'
     | '/applications/$applicationId'
+    | '/databases/$databaseId'
     | '/nodes/$nodeId'
     | '/projects/$projectId'
     | '/sources/$appId'
@@ -240,7 +252,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
-  DatabasesRoute: typeof DatabasesRoute
+  DatabasesRoute: typeof DatabasesRouteWithChildren
   HelpRoute: typeof HelpRoute
   JobsRoute: typeof JobsRoute
   LoginRoute: typeof LoginRoute
@@ -339,6 +351,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApplicationsApplicationIdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/databases/$databaseId': {
+      id: '/databases/$databaseId'
+      path: '/$databaseId'
+      fullPath: '/databases/$databaseId'
+      preLoaderRoute: typeof DatabasesDatabaseIdRouteImport
+      parentRoute: typeof DatabasesRoute
+    }
     '/nodes/': {
       id: '/nodes/'
       path: '/'
@@ -384,6 +403,18 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface DatabasesRouteChildren {
+  DatabasesDatabaseIdRoute: typeof DatabasesDatabaseIdRoute
+}
+
+const DatabasesRouteChildren: DatabasesRouteChildren = {
+  DatabasesDatabaseIdRoute: DatabasesDatabaseIdRoute,
+}
+
+const DatabasesRouteWithChildren = DatabasesRoute._addFileChildren(
+  DatabasesRouteChildren,
+)
+
 interface NodesRouteChildren {
   NodesNodeIdRoute: typeof NodesNodeIdRoute
   NodesIndexRoute: typeof NodesIndexRoute
@@ -425,7 +456,7 @@ const SourcesRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
-  DatabasesRoute: DatabasesRoute,
+  DatabasesRoute: DatabasesRouteWithChildren,
   HelpRoute: HelpRoute,
   JobsRoute: JobsRoute,
   LoginRoute: LoginRoute,

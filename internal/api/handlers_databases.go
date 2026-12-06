@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -326,6 +328,266 @@ func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, database)
 }
 
+// getDatabaseCredentials returns the stored login material for the detail
+// page. Admin-only (registered inside the RequireAdmin group) and audited:
+// revealing a password is a privileged read.
+func (s *Server) getDatabaseCredentials(w http.ResponseWriter, r *http.Request) {
+	database, err := s.store.Resources.DatabaseByID(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	creds := s.databaseStoredCredentials(r.Context(), database)
+	defaults := specForDatabase(database)
+
+	internalURL := databaseConnectionURL(defaults.Scheme, creds.User, creds.Password,
+		databaseContainerName(database), defaults.Port, creds.InitialDatabase)
+	externalURL := ""
+	if database.PublicPort > 0 {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(r.Host); err == nil {
+			host = h
+		}
+		externalURL = databaseConnectionURL(defaults.Scheme, creds.User, creds.Password,
+			host, database.PublicPort, creds.InitialDatabase)
+	}
+
+	s.audit(r.Context(), r, "database.credentials.view", "database", database.ID, nil)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":            creds.User,
+		"password":        creds.Password,
+		"initialDatabase": creds.InitialDatabase,
+		"initArgs":        creds.InitArgs,
+		"hostAuthMethod":  creds.HostAuthMethod,
+		"internalUrl":     internalURL,
+		"externalUrl":     externalURL,
+	})
+}
+
+// updateDatabase edits a database record from its detail page.
+//
+// Name, description and the stored credentials can change anytime — changing
+// credentials here does NOT change them inside the running engine; it changes
+// what the panel stores and uses when the container is recreated (the detail
+// page warns about exactly that). Image and public-port changes need the
+// container recreated: image changes require a stopped database, port
+// changes stop+recreate immediately (data volume kept).
+func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "id")
+	database, err := s.store.Resources.DatabaseByID(r.Context(), id)
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+
+	var req struct {
+		Name            *string `json:"name"`
+		Description     *string `json:"description"`
+		Image           *string `json:"image"`
+		Username        *string `json:"username"`
+		Password        *string `json:"password"`
+		InitialDatabase *string `json:"initialDatabase"`
+		InitArgs        *string `json:"initArgs"`
+		HostAuthMethod  *string `json:"hostAuthMethod"`
+		PublicPort      *int    `json:"publicPort"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	wasRunning := database.Status == db.StatusRunning
+	imageChanged := false
+	portChanged := false
+
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if name == "" {
+			writeError(w, http.StatusBadRequest, "database name is required")
+			return
+		}
+		database.Name = name
+	}
+	if req.Description != nil {
+		if len(strings.TrimSpace(*req.Description)) > 500 {
+			writeError(w, http.StatusBadRequest, "description is too long")
+			return
+		}
+		database.Description = strings.TrimSpace(*req.Description)
+	}
+	if req.Image != nil && strings.TrimSpace(*req.Image) != "" {
+		ref := strings.TrimSpace(*req.Image)
+		if !databaseImageAllowed(database.Kind, ref) {
+			writeError(w, http.StatusBadRequest, "unsupported image for this database kind")
+			return
+		}
+		if ref != database.Image {
+			if database.Status == db.StatusDeploying {
+				writeError(w, http.StatusConflict, "database is still being created")
+				return
+			}
+			if wasRunning {
+				writeError(w, http.StatusConflict, "stop the database before changing its image")
+				return
+			}
+			imageChanged = true
+			database.Image = ref
+			database.Version = imageTag(ref)
+		}
+	}
+	if req.PublicPort != nil {
+		port := *req.PublicPort
+		if port != 0 && (port < 1024 || port > 65535) {
+			writeError(w, http.StatusBadRequest, "publicPort must be 0 (private) or between 1024 and 65535")
+			return
+		}
+		if port != 0 && port != database.PublicPort {
+			others, err := s.store.Resources.ListDatabases(r.Context())
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			for _, other := range others {
+				if other.ID != database.ID && other.PublicPort == port {
+					writeError(w, http.StatusConflict, "public port is already used by another database")
+					return
+				}
+			}
+		}
+		if port != database.PublicPort {
+			if database.Status == db.StatusDeploying {
+				writeError(w, http.StatusConflict, "database is still being created")
+				return
+			}
+			portChanged = true
+			database.PublicPort = port
+		}
+	}
+
+	// Credential fields are stored sealed, mirroring creation. A blank
+	// password means "keep the current one".
+	creds := s.databaseStoredCredentials(r.Context(), database)
+	if req.Username != nil {
+		user := strings.TrimSpace(*req.Username)
+		if user != "" {
+			if !dbUserPattern.MatchString(user) {
+				writeError(w, http.StatusBadRequest, "invalid username")
+				return
+			}
+			if (database.Kind == db.DBMySQL || database.Kind == db.DBMariaDB) && user == "root" {
+				writeError(w, http.StatusBadRequest, "the root user is managed by the panel; choose a different username or leave it blank")
+				return
+			}
+		}
+		creds.User = user
+	}
+	if req.Password != nil && *req.Password != "" {
+		if len(*req.Password) < 8 {
+			writeError(w, http.StatusBadRequest, "password must be at least 8 characters")
+			return
+		}
+		creds.Password = *req.Password
+	}
+	if req.InitialDatabase != nil {
+		name := strings.TrimSpace(*req.InitialDatabase)
+		if name != "" && !dbNamePattern.MatchString(name) {
+			writeError(w, http.StatusBadRequest, "invalid initial database name")
+			return
+		}
+		creds.InitialDatabase = name
+	}
+	if req.InitArgs != nil {
+		args := strings.TrimSpace(*req.InitArgs)
+		if args != "" {
+			if database.Kind != db.DBPostgres {
+				writeError(w, http.StatusBadRequest, "initArgs is only supported for PostgreSQL")
+				return
+			}
+			if len(args) > 500 || !dbInitArgsPattern.MatchString(args) {
+				writeError(w, http.StatusBadRequest, "invalid initArgs")
+				return
+			}
+		}
+		creds.InitArgs = args
+	}
+	if req.HostAuthMethod != nil {
+		method := strings.TrimSpace(*req.HostAuthMethod)
+		if method != "" {
+			if database.Kind != db.DBPostgres {
+				writeError(w, http.StatusBadRequest, "hostAuthMethod is only supported for PostgreSQL")
+				return
+			}
+			if !postgresHostAuthMethods[method] {
+				writeError(w, http.StatusBadRequest, "invalid hostAuthMethod")
+				return
+			}
+		}
+		creds.HostAuthMethod = method
+	}
+
+	needsRecreate := imageChanged || portChanged
+	if needsRecreate {
+		if err := s.removeDatabaseContainer(r.Context(), database); err != nil {
+			writeError(w, http.StatusInternalServerError, "remove container: "+err.Error())
+			return
+		}
+		if wasRunning {
+			_ = s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusStopped)
+			database.Status = db.StatusStopped
+		}
+	}
+
+	if err := s.store.Resources.UpdateDatabase(r.Context(), database); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	storeVar := func(key, value string) {
+		if sealed, serr := s.auth.Seal(value); serr == nil {
+			_ = s.store.Applications.UpsertEnvVar(r.Context(), &db.EnvVar{
+				ID: db.NewID(), Target: db.TargetDatabase, TargetID: database.ID,
+				Key: key, ValueEnc: sealed, IsSecret: true,
+			})
+		}
+	}
+	if req.Password != nil && *req.Password != "" {
+		storeVar("ROOT_PASSWORD", creds.Password)
+	}
+	if req.Username != nil {
+		storeVar("DATABASE_USER", creds.User)
+	}
+	if req.InitialDatabase != nil {
+		storeVar("DATABASE_NAME", creds.InitialDatabase)
+	}
+	if req.InitArgs != nil {
+		storeVar("INITDB_ARGS", creds.InitArgs)
+	}
+	if req.HostAuthMethod != nil {
+		storeVar("HOST_AUTH_METHOD", creds.HostAuthMethod)
+	}
+
+	// A port change on a running database recreates it right away (data kept
+	// in the volume); an image change already required a stopped database,
+	// so recreation waits for the next Start.
+	if portChanged && wasRunning {
+		if err := s.createDatabaseContainer(r.Context(), database); err != nil {
+			writeError(w, http.StatusInternalServerError, "recreate container: "+err.Error())
+			return
+		}
+		if refreshed, err := s.store.Resources.DatabaseByID(r.Context(), database.ID); err == nil {
+			database = refreshed
+		}
+	} else if needsRecreate {
+		_ = s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusStopped)
+		database.Status = db.StatusStopped
+	}
+
+	s.audit(r.Context(), r, "database.update", "database", database.ID, map[string]any{
+		"imageChanged": imageChanged, "portChanged": portChanged,
+	})
+	writeJSON(w, http.StatusOK, database)
+}
+
 // createDatabase provisions a database container from the catalog.
 //
 // Credentials are operator-chosen or generated; either way the password is
@@ -608,62 +870,23 @@ func (s *Server) databaseAction(w http.ResponseWriter, r *http.Request, action s
 			return
 		}
 		// A prune or manual cleanup removed the container. Recreate it from the
-		// stored definition: the data volume and the sealed root password survive.
-		defaults := specForDatabase(database)
-		imageRef := defaults.Image
-		if err := client.PullImage(r.Context(), imageRef, io.Discard); err != nil {
-			writeError(w, http.StatusInternalServerError, "pull image: "+err.Error())
+		// stored definition: the data volume and the sealed credentials survive.
+		if err := s.createDatabaseContainer(r.Context(), database); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-
-		creds := databaseCredentials{User: defaults.User}
-		if vars, verr := s.store.Applications.EnvVarsByTarget(r.Context(), db.TargetDatabase, id); verr == nil {
-			for _, variable := range vars {
-				plain, oerr := s.auth.Open(variable.ValueEnc)
-				if oerr != nil {
-					continue
-				}
-				switch variable.Key {
-				case "ROOT_PASSWORD":
-					creds.Password = plain
-				case "DATABASE_USER":
-					creds.User = plain
-				case "DATABASE_NAME":
-					creds.InitialDatabase = plain
-				case "INITDB_ARGS":
-					creds.InitArgs = plain
-				case "HOST_AUTH_METHOD":
-					creds.HostAuthMethod = plain
-				}
-			}
-		}
-
-		containerID, cerr := client.CreateContainer(r.Context(), dockerSpec{
-			Name:    databaseContainerName(database),
-			Image:   imageRef,
-			Env:     databaseEnv(database.Kind, creds),
-			Cmd:     databaseCmd(database.Kind, creds),
-			Labels:  map[string]string{"meghify.resource": "database", "meghify.database": id},
-			Ports:   map[int]int{defaults.Port: database.PublicPort},
-			Restart: "unless-stopped",
-			Volumes: []mountSpec{{Source: databaseVolumeName(database), Target: defaults.DataPath}},
-		}.toDocker())
-		if cerr != nil {
-			writeError(w, http.StatusInternalServerError, cerr.Error())
-			return
-		}
-		if serr := client.StartContainer(r.Context(), containerID); serr != nil {
-			writeError(w, http.StatusInternalServerError, serr.Error())
-			return
-		}
-		s.store.Resources.PatchDatabaseStatus(r.Context(), id, db.StatusRunning)
 		writeJSON(w, http.StatusOK, map[string]string{"status": db.StatusRunning})
 		return
 	}
 
-	if action == "start" {
+	switch action {
+	case "start":
 		err = client.StartContainer(r.Context(), container.ID)
-	} else {
+	case "restart":
+		if err = client.StopContainer(r.Context(), container.ID, 20*time.Second); err == nil {
+			err = client.StartContainer(r.Context(), container.ID)
+		}
+	default: // stop
 		err = client.StopContainer(r.Context(), container.ID, 20*time.Second)
 	}
 	if err != nil {
@@ -671,11 +894,90 @@ func (s *Server) databaseAction(w http.ResponseWriter, r *http.Request, action s
 		return
 	}
 	status := db.StatusStopped
-	if action == "start" {
+	if action != "stop" {
 		status = db.StatusRunning
 	}
 	s.store.Resources.PatchDatabaseStatus(r.Context(), id, status)
 	writeJSON(w, http.StatusOK, map[string]string{"status": status})
+}
+
+func (s *Server) restartDatabase(w http.ResponseWriter, r *http.Request) {
+	s.databaseAction(w, r, "restart")
+}
+
+// databaseStoredCredentials reads the sealed credential variables back. The
+// kind default user fills in when nothing was stored (legacy rows).
+func (s *Server) databaseStoredCredentials(ctx context.Context, database *db.Database) databaseCredentials {
+	creds := databaseCredentials{User: specForDatabase(database).User}
+	if vars, err := s.store.Applications.EnvVarsByTarget(ctx, db.TargetDatabase, database.ID); err == nil {
+		for _, variable := range vars {
+			plain, oerr := s.auth.Open(variable.ValueEnc)
+			if oerr != nil {
+				continue
+			}
+			switch variable.Key {
+			case "ROOT_PASSWORD":
+				creds.Password = plain
+			case "DATABASE_USER":
+				creds.User = plain
+			case "DATABASE_NAME":
+				creds.InitialDatabase = plain
+			case "INITDB_ARGS":
+				creds.InitArgs = plain
+			case "HOST_AUTH_METHOD":
+				creds.HostAuthMethod = plain
+			}
+		}
+	}
+	return creds
+}
+
+// createDatabaseContainer (re)creates and starts the container for a stored
+// database definition, pulling its image first. Data volume and credentials
+// always come from the stored record.
+func (s *Server) createDatabaseContainer(ctx context.Context, database *db.Database) error {
+	client, err := s.clientForNode(ctx, database.NodeID)
+	if err != nil {
+		return err
+	}
+	defaults := specForDatabase(database)
+	if err := client.PullImage(ctx, defaults.Image, io.Discard); err != nil {
+		return fmt.Errorf("pull image: %w", err)
+	}
+	creds := s.databaseStoredCredentials(ctx, database)
+	containerID, err := client.CreateContainer(ctx, dockerSpec{
+		Name:    databaseContainerName(database),
+		Image:   defaults.Image,
+		Env:     databaseEnv(database.Kind, creds),
+		Cmd:     databaseCmd(database.Kind, creds),
+		Labels:  map[string]string{"meghify.resource": "database", "meghify.database": database.ID},
+		Ports:   map[int]int{defaults.Port: database.PublicPort},
+		Restart: "unless-stopped",
+		Volumes: []mountSpec{{Source: databaseVolumeName(database), Target: defaults.DataPath}},
+	}.toDocker())
+	if err != nil {
+		return err
+	}
+	if err := client.StartContainer(ctx, containerID); err != nil {
+		return err
+	}
+	s.store.Resources.PatchDatabaseStatus(ctx, database.ID, db.StatusRunning)
+	return nil
+}
+
+// removeDatabaseContainer stops and deletes the container (never the data
+// volume), so the next start recreates it from the current record.
+func (s *Server) removeDatabaseContainer(ctx context.Context, database *db.Database) error {
+	client, err := s.clientForNode(ctx, database.NodeID)
+	if err != nil {
+		return err
+	}
+	container, err := client.ContainerByName(ctx, databaseContainerName(database))
+	if err != nil || container == nil {
+		return err
+	}
+	_ = client.StopContainer(ctx, container.ID, 20*time.Second)
+	return client.RemoveContainer(ctx, container.ID)
 }
 
 // --- backups ---

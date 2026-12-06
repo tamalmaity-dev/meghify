@@ -107,7 +107,7 @@ const APP_SOURCES: SourceCard[] = [
   },
 ];
 
-interface DatabaseImageChoice {
+export interface DatabaseImageChoice {
   label: string;
   image: string;
   description: string;
@@ -115,7 +115,7 @@ interface DatabaseImageChoice {
   default?: boolean;
 }
 
-interface DatabaseCard {
+export interface DatabaseCard {
   kind: string;
   title: string;
   description: string;
@@ -130,7 +130,7 @@ interface DatabaseCard {
 
 // Mirrors the server catalog (internal/api/handlers_databases.go): only
 // these image references can be provisioned.
-const DATABASE_CARDS: DatabaseCard[] = [
+export const DATABASE_CARDS: DatabaseCard[] = [
   {
     kind: "postgres",
     title: "PostgreSQL",
@@ -711,7 +711,13 @@ export function ProjectDetailPage() {
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-2">
-                          <span className="truncate text-[13px] font-semibold text-ink">{db.name}</span>
+                          <Link
+                            to="/databases/$databaseId"
+                            params={{ databaseId: db.id }}
+                            className="truncate text-[13px] font-semibold text-ink transition-colors hover:text-brand"
+                          >
+                            {db.name}
+                          </Link>
                           <StatusBadge status={db.status} />
                         </span>
                         <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">

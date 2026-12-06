@@ -315,6 +315,17 @@ export interface PatchRun {
   error?: string;
 }
 
+/** Stored login material for a database (admin-only credentials endpoint). */
+export interface DatabaseCredentials {
+  user: string;
+  password: string;
+  initialDatabase: string;
+  initArgs: string;
+  hostAuthMethod: string;
+  internalUrl: string;
+  externalUrl: string;
+}
+
 export interface PatchStatus {
   settings: PatchSettings;
   manager: string;

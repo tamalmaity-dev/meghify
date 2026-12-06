@@ -186,6 +186,24 @@ func (r *ResourceRepo) ListDatabases(ctx context.Context) ([]*Database, error) {
 	return out, rows.Err()
 }
 
+// UpdateDatabase writes the editable fields of a database record. Kind and
+// owning environment are immutable after creation and are not updated here.
+func (r *ResourceRepo) UpdateDatabase(ctx context.Context, d *Database) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE databases
+		    SET name = ?, version = ?, image = ?, description = ?, public_port = ?, updated_at = ?
+		  WHERE id = ?`,
+		d.Name, d.Version, d.Image, d.Description, d.PublicPort, Text(time.Now().UTC()), d.ID)
+	if err != nil {
+		return fmt.Errorf("update database: %w", err)
+	}
+	if err := rowsAffected(res); err != nil {
+		return err
+	}
+	d.UpdatedAt = Parse(Text(time.Now().UTC()))
+	return nil
+}
+
 // PatchDatabaseStatus updates the database state.
 func (r *ResourceRepo) PatchDatabaseStatus(ctx context.Context, id, status string) error {
 	res, err := r.db.ExecContext(ctx,

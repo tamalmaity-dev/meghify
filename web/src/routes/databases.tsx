@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { Database as DatabaseIcon } from "lucide-react";
 import { api, formatBytes } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
@@ -59,7 +60,15 @@ export function DatabasesPage() {
           >
             {(databases.data ?? []).map((database) => (
               <Tr key={database.id}>
-                <Td className="font-medium text-ink">{database.name}</Td>
+                <Td>
+                  <Link
+                    to="/databases/$databaseId"
+                    params={{ databaseId: database.id }}
+                    className="font-medium text-ink transition-colors hover:text-brand"
+                  >
+                    {database.name}
+                  </Link>
+                </Td>
                 <Td className="text-muted">
                   {database.kind}
                   {database.version ? ` ${database.version}` : ""}

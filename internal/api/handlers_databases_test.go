@@ -1,9 +1,19 @@
 package api
 
 import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
+
+	"github.com/tamalmaity-dev/meghify/internal/auth"
+	"github.com/tamalmaity-dev/meghify/internal/config"
 	"github.com/tamalmaity-dev/meghify/internal/db"
 )
 
@@ -98,6 +108,117 @@ func TestSpecForDatabase(t *testing.T) {
 	valkey := specForDatabase(&db.Database{Kind: db.DBRedis, Image: "valkey/valkey:8-alpine"})
 	if valkey.Image != "valkey/valkey:8-alpine" || valkey.Port != 6379 {
 		t.Fatalf("valkey spec = %+v", valkey)
+	}
+}
+
+func TestDatabaseCredentialsAndUpdate(t *testing.T) {
+	handle, err := db.OpenPath("file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "db-detail.db")))
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { _ = handle.Close() })
+	store := db.OpenStore(handle)
+	box, err := auth.NewSecretBox("test-secret-at-least-16-chars")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{
+		store:  store,
+		auth:   auth.NewService(store, box, &config.Config{}),
+		logger: slog.Default(),
+	}
+	ctx := context.Background()
+	if err := store.Projects.CreateProject(ctx, &db.Project{ID: "project-1", Name: "Tools"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Projects.CreateEnvironment(ctx, &db.Environment{ID: "env-1", ProjectID: "project-1", Name: "production"}); err != nil {
+		t.Fatal(err)
+	}
+	database := &db.Database{
+		ID: "db-1", EnvironmentID: "env-1", Name: "Tools DB", Kind: db.DBPostgres,
+		Version: "18-alpine", Image: "postgres:18-alpine", Status: db.StatusRunning,
+	}
+	if err := store.Resources.CreateDatabase(ctx, database); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]string{
+		"ROOT_PASSWORD": "initial-pw", "DATABASE_USER": "kodexlab_admin", "DATABASE_NAME": "kodexlab_tool_db",
+	} {
+		sealed, err := server.auth.Seal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Applications.UpsertEnvVar(ctx, &db.EnvVar{
+			ID: db.NewID(), Target: db.TargetDatabase, TargetID: "db-1",
+			Key: key, ValueEnc: sealed, IsSecret: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	router := chi.NewRouter()
+	router.Get("/databases/{id}/credentials", server.getDatabaseCredentials)
+	router.Put("/databases/{id}", server.updateDatabase)
+
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/databases/db-1/credentials", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("credentials status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var creds struct {
+		User            string `json:"user"`
+		Password        string `json:"password"`
+		InitialDatabase string `json:"initialDatabase"`
+		InternalURL     string `json:"internalUrl"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &creds); err != nil {
+		t.Fatal(err)
+	}
+	if creds.User != "kodexlab_admin" || creds.Password != "initial-pw" || creds.InitialDatabase != "kodexlab_tool_db" {
+		t.Fatalf("credentials = %+v", creds)
+	}
+	if !strings.Contains(creds.InternalURL, "postgresql://kodexlab_admin:initial-pw@db-db-1:5432/kodexlab_tool_db") {
+		t.Fatalf("internalUrl = %q", creds.InternalURL)
+	}
+
+	put := func(body string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, "/databases/db-1", strings.NewReader(body)))
+		return recorder
+	}
+
+	// Image changes are refused while running.
+	if recorder := put(`{"image":"postgres:17-alpine"}`); recorder.Code != http.StatusConflict {
+		t.Fatalf("image change while running = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	// Unknown images are refused outright.
+	if recorder := put(`{"image":"bogus/img:1"}`); recorder.Code != http.StatusBadRequest {
+		t.Fatalf("bogus image = %d: %s", recorder.Code, recorder.Body.String())
+	}
+
+	// Rename + rotate the stored password.
+	recorder = put(`{"name":"Renamed DB","description":"Tools","password":"rotated-pw-123"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("update status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	stored, err := store.Resources.DatabaseByID(ctx, "db-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Name != "Renamed DB" || stored.Description != "Tools" {
+		t.Fatalf("stored = %+v", stored)
+	}
+	rotated := server.databaseStoredCredentials(ctx, stored)
+	if rotated.Password != "rotated-pw-123" || rotated.User != "kodexlab_admin" {
+		t.Fatalf("rotated creds = %+v", rotated)
+	}
+
+	// A later update without a password keeps the rotated one.
+	if recorder := put(`{"name":"Again"}`); recorder.Code != http.StatusOK {
+		t.Fatalf("second update = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := server.databaseStoredCredentials(ctx, stored); got.Password != "rotated-pw-123" {
+		t.Fatalf("password after blank update = %q", got.Password)
 	}
 }
 

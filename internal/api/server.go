@@ -264,9 +264,12 @@ func (s *Server) Router() http.Handler {
 			r.Group(func(r chi.Router) {
 				r.Use(s.authMW.RequireAdmin)
 				r.Post("/", s.createDatabase)
+				r.Put("/{id}", s.updateDatabase)
+				r.Get("/{id}/credentials", s.getDatabaseCredentials)
 				r.Delete("/{id}", s.deleteDatabase)
 				r.Post("/{id}/start", s.startDatabase)
 				r.Post("/{id}/stop", s.stopDatabase)
+				r.Post("/{id}/restart", s.restartDatabase)
 				r.Post("/{id}/backups", s.createBackup)
 				r.Delete("/backups/{backupID}", s.deleteBackup)
 			})
