@@ -319,6 +319,8 @@ func (s *Server) Router() http.Handler {
 			r.Put("/settings", s.updatePatchSettings)
 			r.Post("/check", s.startPatchCheck)
 			r.Post("/apply", s.startPatchApply)
+			r.Post("/unused", s.listUnusedPackages)
+			r.Post("/remove-unused", s.startRemoveUnused)
 			r.Get("/runs", s.listPatchRuns)
 			r.Get("/runs/{id}", s.getPatchRun)
 		})

@@ -31,6 +31,13 @@ type Manager interface {
 	Check(ctx context.Context) (available []db.PackageUpdate, held []db.PackageUpdate, err error)
 	// Apply upgrades exactly the named packages, streaming output lines.
 	Apply(ctx context.Context, names []string, onLine func(string)) error
+	// UnusedPackages lists auto-installed orphans that nothing needs.
+	UnusedPackages(ctx context.Context) ([]string, error)
+	// RemoveUnused removes exactly the named unused packages.
+	RemoveUnused(ctx context.Context, names []string, onLine func(string)) error
+	// RemoveUnusedSupported reports whether orphan removal exists here
+	// (apk has no such concept: its world file is explicit).
+	RemoveUnusedSupported() bool
 }
 
 // SupportsAutoSecurity reports whether automatic security-only updates are
@@ -47,6 +54,10 @@ var (
 	// ErrPackageUnavailable means an apply requested a package that is not in
 	// the latest discovery snapshot (held-back packages included).
 	ErrPackageUnavailable = errors.New("package is not available to update")
+	// ErrNothingToRemove means the unused-package sweep found nothing.
+	ErrNothingToRemove = errors.New("no unused packages found")
+	// ErrRemoveUnusedUnsupported means this manager has no orphan removal.
+	ErrRemoveUnusedUnsupported = errors.New("removing unused packages is not supported for this package manager")
 )
 
 // launchMu serialises run creation across Service instances in this process;
@@ -102,6 +113,97 @@ func (s *Service) StartScheduledCheck(ctx context.Context) (*db.PatchRun, error)
 // check inside the run may still find some, in which case it applies them.
 func (s *Service) StartSecurityUpdate(ctx context.Context) (*db.PatchRun, error) {
 	return s.start(ctx, db.PatchRunApply, db.PatchTriggerAutoSecurity, nil, true)
+}
+
+// ListUnused returns the currently unused packages and whether this manager
+// supports removing them at all.
+func (s *Service) ListUnused(ctx context.Context) ([]string, bool, error) {
+	manager, err := s.manager()
+	if err != nil {
+		return nil, false, err
+	}
+	if !manager.RemoveUnusedSupported() {
+		return nil, false, nil
+	}
+	list, err := manager.UnusedPackages(ctx)
+	if err != nil {
+		return nil, true, err
+	}
+	if list == nil {
+		list = []string{}
+	}
+	return list, true, nil
+}
+
+// StartRemoveUnused begins a background removal of the named unused
+// packages. The list is recomputed server-side and the request must be a
+// subset of it, so a stale UI cannot remove arbitrary packages. An empty
+// request means "everything currently unused".
+func (s *Service) StartRemoveUnused(ctx context.Context, names []string) (*db.PatchRun, error) {
+	manager, err := s.manager()
+	if err != nil {
+		return nil, err
+	}
+	if !manager.RemoveUnusedSupported() {
+		return nil, ErrRemoveUnusedUnsupported
+	}
+	if len(names) > 0 {
+		if err := ValidatePackageNames(names); err != nil {
+			return nil, err
+		}
+	}
+
+	launchMu.Lock()
+	defer launchMu.Unlock()
+
+	if active, err := s.Store.Patching.RunningRun(ctx); err == nil && active != nil {
+		return active, ErrRunActive
+	} else if err != nil && !errors.Is(err, db.ErrNotFound) {
+		return nil, err
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	unused, err := manager.UnusedPackages(checkCtx)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	if len(unused) == 0 {
+		return nil, ErrNothingToRemove
+	}
+
+	targets := unused
+	if len(names) > 0 {
+		available := map[string]bool{}
+		for _, name := range unused {
+			available[name] = true
+		}
+		targets = nil
+		seen := map[string]bool{}
+		for _, name := range names {
+			if !available[name] {
+				return nil, fmt.Errorf("%w: %s", ErrPackageUnavailable, name)
+			}
+			if !seen[name] {
+				seen[name] = true
+				targets = append(targets, name)
+			}
+		}
+	}
+
+	run := &db.PatchRun{
+		ID:        db.NewID(),
+		Kind:      db.PatchRunRemoveUnused,
+		Status:    db.PatchRunRunning,
+		Trigger:   db.PatchTriggerManual,
+		Packages:  targets,
+		StartedAt: s.now().UTC(),
+	}
+	if err := s.Store.Patching.CreateRun(ctx, run); err != nil {
+		return nil, err
+	}
+	go s.executeRemoveUnused(run.ID, manager, targets)
+	return run, nil
 }
 
 func (s *Service) start(ctx context.Context, kind, trigger string, names []string, securityOnly bool) (*db.PatchRun, error) {
@@ -286,24 +388,9 @@ func (s *Service) executeApply(runID string, manager Manager, targets []string, 
 		}
 	}
 
-	// Persist the tail a few times during long upgrades so Settings can show
-	// live output instead of a blind spinner.
-	done := make(chan struct{})
-	go func() {
-		ticker := time.NewTicker(2 * time.Second)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-done:
-				return
-			case <-ticker.C:
-				_ = s.Store.Patching.UpdateRunOutput(context.Background(), runID, tail.String())
-			}
-		}
-	}()
-
-	applyErr := manager.Apply(ctx, applyTargets, onLine)
-	close(done)
+	applyErr := s.streamRun(runID, tail, func(emit func(string)) error {
+		return manager.Apply(ctx, applyTargets, emit)
+	})
 
 	// Refresh the snapshot either way: a partial upgrade still changes what
 	// is pending.
@@ -319,6 +406,44 @@ func (s *Service) executeApply(runID string, manager Manager, targets []string, 
 		return
 	}
 	s.finishApply(runID, started, 0, len(applyTargets), tail, "")
+}
+
+// streamRun executes work while periodically persisting its output tail, so
+// the panel can show live output instead of a blind spinner.
+func (s *Service) streamRun(runID string, tail *outputTail, work func(onLine func(string)) error) error {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ticker.C:
+				_ = s.Store.Patching.UpdateRunOutput(context.Background(), runID, tail.String())
+			}
+		}
+	}()
+	err := work(func(line string) { tail.add(line) })
+	close(done)
+	return err
+}
+
+func (s *Service) executeRemoveUnused(runID string, manager Manager, targets []string) {
+	started := s.now()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+
+	tail := &outputTail{max: 16_000}
+	err := s.streamRun(runID, tail, func(onLine func(string)) error {
+		return manager.RemoveUnused(ctx, targets, onLine)
+	})
+	if err != nil {
+		s.log().Warn("removing unused packages failed", "run", runID, "error", err)
+		s.finishApply(runID, started, 0, 0, tail, err.Error())
+		return
+	}
+	s.finishApply(runID, started, 0, len(targets), tail, "")
 }
 
 func (s *Service) finishApply(runID string, started time.Time, updatesFound, applied int, tail *outputTail, errText string) {

@@ -28,8 +28,10 @@ func (s *Server) patchStatusPayload(r *http.Request) (map[string]any, error) {
 		return nil, err
 	}
 	managerName := settings.Manager
+	removeUnusedSupported := false
 	if detected, err := patching.Detect(); err == nil {
 		managerName = detected.Name()
+		removeUnusedSupported = detected.RemoveUnusedSupported()
 	}
 
 	var running *db.PatchRun
@@ -48,6 +50,7 @@ func (s *Server) patchStatusPayload(r *http.Request) (map[string]any, error) {
 		"settings":              settings,
 		"manager":               managerName,
 		"autoSecuritySupported": patching.SupportsAutoSecurity(managerName),
+		"removeUnusedSupported": removeUnusedSupported,
 		"running":               running,
 		"lastRun":               lastRun,
 	}, nil
@@ -179,6 +182,66 @@ func (s *Server) startPatchApply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.startPatchRun(w, r, req.Packages, true)
+}
+
+// listUnusedPackages computes the current orphan list synchronously (the
+// dry-run simulations are fast) for the remove-unused dialog.
+func (s *Server) listUnusedPackages(w http.ResponseWriter, r *http.Request) {
+	list, supported, err := s.patchService().ListUnused(r.Context())
+	switch {
+	case errors.Is(err, patching.ErrNoManager):
+		writeError(w, http.StatusConflict, "no supported package manager was found on this host")
+		return
+	case err != nil:
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"packages": list, "supported": supported})
+}
+
+func (s *Server) startRemoveUnused(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Packages []string `json:"packages"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.Packages) > 0 {
+		if err := patching.ValidatePackageNames(req.Packages); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	run, err := s.patchService().StartRemoveUnused(r.Context(), req.Packages)
+	switch {
+	case errors.Is(err, patching.ErrRunActive):
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "a patch operation is already running",
+			"run":   run,
+		})
+		return
+	case errors.Is(err, patching.ErrNoManager):
+		writeError(w, http.StatusConflict, "no supported package manager was found on this host")
+		return
+	case errors.Is(err, patching.ErrRemoveUnusedUnsupported):
+		writeError(w, http.StatusConflict, "removing unused packages is not supported for this package manager")
+		return
+	case errors.Is(err, patching.ErrNothingToRemove):
+		writeError(w, http.StatusConflict, "no unused packages found")
+		return
+	case errors.Is(err, patching.ErrPackageUnavailable):
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	case err != nil:
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.audit(r.Context(), r, "patching.remove-unused", "server", "local", map[string]any{
+		"packages": run.Packages,
+	})
+	writeJSON(w, http.StatusAccepted, map[string]any{"run": run})
 }
 
 func (s *Server) listPatchRuns(w http.ResponseWriter, r *http.Request) {

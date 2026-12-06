@@ -317,6 +317,7 @@ export interface PatchStatus {
   settings: PatchSettings;
   manager: string;
   autoSecuritySupported: boolean;
+  removeUnusedSupported: boolean;
   running: PatchRun | null;
   lastRun: PatchRun | null;
 }

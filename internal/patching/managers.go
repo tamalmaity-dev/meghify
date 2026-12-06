@@ -94,6 +94,56 @@ func (m *aptManager) Apply(ctx context.Context, names []string, onLine func(stri
 	return m.runner.Stream(ctx, aptNonInteractive, "apt-get", args, onLine)
 }
 
+func (*aptManager) RemoveUnusedSupported() bool { return true }
+
+// UnusedPackages lists what `apt-get -s autoremove` would remove.
+func (m *aptManager) UnusedPackages(ctx context.Context) ([]string, error) {
+	out, code, err := m.runner.Run(ctx, aptNonInteractive, "apt-get", "-s", "autoremove")
+	if err != nil {
+		return nil, fmt.Errorf("apt-get -s autoremove: %w", err)
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("apt-get -s autoremove exited %d: %s", code, outputTailText(out, 300))
+	}
+	return parseAptAutoremove(out), nil
+}
+
+func (m *aptManager) RemoveUnused(ctx context.Context, names []string, onLine func(string)) error {
+	args := append([]string{"remove", "-y", "--auto-remove"}, names...)
+	return m.runner.Stream(ctx, aptNonInteractive, "apt-get", args, onLine)
+}
+
+// parseAptAutoremove reads the REMOVED section of an autoremove simulation:
+//
+//	The following packages will be REMOVED:
+//	  libgbm1 libwayland-client0
+//	0 upgraded, 0 newly installed, 2 to remove and 4 not upgraded.
+func parseAptAutoremove(out string) []string {
+	var names []string
+	inList := false
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "will be REMOVED:") {
+			inList = true
+			continue
+		}
+		if !inList {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			if len(names) > 0 {
+				break
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "The following") || strings.Contains(trimmed, "to remove and") {
+			break
+		}
+		names = append(names, strings.Fields(trimmed)...)
+	}
+	return names
+}
+
 var aptFromVersion = regexp.MustCompile(`\[upgradable from: ([^\]]+)\]`)
 
 // parseAptUpgradable reads `apt list --upgradable` output:
@@ -197,6 +247,55 @@ func (m *dnfManager) installedVersion(ctx context.Context, name string) string {
 		return ""
 	}
 	return strings.TrimSpace(out)
+}
+
+func (*dnfManager) RemoveUnusedSupported() bool { return true }
+
+// UnusedPackages dry-runs `dnf autoremove --assumeno` and parses its
+// transaction list. dnf accepts the listed name-version specs back as
+// removal arguments, so no further normalisation is needed.
+func (m *dnfManager) UnusedPackages(ctx context.Context) ([]string, error) {
+	out, _, err := m.runner.Run(ctx, nil, m.binary, "autoremove", "--assumeno")
+	if err != nil {
+		return nil, fmt.Errorf("%s autoremove: %w", m.binary, err)
+	}
+	return parseDnfAutoremove(out), nil
+}
+
+func (m *dnfManager) RemoveUnused(ctx context.Context, names []string, onLine func(string)) error {
+	args := append([]string{"remove", "-y"}, names...)
+	return m.runner.Stream(ctx, nil, m.binary, args, onLine)
+}
+
+// parseDnfAutoremove extracts package specs from the Removing section of a
+// dnf autoremove dry run.
+func parseDnfAutoremove(out string) []string {
+	var names []string
+	inList := false
+	for _, line := range strings.Split(out, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !inList {
+			if trimmed == "Removing:" || strings.HasPrefix(trimmed, "Removing:") {
+				inList = true
+			}
+			continue
+		}
+		if trimmed == "" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "Complete") || strings.HasPrefix(trimmed, "Transaction Summary") ||
+			strings.HasPrefix(trimmed, "No errors") || strings.HasPrefix(trimmed, "Operation aborted") {
+			break
+		}
+		fields := strings.Fields(trimmed)
+		if len(fields) == 0 {
+			continue
+		}
+		// Transaction rows are indented; summary prose is not a package spec
+		// when it starts with a capitalised word followed by more prose.
+		names = append(names, fields[0])
+	}
+	return names
 }
 
 func (m *dnfManager) Apply(ctx context.Context, names []string, onLine func(string)) error {

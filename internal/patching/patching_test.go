@@ -15,6 +15,8 @@ type fakeManager struct {
 	held      []db.PackageUpdate
 	applyErr  error
 	applied   []string
+	unused    []string
+	removed   []string
 }
 
 func (f *fakeManager) Name() string { return "apt" }
@@ -29,6 +31,18 @@ func (f *fakeManager) Apply(_ context.Context, names []string, onLine func(strin
 		onLine("upgrading " + name)
 	}
 	return f.applyErr
+}
+
+func (*fakeManager) RemoveUnusedSupported() bool { return true }
+
+func (f *fakeManager) UnusedPackages(context.Context) ([]string, error) { return f.unused, nil }
+
+func (f *fakeManager) RemoveUnused(_ context.Context, names []string, onLine func(string)) error {
+	f.removed = append([]string{}, names...)
+	for _, name := range names {
+		onLine("removing " + name)
+	}
+	return nil
 }
 
 func patchTestStore(t *testing.T) *db.Store {
@@ -150,6 +164,50 @@ func TestServiceSecurityUpdateAppliesOnlySecurity(t *testing.T) {
 	}
 }
 
+func TestServiceRemoveUnused(t *testing.T) {
+	store := patchTestStore(t)
+	ctx := context.Background()
+	fake := &fakeManager{unused: []string{"libfoo", "libbar"}}
+	svc := &Service{Store: store, Manager: fake}
+
+	// Unknown names are refused against the recomputed list.
+	if _, err := svc.StartRemoveUnused(ctx, []string{"openssl"}); !errors.Is(err, ErrPackageUnavailable) {
+		t.Fatalf("unknown remove err = %v, want ErrPackageUnavailable", err)
+	}
+
+	run, err := svc.StartRemoveUnused(ctx, []string{"libfoo"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Kind != db.PatchRunRemoveUnused {
+		t.Fatalf("kind = %q", run.Kind)
+	}
+	finished := waitRun(t, store, run.ID)
+	if finished.Status != db.PatchRunCompleted || finished.AppliedCount != 1 {
+		t.Fatalf("finished = %+v", finished)
+	}
+	if len(fake.removed) != 1 || fake.removed[0] != "libfoo" {
+		t.Fatalf("removed = %v", fake.removed)
+	}
+
+	// Empty request removes everything currently unused.
+	fake.removed = nil
+	run, err = svc.StartRemoveUnused(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRun(t, store, run.ID)
+	if len(fake.removed) != 2 {
+		t.Fatalf("removed all = %v", fake.removed)
+	}
+
+	// Nothing left: a clear error, no run created.
+	fake.unused = nil
+	if _, err := svc.StartRemoveUnused(ctx, nil); !errors.Is(err, ErrNothingToRemove) {
+		t.Fatalf("empty err = %v, want ErrNothingToRemove", err)
+	}
+}
+
 func TestParsers(t *testing.T) {
 	apt := parseAptUpgradable("Listing... Done\n" +
 		"libnftables1/noble-updates 1.0.9-1ubuntu0.2 amd64 [upgradable from: 1.0.9-1ubuntu0.1]\n" +
@@ -190,6 +248,26 @@ func TestParsers(t *testing.T) {
 		"- | updates | oldpkg | 1.0 | 1.1 | x86_64\n")
 	if len(zyp) != 1 || zyp[0].Name != "openssl" || zyp[0].CurrentVersion != "3.0.13" || zyp[0].NewVersion != "3.0.14" {
 		t.Fatalf("zypper = %+v", zyp)
+	}
+
+	autoremove := parseAptAutoremove("Reading package lists... Done\n" +
+		"The following packages will be REMOVED:\n  libgbm1 libwayland-client0\n" +
+		"0 upgraded, 0 newly installed, 2 to remove and 4 not upgraded.\n")
+	if len(autoremove) != 2 || autoremove[1] != "libwayland-client0" {
+		t.Fatalf("apt autoremove = %v", autoremove)
+	}
+
+	dnfOrphans := parseDnfAutoremove("Transaction Summary\nRemoving:\n" +
+		"  kernel-core-5.14.0 x86_64  updates\n  foo-tools           noarch  @System\n" +
+		"Complete!\n")
+	if len(dnfOrphans) != 2 || dnfOrphans[0] != "kernel-core-5.14.0" {
+		t.Fatalf("dnf autoremove = %v", dnfOrphans)
+	}
+
+	zypOrphans := parseZypperTable("Repository | Name | Version | Arch\n"+
+		"updates | oldlib | 1.2.3 | x86_64\nupdates | stray-tool | 0.9 | noarch\n", false)
+	if len(zypOrphans) != 2 || zypOrphans[1].Name != "stray-tool" {
+		t.Fatalf("zypper orphans = %+v", zypOrphans)
 	}
 }
 

@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Info, RefreshCw, Search, TriangleAlert, Wrench } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronDown,
+  Info,
+  RefreshCw,
+  Search,
+  Trash2,
+  TriangleAlert,
+  Wrench,
+} from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, formatDate } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -45,6 +54,10 @@ export function PatchingPanel() {
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [confirmNames, setConfirmNames] = useState<string[] | null>(null);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const [unusedOpen, setUnusedOpen] = useState(false);
+  const [unusedList, setUnusedList] = useState<string[] | null>(null);
+  const [unusedSelected, setUnusedSelected] = useState<Set<string>>(new Set());
   const [windowDraft, setWindowDraft] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -87,6 +100,45 @@ export function PatchingPanel() {
     },
     onError: (error) => toast.error(errorMessage(error, "Could not start the check")),
   });
+
+  const listUnused = useMutation({
+    mutationFn: () => api.post<{ packages: string[]; supported: boolean }>("/patching/unused"),
+    onSuccess: (data) => {
+      setUnusedList(data.packages);
+      setUnusedSelected(new Set(data.packages));
+    },
+    onError: (error) => {
+      setUnusedOpen(false);
+      toast.error(errorMessage(error, "Could not list unused packages"));
+    },
+  });
+
+  const removeUnused = useMutation({
+    mutationFn: (packages: string[]) =>
+      api.post<{ run: PatchRun }>("/patching/remove-unused", { packages }),
+    onSuccess: async () => {
+      setUnusedOpen(false);
+      toast.success("Removing unused packages…");
+      await invalidate();
+    },
+    onError: (error) => toast.error(errorMessage(error, "Could not start the cleanup")),
+  });
+
+  const openUnused = () => {
+    setUnusedOpen(true);
+    setUnusedList(null);
+    setUnusedSelected(new Set());
+    listUnused.mutate();
+  };
+
+  const toggleUnused = (name: string, on: boolean) => {
+    setUnusedSelected((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(name);
+      else next.delete(name);
+      return next;
+    });
+  };
 
   const apply = useMutation({
     mutationFn: (packages: string[]) =>
@@ -139,23 +191,80 @@ export function PatchingPanel() {
         <CardHeader>
           <div className="flex items-center gap-2">
             <CardTitle>Server patching</CardTitle>
-            {packages.length > 0 && (
-              <span className="text-[11px] text-muted">
-                <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-brand align-middle" />
-                {packages.length} update{packages.length === 1 ? "" : "s"}
-              </span>
+            {settings &&
+              (packages.length > 0 ? (
+                <span className="text-[11px] text-muted">
+                  <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-brand align-middle" />
+                  {packages.length} update{packages.length === 1 ? "" : "s"}
+                </span>
+              ) : (
+                <span className="text-[11px] font-medium text-ok">
+                  <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-emerald-500 align-middle" />
+                  Up to date
+                </span>
+              ))}
+          </div>
+          <div className="relative">
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!data}
+              onClick={() => setActionsOpen((open) => !open)}
+              aria-haspopup="menu"
+              aria-expanded={actionsOpen}
+            >
+              Actions
+              <ChevronDown
+                className={cn("h-3.5 w-3.5 transition-transform", actionsOpen && "rotate-180")}
+              />
+            </Button>
+            {actionsOpen && (
+              <>
+                <div className="fixed inset-0 z-10" onClick={() => setActionsOpen(false)} />
+                <div
+                  role="menu"
+                  className="absolute right-0 z-20 mt-1.5 w-60 overflow-hidden rounded-lg border border-line/85 bg-base py-1 shadow-lg"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy || noManager}
+                    onClick={() => {
+                      setActionsOpen(false);
+                      check.mutate();
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] text-ink transition-colors hover:bg-recessed disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={cn(
+                        "h-3.5 w-3.5 text-muted",
+                        running?.kind === "check" && "animate-spin",
+                      )}
+                    />
+                    Check for updates
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    disabled={busy || noManager || data?.removeUnusedSupported !== true}
+                    title={
+                      data?.removeUnusedSupported
+                        ? "Remove auto-installed packages nothing needs"
+                        : "Not supported by this package manager"
+                    }
+                    onClick={() => {
+                      setActionsOpen(false);
+                      openUnused();
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12.5px] text-ink transition-colors hover:bg-recessed disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-muted" />
+                    Remove unused packages
+                  </button>
+                </div>
+              </>
             )}
           </div>
-          <Button
-            variant="neutral"
-            size="sm"
-            onClick={() => check.mutate()}
-            disabled={busy || noManager}
-            title={noManager ? "No supported package manager found" : "Check for updates now"}
-          >
-            <RefreshCw className={cn("h-3.5 w-3.5", running?.kind === "check" && "animate-spin")} />
-            Check now
-          </Button>
         </CardHeader>
         <CardContent className="space-y-3">
           <p className="text-[11.5px] text-muted">
@@ -271,7 +380,9 @@ export function PatchingPanel() {
                 <RefreshCw className="h-3.5 w-3.5 animate-spin text-brand" />
                 {running.kind === "check"
                   ? "Checking for package updates…"
-                  : `Applying ${running.packages.length} package updates…`}
+                  : running.kind === "remove-unused"
+                    ? "Removing unused packages…"
+                    : `Applying ${running.packages.length} package updates…`}
                 <span className="font-mono text-[11px] text-muted">
                   {formatDuration(elapsed)}
                 </span>
@@ -286,13 +397,20 @@ export function PatchingPanel() {
 
           {data?.lastRun && !running && (
             <p className="text-[11px] text-muted">
-              Last {data.lastRun.kind === "check" ? "check" : "update"}:{" "}
+              Last{" "}
+              {data.lastRun.kind === "check"
+                ? "check"
+                : data.lastRun.kind === "remove-unused"
+                  ? "cleanup"
+                  : "update"}
+              :{" "}
               <span className={data.lastRun.status === "failed" ? "text-danger" : "text-ink"}>
                 {data.lastRun.status}
               </span>{" "}
               · {formatDate(data.lastRun.startedAt)} · {formatDuration(data.lastRun.durationMs)}
-              {data.lastRun.kind === "apply" &&
-                ` · ${data.lastRun.appliedCount} applied`}
+              {data.lastRun.kind === "apply" && ` · ${data.lastRun.appliedCount} applied`}
+              {data.lastRun.kind === "remove-unused" &&
+                ` · ${data.lastRun.appliedCount} removed`}
               {data.lastRun.error && <span className="text-danger"> · {data.lastRun.error}</span>}
             </p>
           )}
@@ -303,10 +421,18 @@ export function PatchingPanel() {
         <CardHeader>
           <div className="flex items-center gap-2">
             <CardTitle>Package updates</CardTitle>
-            <span className="text-[11px] text-muted">
-              <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-brand align-middle" />
-              {packages.length} update{packages.length === 1 ? "" : "s"}
-            </span>
+            {settings &&
+              (packages.length > 0 ? (
+                <span className="text-[11px] text-muted">
+                  <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-brand align-middle" />
+                  {packages.length} update{packages.length === 1 ? "" : "s"}
+                </span>
+              ) : (
+                <span className="text-[11px] font-medium text-ok">
+                  <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-emerald-500 align-middle" />
+                  Up to date
+                </span>
+              ))}
           </div>
           <div className="flex items-center gap-2">
             <div className="relative">
@@ -330,13 +456,25 @@ export function PatchingPanel() {
           </div>
         </CardHeader>
         <CardContent className="p-0">
-          <Table
-            head={
-              <>
-                <Th>
-                  <input
-                    type="checkbox"
-                    aria-label="Select all visible packages"
+          {settings && packages.length === 0 ? (
+            <div className="flex flex-col items-center gap-1.5 px-4 py-10 text-center">
+              <span className="flex h-9 w-9 items-center justify-center rounded-full border border-line/70 bg-recessed text-muted">
+                <CheckCircle2 className="h-4 w-4" />
+              </span>
+              <p className="text-[13px] font-medium text-ink">Server is up to date</p>
+              <p className="text-[11.5px] text-muted">
+                No package updates are currently available.
+              </p>
+            </div>
+          ) : (
+            <>
+              <Table
+                head={
+                  <>
+                    <Th>
+                      <input
+                        type="checkbox"
+                        aria-label="Select all visible packages"
                     checked={allVisibleSelected}
                     disabled={visible.length === 0 || busy}
                     onChange={(event) => toggleAllVisible(event.target.checked)}
@@ -403,6 +541,8 @@ export function PatchingPanel() {
                 Update selected
               </Button>
             </div>
+          )}
+            </>
           )}
         </CardContent>
       </Card>
@@ -488,6 +628,68 @@ export function PatchingPanel() {
             </p>
           )}
         </div>
+      </Modal>
+
+      <Modal
+        open={unusedOpen}
+        onClose={() => setUnusedOpen(false)}
+        title="Remove unused packages"
+        description="Auto-installed packages that nothing else needs."
+        footer={
+          unusedList && unusedList.length > 0 ? (
+            <>
+              <Button variant="neutral" onClick={() => setUnusedOpen(false)} disabled={removeUnused.isPending}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={unusedSelected.size === 0 || removeUnused.isPending}
+                onClick={() => removeUnused.mutate([...unusedSelected])}
+              >
+                {removeUnused.isPending
+                  ? "Starting…"
+                  : `Remove ${unusedSelected.size} package${unusedSelected.size === 1 ? "" : "s"}`}
+              </Button>
+            </>
+          ) : (
+            <Button variant="neutral" onClick={() => setUnusedOpen(false)}>
+              Close
+            </Button>
+          )
+        }
+      >
+        {listUnused.isPending && unusedList === null ? (
+          <p className="flex items-center gap-2 text-[12.5px] text-muted">
+            <RefreshCw className="h-3.5 w-3.5 animate-spin" /> Finding unused packages…
+          </p>
+        ) : unusedList && unusedList.length > 0 ? (
+          <div className="space-y-2">
+            <p className="text-[12px] leading-relaxed text-muted">
+              These packages were installed automatically as dependencies and are no longer needed.
+              Removing them frees disk space and reduces the update surface.
+            </p>
+            <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-line/70 bg-recessed/45 p-2">
+              {unusedList.map((name) => (
+                <label
+                  key={name}
+                  className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-[12px] text-ink hover:bg-recessed"
+                >
+                  <input
+                    type="checkbox"
+                    checked={unusedSelected.has(name)}
+                    disabled={removeUnused.isPending}
+                    onChange={(event) => toggleUnused(name, event.target.checked)}
+                  />
+                  <span className="font-mono">{name}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p className="text-[12.5px] leading-relaxed text-muted">
+            No unused packages found — everything auto-installed is still needed.
+          </p>
+        )}
       </Modal>
     </div>
   );

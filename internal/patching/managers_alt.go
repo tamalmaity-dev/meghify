@@ -38,6 +38,19 @@ func (m *apkManager) Apply(ctx context.Context, names []string, onLine func(stri
 	return m.runner.Stream(ctx, nil, "apk", args, onLine)
 }
 
+// apk keeps an explicit world file, so "auto-installed orphans" do not exist
+// as a concept; removal stays a manual `apk del`.
+
+func (*apkManager) RemoveUnusedSupported() bool { return false }
+
+func (*apkManager) UnusedPackages(context.Context) ([]string, error) {
+	return nil, ErrRemoveUnusedUnsupported
+}
+
+func (*apkManager) RemoveUnused(context.Context, []string, func(string)) error {
+	return ErrRemoveUnusedUnsupported
+}
+
 var apkVersionLine = regexp.MustCompile(`^(.+)-([0-9][^\s<]*)\s+<\s+(\S+)$`)
 
 // parseApkVersion reads `apk version` upgrade lines:
@@ -83,6 +96,31 @@ func (m *pacmanManager) Check(ctx context.Context) ([]db.PackageUpdate, []db.Pac
 	return packages, nil, nil
 }
 
+func (*pacmanManager) RemoveUnusedSupported() bool { return true }
+
+// UnusedPackages lists orphans via `pacman -Qtdq` (exit 1 simply means none).
+func (m *pacmanManager) UnusedPackages(ctx context.Context) ([]string, error) {
+	out, code, err := m.runner.Run(ctx, nil, "pacman", "-Qtdq")
+	if err != nil {
+		return nil, fmt.Errorf("pacman -Qtdq: %w", err)
+	}
+	if code != 0 && strings.TrimSpace(out) != "" {
+		return nil, fmt.Errorf("pacman -Qtdq exited %d: %s", code, outputTailText(out, 300))
+	}
+	var names []string
+	for _, line := range strings.Split(out, "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			names = append(names, strings.Fields(name)[0])
+		}
+	}
+	return names, nil
+}
+
+func (m *pacmanManager) RemoveUnused(ctx context.Context, names []string, onLine func(string)) error {
+	args := append([]string{"-Rns", "--noconfirm"}, names...)
+	return m.runner.Stream(ctx, nil, "pacman", args, onLine)
+}
+
 func (m *pacmanManager) Apply(ctx context.Context, names []string, onLine func(string)) error {
 	args := append([]string{"-S", "--noconfirm"}, names...)
 	return m.runner.Stream(ctx, nil, "pacman", args, onLine)
@@ -126,6 +164,29 @@ func (m *zypperManager) Check(ctx context.Context) ([]db.PackageUpdate, []db.Pac
 	return packages, nil, nil
 }
 
+func (*zypperManager) RemoveUnusedSupported() bool { return true }
+
+// UnusedPackages lists unneeded packages via `zypper packages --unneeded`.
+func (m *zypperManager) UnusedPackages(ctx context.Context) ([]string, error) {
+	out, code, err := m.runner.Run(ctx, nil, "zypper", "--non-interactive", "packages", "--unneeded")
+	if err != nil {
+		return nil, fmt.Errorf("zypper packages: %w", err)
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("zypper packages exited %d: %s", code, outputTailText(out, 300))
+	}
+	var names []string
+	for _, p := range parseZypperTable(out, false) {
+		names = append(names, p.Name)
+	}
+	return names, nil
+}
+
+func (m *zypperManager) RemoveUnused(ctx context.Context, names []string, onLine func(string)) error {
+	args := append([]string{"--non-interactive", "remove", "-y"}, names...)
+	return m.runner.Stream(ctx, nil, "zypper", args, onLine)
+}
+
 func (m *zypperManager) Apply(ctx context.Context, names []string, onLine func(string)) error {
 	args := append([]string{"--non-interactive", "update", "-y"}, names...)
 	return m.runner.Stream(ctx, nil, "zypper", args, onLine)
@@ -134,18 +195,36 @@ func (m *zypperManager) Apply(ctx context.Context, names []string, onLine func(s
 // parseZypperListUpdates reads the pipe table from `zypper list-updates`,
 // locating columns by the header row rather than fixed positions.
 func parseZypperListUpdates(out string) []db.PackageUpdate {
+	return parseZypperTable(out, true)
+}
+
+// parseZypperTable is the shared pipe-table reader. With requireAvailable it
+// only returns rows zypper marks "v" (available) and needs an Available
+// Version column; without it, every row counts (used for --unneeded).
+func parseZypperTable(out string, requireAvailable bool) []db.PackageUpdate {
 	lines := strings.Split(out, "\n")
 	headerIdx := -1
 	var headers []string
 	for i, line := range lines {
-		if !strings.Contains(strings.ToLower(line), "available version") {
-			continue
+		cells := strings.Split(line, "|")
+		lower := make([]string, len(cells))
+		for j, cell := range cells {
+			lower[j] = strings.ToLower(strings.TrimSpace(cell))
 		}
-		headerIdx = i
-		for _, cell := range strings.Split(line, "|") {
-			headers = append(headers, strings.ToLower(strings.TrimSpace(cell)))
+		hasName, hasAvailable := false, false
+		for _, c := range lower {
+			if c == "name" {
+				hasName = true
+			}
+			if c == "available version" {
+				hasAvailable = true
+			}
 		}
-		break
+		if hasName && (!requireAvailable || hasAvailable) {
+			headerIdx = i
+			headers = lower
+			break
+		}
 	}
 	if headerIdx < 0 {
 		return nil
@@ -156,9 +235,12 @@ func parseZypperListUpdates(out string) []db.PackageUpdate {
 	}
 	nameIdx, okName := col["name"]
 	curIdx, okCur := col["current version"]
+	if !okCur {
+		curIdx, okCur = col["version"]
+	}
 	newIdx, okNew := col["available version"]
 	statusIdx, hasStatus := col["status"]
-	if !okName || !okNew {
+	if !okName {
 		return nil
 	}
 
@@ -171,13 +253,16 @@ func parseZypperListUpdates(out string) []db.PackageUpdate {
 		for i := range cells {
 			cells[i] = strings.TrimSpace(cells[i])
 		}
-		if hasStatus && !strings.Contains(cells[statusIdx], "v") {
+		if requireAvailable && hasStatus && !strings.Contains(cells[statusIdx], "v") {
 			continue
 		}
 		if cells[nameIdx] == "" || cells[nameIdx] == "Name" {
 			continue
 		}
-		p := db.PackageUpdate{Name: cells[nameIdx], NewVersion: cells[newIdx]}
+		p := db.PackageUpdate{Name: cells[nameIdx]}
+		if okNew {
+			p.NewVersion = cells[newIdx]
+		}
 		if okCur {
 			p.CurrentVersion = cells[curIdx]
 		}

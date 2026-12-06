@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.15.0](0.15.0.md) | 2026-12-07 | Patching Actions menu with Remove unused packages (apt/dnf/pacman/zypper orphan sweep with server-side revalidation), green Up-to-date states |
 | [0.14.0](0.14.0.md) | 2026-12-07 | Server patching for the local host: package-manager discovery (apt/dnf/apk/pacman/zypper), selectable updates, held-back reporting, scheduled checks and automatic security updates in a maintenance window |
 | [0.13.0](0.13.0.md) | 2026-12-07 | Malware scan for the whole host (processes, ports, persistence, users/SSH, files, containers, kernel) with durable reports; live progress bar and step tracker during panel self-update |
 | [0.12.0](0.12.0.md) | 2026-12-06 | Environment variables: Normal view with search/filter/add/edit/delete, admin-only Developer View for pasting raw `.env` text with `build`/`runtime`/`secret` flags |

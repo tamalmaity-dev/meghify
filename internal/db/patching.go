@@ -18,8 +18,9 @@ const (
 
 // Patch run kinds, states and triggers.
 const (
-	PatchRunCheck = "check"
-	PatchRunApply = "apply"
+	PatchRunCheck        = "check"
+	PatchRunApply        = "apply"
+	PatchRunRemoveUnused = "remove-unused"
 
 	PatchRunRunning   = "running"
 	PatchRunCompleted = "completed"
