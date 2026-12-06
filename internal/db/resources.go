@@ -108,9 +108,9 @@ func (r *ResourceRepo) DeleteService(ctx context.Context, id string) error {
 func (r *ResourceRepo) CreateDatabase(ctx context.Context, d *Database) error {
 	now := Text(time.Now().UTC())
 	if _, err := r.db.ExecContext(ctx,
-		`INSERT INTO databases (id, environment_id, node_id, name, kind, version, status, public_port, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		d.ID, d.EnvironmentID, NullString(d.NodeID), d.Name, d.Kind, d.Version, d.Status, d.PublicPort, now, now); err != nil {
+		`INSERT INTO databases (id, environment_id, node_id, name, kind, version, image, description, status, public_port, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		d.ID, d.EnvironmentID, NullString(d.NodeID), d.Name, d.Kind, d.Version, d.Image, d.Description, d.Status, d.PublicPort, now, now); err != nil {
 		return fmt.Errorf("insert database: %w", err)
 	}
 	d.CreatedAt, d.UpdatedAt = Parse(now), Parse(now)
@@ -120,7 +120,7 @@ func (r *ResourceRepo) CreateDatabase(ctx context.Context, d *Database) error {
 func scanDatabase(scanner interface{ Scan(...any) error }) (*Database, error) {
 	var d Database
 	var nodeID, createdAt, updatedAt sql.NullString
-	err := scanner.Scan(&d.ID, &d.EnvironmentID, &nodeID, &d.Name, &d.Kind, &d.Version, &d.Status,
+	err := scanner.Scan(&d.ID, &d.EnvironmentID, &nodeID, &d.Name, &d.Kind, &d.Version, &d.Image, &d.Description, &d.Status,
 		&d.PublicPort, &createdAt, &updatedAt)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -136,7 +136,7 @@ func scanDatabase(scanner interface{ Scan(...any) error }) (*Database, error) {
 // DatabaseByID loads a database.
 func (r *ResourceRepo) DatabaseByID(ctx context.Context, id string) (*Database, error) {
 	d, err := scanDatabase(r.db.QueryRowContext(ctx,
-		`SELECT id, environment_id, node_id, name, kind, version, status, public_port, created_at, updated_at
+		`SELECT id, environment_id, node_id, name, kind, version, image, description, status, public_port, created_at, updated_at
 		   FROM databases WHERE id = ?`, id))
 	if err != nil {
 		return nil, fmt.Errorf("database %s: %w", id, err)
@@ -147,7 +147,7 @@ func (r *ResourceRepo) DatabaseByID(ctx context.Context, id string) (*Database, 
 // DatabasesByEnvironment lists an environment's databases.
 func (r *ResourceRepo) DatabasesByEnvironment(ctx context.Context, envID string) ([]*Database, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, environment_id, node_id, name, kind, version, status, public_port, created_at, updated_at
+		`SELECT id, environment_id, node_id, name, kind, version, image, description, status, public_port, created_at, updated_at
 		   FROM databases WHERE environment_id = ? ORDER BY created_at DESC`, envID)
 	if err != nil {
 		return nil, err
@@ -168,7 +168,7 @@ func (r *ResourceRepo) DatabasesByEnvironment(ctx context.Context, envID string)
 // ListDatabases returns every database.
 func (r *ResourceRepo) ListDatabases(ctx context.Context) ([]*Database, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, environment_id, node_id, name, kind, version, status, public_port, created_at, updated_at
+		`SELECT id, environment_id, node_id, name, kind, version, image, description, status, public_port, created_at, updated_at
 		   FROM databases ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, err

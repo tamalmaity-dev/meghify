@@ -216,6 +216,8 @@ export interface Database {
   name: string;
   kind: string;
   version: string;
+  image?: string;
+  description?: string;
   status: string;
   publicPort: number;
   createdAt: string;

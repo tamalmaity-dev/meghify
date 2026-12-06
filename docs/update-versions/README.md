@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.16.0](0.16.0.md) | 2026-12-07 | Database creation as gallery → image picker → details: 8 engines with variants (PostGIS/PGVector/Valkey/KeyDB/Dragonfly/ClickHouse), custom credentials and initial database, PostgreSQL init options, connection URLs |
 | [0.15.0](0.15.0.md) | 2026-12-07 | Patching Actions menu with Remove unused packages (apt/dnf/pacman/zypper orphan sweep with server-side revalidation), green Up-to-date states |
 | [0.14.0](0.14.0.md) | 2026-12-07 | Server patching for the local host: package-manager discovery (apt/dnf/apk/pacman/zypper), selectable updates, held-back reporting, scheduled checks and automatic security updates in a maintenance window |
 | [0.13.0](0.13.0.md) | 2026-12-07 | Malware scan for the whole host (processes, ports, persistence, users/SSH, files, containers, kernel) with durable reports; live progress bar and step tracker during panel self-update |

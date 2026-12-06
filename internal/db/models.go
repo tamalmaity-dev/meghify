@@ -39,11 +39,14 @@ const (
 
 // Database kinds available for one-click provisioning.
 const (
-	DBPostgres = "postgres"
-	DBMySQL    = "mysql"
-	DBMariaDB  = "mariadb"
-	DBRedis    = "redis"
-	DBMongo    = "mongodb"
+	DBPostgres   = "postgres"
+	DBMySQL      = "mysql"
+	DBMariaDB    = "mariadb"
+	DBRedis      = "redis"
+	DBMongo      = "mongodb"
+	DBKeyDB      = "keydb"
+	DBDragonfly  = "dragonfly"
+	DBClickHouse = "clickhouse"
 )
 
 // Deployment lifecycle states.
@@ -262,16 +265,21 @@ type Service struct {
 
 // Database is a provisioned database instance.
 type Database struct {
-	ID            string    `json:"id"`
-	EnvironmentID string    `json:"environmentId"`
-	NodeID        string    `json:"nodeId,omitempty"`
-	Name          string    `json:"name"`
-	Kind          string    `json:"kind"`
-	Version       string    `json:"version"`
-	Status        string    `json:"status"`
-	PublicPort    int       `json:"publicPort"`
-	CreatedAt     time.Time `json:"createdAt"`
-	UpdatedAt     time.Time `json:"updatedAt"`
+	ID            string `json:"id"`
+	EnvironmentID string `json:"environmentId"`
+	NodeID        string `json:"nodeId,omitempty"`
+	Name          string `json:"name"`
+	Kind          string `json:"kind"`
+	Version       string `json:"version"`
+	// Image is the full container image reference (repo:tag) chosen at
+	// creation. Empty on rows provisioned before image selection existed;
+	// those reconstruct from Kind+Version.
+	Image       string    `json:"image,omitempty"`
+	Description string    `json:"description,omitempty"`
+	Status      string    `json:"status"`
+	PublicPort  int       `json:"publicPort"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 // Deployment is one execution of the pipeline against an application.

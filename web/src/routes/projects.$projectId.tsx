@@ -1,10 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowRight,
   ChevronLeft,
   ChevronRight,
   Database as DatabaseIcon,
   ExternalLink,
+  Eye,
+  EyeOff,
   FileCode2,
+  FileText,
   GitBranch,
   Github,
   Layers,
@@ -103,49 +107,152 @@ const APP_SOURCES: SourceCard[] = [
   },
 ];
 
+interface DatabaseImageChoice {
+  label: string;
+  image: string;
+  description: string;
+  note?: string;
+  default?: boolean;
+}
+
 interface DatabaseCard {
   kind: string;
   title: string;
-  version: string;
   description: string;
+  monogram: string;
   iconClass: string;
+  imageHint: string;
+  defaultUser: string;
+  defaultDb: string;
+  showInitialDb: boolean;
+  images: DatabaseImageChoice[];
 }
 
+// Mirrors the server catalog (internal/api/handlers_databases.go): only
+// these image references can be provisioned.
 const DATABASE_CARDS: DatabaseCard[] = [
   {
     kind: "postgres",
     title: "PostgreSQL",
-    version: "17",
-    description: "Advanced relational database with strong SQL standards compliance.",
+    description: "An extensible relational database with strong SQL support.",
+    monogram: "Pg",
     iconClass: "bg-sky-500/15 text-sky-600 dark:text-sky-300",
+    imageHint: "Use PostgreSQL 18 unless the workload needs bundled extensions.",
+    defaultUser: "postgres",
+    defaultDb: "postgres",
+    showInitialDb: true,
+    images: [
+      { label: "PostgreSQL 18", image: "postgres:18-alpine", description: "PostgreSQL 18 (Alpine image)", default: true },
+      { label: "PostgreSQL 17", image: "postgres:17-alpine", description: "PostgreSQL 17 (Alpine image)" },
+      { label: "PostgreSQL 16", image: "postgres:16-alpine", description: "PostgreSQL 16 (Alpine image)" },
+      { label: "PostGIS", image: "postgis/postgis:17-3.5", description: "PostgreSQL with PostGIS geographic extensions", note: "AMD only" },
+      { label: "PGVector 17", image: "pgvector/pgvector:pg17", description: "PostgreSQL with vector extensions for embeddings" },
+      { label: "PGVector 16", image: "pgvector/pgvector:pg16", description: "PostgreSQL with vector extensions for embeddings" },
+    ],
   },
   {
     kind: "mysql",
     title: "MySQL",
-    version: "8.4",
-    description: "The most popular open-source relational database.",
+    description: "A relational database for web and general-purpose applications.",
+    monogram: "My",
     iconClass: "bg-amber-500/15 text-amber-600 dark:text-amber-300",
+    imageHint: "Use the latest LTS unless your application needs a specific version.",
+    defaultUser: "root",
+    defaultDb: "app",
+    showInitialDb: true,
+    images: [
+      { label: "MySQL 8.4", image: "mysql:8.4", description: "MySQL 8.4 LTS", default: true },
+      { label: "MySQL 8.0", image: "mysql:8.0", description: "MySQL 8.0 (previous LTS)" },
+    ],
   },
   {
     kind: "mariadb",
     title: "MariaDB",
-    version: "11.8",
-    description: "Community relational database, a drop-in replacement for MySQL.",
+    description: "A relational database and drop-in replacement for MySQL.",
+    monogram: "Ma",
     iconClass: "bg-violet-500/15 text-violet-600 dark:text-violet-300",
+    imageHint: "Use the latest release unless your application needs a specific version.",
+    defaultUser: "root",
+    defaultDb: "app",
+    showInitialDb: true,
+    images: [
+      { label: "MariaDB 11.8", image: "mariadb:11.8", description: "MariaDB 11.8, a drop-in replacement for MySQL", default: true },
+      { label: "MariaDB 11.4 LTS", image: "mariadb:11.4", description: "MariaDB 11.4 LTS" },
+    ],
   },
   {
     kind: "redis",
-    title: "Redis",
-    version: "7",
-    description: "In-memory key-value store for caching, queues and sessions.",
+    title: "Redis / Valkey",
+    description: "An in-memory key-value store for caching, queues, and sessions.",
+    monogram: "Re",
     iconClass: "bg-danger/15 text-danger",
+    imageHint: "Redis and Valkey are wire-compatible; pick either image.",
+    defaultUser: "",
+    defaultDb: "",
+    showInitialDb: false,
+    images: [
+      { label: "Redis 7", image: "redis:7-alpine", description: "Redis 7 (Alpine image)", default: true },
+      { label: "Redis 8", image: "redis:8-alpine", description: "Redis 8 (Alpine image)" },
+      { label: "Valkey 8", image: "valkey/valkey:8-alpine", description: "Valkey 8, the open-source fork of Redis" },
+    ],
+  },
+  {
+    kind: "keydb",
+    title: "KeyDB",
+    description: "A multithreaded, Redis-compatible in-memory store.",
+    monogram: "Kd",
+    iconClass: "bg-yellow-500/15 text-yellow-600 dark:text-yellow-300",
+    imageHint: "KeyDB ships a single rolling image.",
+    defaultUser: "",
+    defaultDb: "",
+    showInitialDb: false,
+    images: [
+      { label: "KeyDB", image: "eqalpha/keydb:latest", description: "A multithreaded, Redis-compatible in-memory store", default: true },
+    ],
+  },
+  {
+    kind: "dragonfly",
+    title: "Dragonfly",
+    description: "An in-memory datastore compatible with Redis and Memcached.",
+    monogram: "Dr",
+    iconClass: "bg-slate-500/15 text-slate-600 dark:text-slate-300",
+    imageHint: "Dragonfly ships a single rolling image.",
+    defaultUser: "",
+    defaultDb: "",
+    showInitialDb: false,
+    images: [
+      { label: "DragonflyDB", image: "docker.dragonflydb.io/dragonflydb/dragonfly:latest", description: "An in-memory datastore compatible with Redis and Memcached", default: true },
+    ],
   },
   {
     kind: "mongodb",
     title: "MongoDB",
-    version: "8",
-    description: "Document database for flexible, JSON-like records at any scale.",
+    description: "A NoSQL database that stores JSON-like documents.",
+    monogram: "Mo",
     iconClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
+    imageHint: "Use the latest release unless your application needs a specific version.",
+    defaultUser: "root",
+    defaultDb: "app",
+    showInitialDb: true,
+    images: [
+      { label: "MongoDB 8", image: "mongo:8", description: "MongoDB 8 NoSQL database", default: true },
+      { label: "MongoDB 7", image: "mongo:7", description: "MongoDB 7 NoSQL database" },
+    ],
+  },
+  {
+    kind: "clickhouse",
+    title: "ClickHouse",
+    description: "A column-oriented database for real-time analytics.",
+    monogram: "Ch",
+    iconClass: "bg-amber-500/15 text-amber-600 dark:text-amber-300",
+    imageHint: "Use the latest release unless your workload needs a specific version.",
+    defaultUser: "default",
+    defaultDb: "default",
+    showInitialDb: true,
+    images: [
+      { label: "ClickHouse 24.8", image: "clickhouse/clickhouse-server:24.8", description: "A column-oriented database for real-time analytics", default: true },
+      { label: "ClickHouse 23.8 LTS", image: "clickhouse/clickhouse-server:23.8", description: "ClickHouse 23.8 LTS" },
+    ],
   },
 ];
 
@@ -167,6 +274,17 @@ interface DatabaseResult {
   password: string;
   port: number;
   user: string;
+  initialDatabase?: string;
+  image?: string;
+  internalUrl?: string;
+  externalUrl?: string;
+}
+
+/** Random URL-safe-ish password for the credentials form's Generate action. */
+function generateDbPassword() {
+  const buf = new Uint32Array(18);
+  crypto.getRandomValues(buf);
+  return Array.from(buf, (n) => n.toString(36)).join("").slice(0, 28);
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -204,10 +322,27 @@ export function ProjectDetailPage() {
   const [dbForm, setDbForm] = useState<{
     name: string;
     kind: string;
-    version: string;
+    image: string;
+    description: string;
+    username: string;
+    password: string;
+    initialDatabase: string;
+    initArgs: string;
+    hostAuthMethod: string;
     nodeId: string;
   } | null>(null);
-  const [credentials, setCredentials] = useState<{ user: string; password: string; port: number } | null>(null);
+  const [dbStep, setDbStep] = useState<"gallery" | "images" | "details">("gallery");
+  const [dbEngineKind, setDbEngineKind] = useState<string>("postgres");
+  const [showDbPassword, setShowDbPassword] = useState(false);
+  const [credentials, setCredentials] = useState<{
+    user: string;
+    password: string;
+    port: number;
+    initialDatabase?: string;
+    image?: string;
+    internalUrl?: string;
+    externalUrl?: string;
+  } | null>(null);
 
   // GitHub App flow: pick a source (GitHub App), then the account it is
   // installed on, then a repository, then its build configuration — the same
@@ -352,9 +487,25 @@ export function ProjectDetailPage() {
     mutationFn: (payload: Record<string, unknown>) => api.post<DatabaseResult>("/databases", payload),
     onSuccess: async (result) => {
       await queryClient.invalidateQueries({ queryKey: ["databases"] });
-      setCredentials({ user: result.user, password: result.password, port: result.port });
+      setCredentials({
+        user: result.user,
+        password: result.password,
+        port: result.port,
+        initialDatabase: result.initialDatabase,
+        image: result.image,
+        internalUrl: result.internalUrl,
+        externalUrl: result.externalUrl,
+      });
     },
   });
+
+  const closeCredentials = () => {
+    setCredentials(null);
+    setDbForm(null);
+    setDbStep("gallery");
+  };
+
+  const dbEngine = DATABASE_CARDS.find((card) => card.kind === dbEngineKind);
 
   const submitApplication = () => {
     const body = {
@@ -564,7 +715,7 @@ export function ProjectDetailPage() {
                           <StatusBadge status={db.status} />
                         </span>
                         <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
-                          {db.kind} {db.version}
+                          {db.image || `${db.kind} ${db.version}`}
                           {db.publicPort ? ` · port ${db.publicPort}` : ""}
                         </span>
                       </span>
@@ -1050,6 +1201,318 @@ export function ProjectDetailPage() {
             </Card>
           </div>
         </>
+      ) : dbStep === "images" && dbEngine ? (
+        <>
+          <button
+            className="mb-2 inline-flex items-center gap-1 text-[11.5px] text-muted transition-colors hover:text-ink"
+            onClick={() => setDbStep("gallery")}
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+            Databases
+          </button>
+
+          <PageHeader
+            title={`Select a ${dbEngine.title} image`}
+            description={dbEngine.imageHint}
+          />
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            {dbEngine.images.map((variant) => (
+              <button
+                key={variant.image}
+                type="button"
+                onClick={() => {
+                  setDbForm({
+                    name: "",
+                    kind: dbEngine.kind,
+                    image: variant.image,
+                    description: "",
+                    username: dbEngine.defaultUser,
+                    password: "",
+                    initialDatabase: dbEngine.defaultDb,
+                    initArgs: "",
+                    hostAuthMethod: "",
+                    nodeId: "",
+                  });
+                  setShowDbPassword(false);
+                  setDbStep("details");
+                }}
+                className="rounded-xl border border-line/70 bg-recessed/35 p-4 text-left transition-colors hover:border-brand/45"
+              >
+                <span className="flex items-start justify-between gap-3">
+                  <span className="flex flex-wrap items-center gap-2">
+                    <span className="text-[13px] font-semibold text-ink">{variant.label}</span>
+                    {variant.default && (
+                      <span className="rounded-full border border-brand/25 bg-brand/12 px-2 py-0.5 text-[10px] font-medium text-brand">
+                        Default
+                      </span>
+                    )}
+                    {variant.note && (
+                      <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400">
+                        {variant.note}
+                      </span>
+                    )}
+                  </span>
+                  <FileText className="h-4 w-4 shrink-0 text-faint" />
+                </span>
+                <span className="mt-1.5 block text-[11.5px] leading-relaxed text-muted">
+                  {variant.description}
+                </span>
+              </button>
+            ))}
+          </div>
+        </>
+      ) : dbStep === "details" && dbEngine && dbForm ? (
+        <>
+          <button
+            className="mb-2 inline-flex items-center gap-1 text-[11.5px] text-muted transition-colors hover:text-ink"
+            onClick={() => setDbStep("images")}
+          >
+            <ChevronLeft className="h-3.5 w-3.5" />
+            {dbEngine.title} images
+          </button>
+
+          <PageHeader
+            title="Database details"
+            description="Leave the password blank to generate one — it is shown once after creation."
+          />
+
+          <div className="space-y-4">
+            <Card>
+              <CardHeader>
+                <CardTitle>General</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor="db-name">Name *</Label>
+                    <Input
+                      id="db-name"
+                      value={dbForm.name}
+                      onChange={(event) => setDbForm({ ...dbForm, name: event.target.value })}
+                      placeholder={`${dbForm.kind}-db`}
+                      autoFocus
+                    />
+                  </div>
+                  <div>
+                    <Label htmlFor="db-description">Description</Label>
+                    <Input
+                      id="db-description"
+                      value={dbForm.description}
+                      onChange={(event) =>
+                        setDbForm({ ...dbForm, description: event.target.value })
+                      }
+                      placeholder="Optional"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <Label htmlFor="db-image">Image *</Label>
+                    <button
+                      type="button"
+                      className="text-[11px] font-medium text-brand hover:underline"
+                      onClick={() => setDbStep("images")}
+                    >
+                      Change image
+                    </button>
+                  </div>
+                  <Input id="db-image" value={dbForm.image} readOnly className="font-mono text-[12px]" />
+                </div>
+                <div>
+                  <Label htmlFor="db-node">Server</Label>
+                  <Select
+                    id="db-node"
+                    value={dbForm.nodeId}
+                    onChange={(event) => setDbForm({ ...dbForm, nodeId: event.target.value })}
+                  >
+                    <option value="">This server</option>
+                    {(nodes.data ?? [])
+                      .filter((node) => node.id !== "local")
+                      .map((node) => (
+                        <option key={node.id} value={node.id}>
+                          {node.name}
+                        </option>
+                      ))}
+                  </Select>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Credentials</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <Label htmlFor="db-username">Username</Label>
+                    <Input
+                      id="db-username"
+                      value={dbForm.username}
+                      onChange={(event) =>
+                        setDbForm({ ...dbForm, username: event.target.value })
+                      }
+                      placeholder={dbEngine.defaultUser || "default user"}
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    <p className="mt-1 text-[10.5px] text-faint">
+                      {dbEngine.kind === "mysql" || dbEngine.kind === "mariadb"
+                        ? "A non-root user is created with this password; root keeps the same password."
+                        : "Blank uses the image default user."}
+                    </p>
+                  </div>
+                  <div>
+                    <Label htmlFor="db-password">Password</Label>
+                    <div className="relative">
+                      <Input
+                        id="db-password"
+                        type={showDbPassword ? "text" : "password"}
+                        value={dbForm.password}
+                        onChange={(event) =>
+                          setDbForm({ ...dbForm, password: event.target.value })
+                        }
+                        placeholder="Generated if blank"
+                        autoComplete="new-password"
+                        spellCheck={false}
+                        className="pr-16 font-mono text-[12px]"
+                      />
+                      <div className="absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-0.5">
+                        <button
+                          type="button"
+                          title="Generate password"
+                          aria-label="Generate password"
+                          className="rounded p-1 text-muted transition-colors hover:text-ink"
+                          onClick={() => {
+                            setDbForm({ ...dbForm, password: generateDbPassword() });
+                            setShowDbPassword(true);
+                          }}
+                        >
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title={showDbPassword ? "Hide password" : "Show password"}
+                          aria-label={showDbPassword ? "Hide password" : "Show password"}
+                          className="rounded p-1 text-muted transition-colors hover:text-ink"
+                          onClick={() => setShowDbPassword((show) => !show)}
+                        >
+                          {showDbPassword ? (
+                            <EyeOff className="h-3.5 w-3.5" />
+                          ) : (
+                            <Eye className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    {dbForm.password !== "" && dbForm.password.length < 8 && (
+                      <p className="mt-1 text-[10.5px] text-danger">
+                        Use at least 8 characters.
+                      </p>
+                    )}
+                  </div>
+                </div>
+                {dbEngine.showInitialDb && (
+                  <div className="sm:w-1/2 sm:pr-1.5">
+                    <Label htmlFor="db-initial-db">Initial database</Label>
+                    <Input
+                      id="db-initial-db"
+                      value={dbForm.initialDatabase}
+                      onChange={(event) =>
+                        setDbForm({ ...dbForm, initialDatabase: event.target.value })
+                      }
+                      placeholder={dbEngine.defaultDb || "app"}
+                      spellCheck={false}
+                    />
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            {dbEngine.kind === "postgres" && (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Initialization</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <Label htmlFor="db-init-args">Initdb arguments</Label>
+                      <Input
+                        id="db-init-args"
+                        value={dbForm.initArgs}
+                        onChange={(event) =>
+                          setDbForm({ ...dbForm, initArgs: event.target.value })
+                        }
+                        placeholder="Leave empty to use the image default."
+                        spellCheck={false}
+                        className="font-mono text-[12px]"
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="db-host-auth">Host authentication method</Label>
+                      <Select
+                        id="db-host-auth"
+                        value={dbForm.hostAuthMethod}
+                        onChange={(event) =>
+                          setDbForm({ ...dbForm, hostAuthMethod: event.target.value })
+                        }
+                      >
+                        <option value="">Leave empty to use the image default.</option>
+                        <option value="scram-sha-256">scram-sha-256</option>
+                        <option value="md5">md5</option>
+                        <option value="password">password</option>
+                        <option value="trust">trust</option>
+                      </Select>
+                    </div>
+                  </div>
+                </CardContent>
+              </Card>
+            )}
+
+            {environmentId === "" && (
+              <p className="text-[11px] text-warn">
+                This project has no environment yet — reload once one exists.
+              </p>
+            )}
+            {createDatabase.isError && (
+              <p className="text-[11px] text-danger">{errorText(createDatabase.error)}</p>
+            )}
+
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={() => setDbStep("gallery")}>
+                Cancel
+              </Button>
+              <Button
+                variant="primary"
+                disabled={
+                  dbForm.name.trim() === "" ||
+                  environmentId === "" ||
+                  createDatabase.isPending ||
+                  (dbForm.password !== "" && dbForm.password.length < 8)
+                }
+                onClick={() =>
+                  createDatabase.mutate({
+                    name: dbForm.name.trim(),
+                    kind: dbForm.kind,
+                    image: dbForm.image,
+                    description: dbForm.description.trim() || undefined,
+                    username: dbForm.username.trim() || undefined,
+                    password: dbForm.password || undefined,
+                    initialDatabase: dbForm.initialDatabase.trim() || undefined,
+                    initArgs: dbForm.initArgs.trim() || undefined,
+                    hostAuthMethod: dbForm.hostAuthMethod || undefined,
+                    environmentId,
+                    nodeId: dbForm.nodeId,
+                  })
+                }
+              >
+                {createDatabase.isPending ? "Creating…" : "Create database"}
+              </Button>
+            </div>
+          </div>
+        </>
       ) : (
         <>
           <button
@@ -1160,33 +1623,33 @@ export function ProjectDetailPage() {
                     >
                       <div className="flex items-center gap-2.5">
                         <span
-                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${card.iconClass}`}
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[12px] font-bold ${card.iconClass}`}
                         >
-                          <DatabaseIcon className="h-4 w-4" />
+                          {card.monogram}
                         </span>
-                        <div className="min-w-0">
-                          <div className="truncate text-[13px] font-semibold text-ink">
-                            {card.title}
-                          </div>
-                          <div className="text-[10px] font-medium tracking-wider text-faint uppercase">
-                            version {card.version}
-                          </div>
+                        <div className="truncate text-[13px] font-semibold text-ink">
+                          {card.title}
                         </div>
                       </div>
                       <p className="mt-3 flex-1 text-[11.5px] leading-relaxed text-muted">
                         {card.description}
                       </p>
-                      <div className="mt-3 flex justify-end border-t border-line/45 pt-3">
+                      <div className="mt-3 flex items-center justify-between border-t border-line/45 pt-3">
+                        <span className="flex items-center gap-2 text-faint">
+                          <FileText className="h-3.5 w-3.5" />
+                          <DatabaseIcon className="h-3.5 w-3.5" />
+                        </span>
                         <Button
                           variant="primary"
                           size="sm"
                           onClick={() => {
                             setCredentials(null);
-                            setDbForm({ name: "", kind: card.kind, version: "", nodeId: "" });
+                            setDbEngineKind(card.kind);
+                            setDbStep("images");
                           }}
                         >
-                          Create
-                          <ChevronRight className="h-3.5 w-3.5" />
+                          Configure
+                          <ArrowRight className="h-3.5 w-3.5" />
                         </Button>
                       </div>
                     </div>
@@ -1370,45 +1833,16 @@ export function ProjectDetailPage() {
       </Modal>
 
       <Modal
-        open={dbForm !== null}
-        onClose={() => setDbForm(null)}
-        title={credentials ? "Database created" : "Create a database"}
-        description={
-          credentials
-            ? undefined
-            : "A root password is generated and stored encrypted; it is shown once, right after creation."
-        }
+        open={credentials !== null}
+        onClose={closeCredentials}
+        title="Database created"
         footer={
-          credentials ? (
-            <Button variant="primary" onClick={() => setDbForm(null)}>
-              Done
-            </Button>
-          ) : (
-            <>
-              <Button variant="ghost" onClick={() => setDbForm(null)}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                disabled={!dbForm || dbForm.name.trim() === "" || environmentId === "" || createDatabase.isPending}
-                onClick={() =>
-                  dbForm &&
-                  createDatabase.mutate({
-                    name: dbForm.name.trim(),
-                    kind: dbForm.kind,
-                    version: dbForm.version.trim() || undefined,
-                    environmentId,
-                    nodeId: dbForm.nodeId,
-                  })
-                }
-              >
-                Create
-              </Button>
-            </>
-          )
+          <Button variant="primary" onClick={closeCredentials}>
+            Done
+          </Button>
         }
       >
-        {credentials ? (
+        {credentials && (
           <div className="space-y-3">
             <p className="text-[12px] text-muted">
               Store these credentials now — the password is not shown again. They are already
@@ -1416,76 +1850,42 @@ export function ProjectDetailPage() {
             </p>
             <div className="space-y-2 rounded-lg border border-line/70 bg-recessed p-3 font-mono text-[12px] text-ink">
               <div className="flex justify-between gap-4">
-                <span className="text-muted">user</span>
+                <span className="shrink-0 text-muted">user</span>
                 <span className="select-all">{credentials.user || "default"}</span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-muted">password</span>
-                <span className="select-all">{credentials.password}</span>
+                <span className="shrink-0 text-muted">password</span>
+                <span className="break-all select-all">{credentials.password}</span>
               </div>
               <div className="flex justify-between gap-4">
-                <span className="text-muted">port</span>
+                <span className="shrink-0 text-muted">port</span>
                 <span>{credentials.port}</span>
               </div>
+              {credentials.initialDatabase && (
+                <div className="flex justify-between gap-4">
+                  <span className="shrink-0 text-muted">database</span>
+                  <span className="select-all">{credentials.initialDatabase}</span>
+                </div>
+              )}
+              {credentials.image && (
+                <div className="flex justify-between gap-4">
+                  <span className="shrink-0 text-muted">image</span>
+                  <span className="break-all select-all">{credentials.image}</span>
+                </div>
+              )}
+              {credentials.internalUrl && (
+                <div className="flex justify-between gap-4">
+                  <span className="shrink-0 text-muted">internal URL</span>
+                  <span className="break-all select-all">{credentials.internalUrl}</span>
+                </div>
+              )}
+              {credentials.externalUrl && (
+                <div className="flex justify-between gap-4">
+                  <span className="shrink-0 text-muted">external URL</span>
+                  <span className="break-all select-all">{credentials.externalUrl}</span>
+                </div>
+              )}
             </div>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div>
-              <Label htmlFor="db-name">Name</Label>
-              <Input
-                id="db-name"
-                value={dbForm?.name ?? ""}
-                onChange={(event) => dbForm && setDbForm({ ...dbForm, name: event.target.value })}
-                placeholder={`${dbForm?.kind ?? "app"}-db`}
-                autoFocus
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <Label htmlFor="db-kind">Kind</Label>
-                <Select
-                  id="db-kind"
-                  value={dbForm?.kind ?? "postgres"}
-                  onChange={(event) => dbForm && setDbForm({ ...dbForm, kind: event.target.value })}
-                >
-                  {DATABASE_CARDS.map((card) => (
-                    <option key={card.kind} value={card.kind}>
-                      {card.title}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div>
-                <Label htmlFor="db-version">Version</Label>
-                <Input
-                  id="db-version"
-                  value={dbForm?.version ?? ""}
-                  onChange={(event) => dbForm && setDbForm({ ...dbForm, version: event.target.value })}
-                  placeholder="default"
-                />
-              </div>
-            </div>
-            <div>
-              <Label htmlFor="db-node">Server</Label>
-              <Select
-                id="db-node"
-                value={dbForm?.nodeId ?? ""}
-                onChange={(event) => dbForm && setDbForm({ ...dbForm, nodeId: event.target.value })}
-              >
-                <option value="">This server</option>
-                {(nodes.data ?? [])
-                  .filter((node) => node.id !== "local")
-                  .map((node) => (
-                    <option key={node.id} value={node.id}>
-                      {node.name}
-                    </option>
-                  ))}
-              </Select>
-            </div>
-            {createDatabase.isError && (
-              <p className="text-[11px] text-danger">{errorText(createDatabase.error)}</p>
-            )}
           </div>
         )}
       </Modal>
