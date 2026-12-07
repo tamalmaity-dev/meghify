@@ -33,6 +33,9 @@ const (
 // A variable so tests can point the check at a local server.
 var latestReleaseURL = "https://api.github.com/repos/tamalmaity-dev/meghify/releases/latest"
 
+// releaseAssetBaseURL serves install.sh per release tag; a variable for tests.
+var releaseAssetBaseURL = "https://github.com/tamalmaity-dev/meghify/releases/download"
+
 // updateStatus is the shape Settings consumes. Errors are reported inside the
 // body (with HTTP 200) so a network failure never breaks the page.
 type updateStatus struct {
@@ -259,6 +262,12 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
+	// Binary updates never refresh the installed CLI script, so an old CLI
+	// (e.g. one predating progress reporting) would run this update blind.
+	// Reinstall it from the release being applied first; best-effort.
+	refreshCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	refreshCLI(refreshCtx, status.Latest)
+	cancel()
 	if err := startUpdateUnit(cli); err != nil {
 		writeError(w, http.StatusInternalServerError, "could not start the update: "+err.Error())
 		return
@@ -302,18 +311,94 @@ func (s *Server) updateProgress(w http.ResponseWriter, r *http.Request) {
 	}
 	stale := state.Stale(time.Now())
 	status := state.Status
+	percent := state.Percent
+	message := state.Message
 	if stale {
 		status = updateprogress.StatusIdle
+	} else if status == updateprogress.StatusDownloading && percent >= 0 && percent <= 10 {
+		// The panel seeds 5% at apply time. A current CLI overwrites it
+		// within a second and refreshes UpdatedAt constantly; an older CLI
+		// never writes again, leaving the seed frozen. After 25s without a
+		// write, report honest indeterminate downloading instead of a
+		// misleading frozen bar.
+		if updated, err := time.Parse(time.RFC3339, state.UpdatedAt); err == nil &&
+			time.Since(updated) > 25*time.Second {
+			percent = -1
+			message = "Downloading the new release…"
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      status,
-		"percent":     state.Percent,
-		"message":     state.Message,
+		"percent":     percent,
+		"message":     message,
 		"fromVersion": state.FromVersion,
 		"toVersion":   state.ToVersion,
 		"updatedAt":   state.UpdatedAt,
 		"stale":       stale,
 	})
+}
+
+// refreshCLI is the apply-time CLI refresh, a variable so tests can stub
+// out the network fetch.
+var refreshCLI = refreshInstalledCLI
+
+// refreshInstalledCLI downloads the target release's install.sh and
+// reinstalls the embedded `meghify` CLI from it. Best-effort: any failure
+// leaves the installed CLI untouched.
+func refreshInstalledCLI(ctx context.Context, tag string) {
+	if tag == "" || meghifyCLIPath == "" {
+		return
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		releaseAssetBaseURL+"/"+tag+"/install.sh", nil)
+	if err != nil {
+		return
+	}
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return
+	}
+	script, ok := extractCLISection(string(body))
+	if !ok {
+		return
+	}
+	script = strings.ReplaceAll(script, "{{PANEL_DIR}}", updateprogress.Dir())
+	tmp := meghifyCLIPath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(script), 0o755); err != nil {
+		return
+	}
+	_ = os.Rename(tmp, meghifyCLIPath)
+}
+
+// extractCLISection pulls the embedded CLI heredoc out of install.sh: the
+// lines between the `cat > /usr/local/bin/meghify <<'CLI'` opener and its
+// closing CLI marker.
+func extractCLISection(content string) (string, bool) {
+	lines := strings.Split(content, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(line, "cat > /usr/local/bin/meghify <<'CLI'") {
+			start = i + 1
+			break
+		}
+	}
+	if start < 0 {
+		return "", false
+	}
+	for j := start; j < len(lines); j++ {
+		if lines[j] == "CLI" {
+			return strings.Join(lines[start:j], "\n") + "\n", true
+		}
+	}
+	return "", false
 }
 
 // updateBlockedReason explains why the panel cannot update itself. Docker

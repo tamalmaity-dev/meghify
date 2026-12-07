@@ -41,6 +41,12 @@ type State struct {
 	UpdatedAt   string `json:"updatedAt,omitempty"`
 }
 
+// Dir returns the directory holding the status file (the panel binary's
+// install directory, which is also the PANEL_DIR the CLI was generated for).
+func Dir() string {
+	return filepath.Dir(Path())
+}
+
 // Path returns the status file location shared with the CLI.
 func Path() string {
 	if override := os.Getenv("MEGHIFY_UPDATE_STATUS_FILE"); override != "" {

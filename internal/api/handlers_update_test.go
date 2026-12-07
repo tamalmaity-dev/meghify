@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -148,13 +149,17 @@ func TestApplyUpdateStartsSystemdUnit(t *testing.T) {
 	previousStart := startUpdateUnit
 	previousUnit := meghifyUnitPath
 	previousCLI := meghifyCLIPath
+	previousRefresh := refreshCLI
 	t.Cleanup(func() {
 		isContainer = previousContainer
 		lookPath = previousLookPath
 		startUpdateUnit = previousStart
 		meghifyUnitPath = previousUnit
 		meghifyCLIPath = previousCLI
+		refreshCLI = previousRefresh
 	})
+	// No network in tests: stub the CLI refresh fetch.
+	refreshCLI = func(context.Context, string) {}
 
 	isContainer = func() bool { return false }
 	meghifyUnitPath = unit
@@ -251,6 +256,53 @@ func TestVersionParts(t *testing.T) {
 	}
 }
 
+func TestRefreshInstalledCLI(t *testing.T) {
+	installer := "#!/usr/bin/env bash\n" +
+		"cat > /usr/local/bin/meghify <<'CLI'\n" +
+		"#!/usr/bin/env bash\n" +
+		"DIR=\"{{PANEL_DIR}}\"\n" +
+		"echo cli\n" +
+		"CLI\n" +
+		"echo done\n"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(installer))
+	}))
+	defer server.Close()
+
+	previousBase := releaseAssetBaseURL
+	previousCLI := meghifyCLIPath
+	dest := filepath.Join(t.TempDir(), "meghify")
+	releaseAssetBaseURL = server.URL
+	meghifyCLIPath = dest
+	t.Cleanup(func() {
+		releaseAssetBaseURL = previousBase
+		meghifyCLIPath = previousCLI
+	})
+
+	refreshInstalledCLI(context.Background(), "v0.17.2")
+
+	data, err := os.ReadFile(dest)
+	if err != nil {
+		t.Fatalf("refreshed CLI not written: %v", err)
+	}
+	content := string(data)
+	if strings.Contains(content, "{{PANEL_DIR}}") {
+		t.Fatalf("placeholder not substituted: %q", content)
+	}
+	if !strings.Contains(content, "DIR=\""+updateprogress.Dir()+"\"") {
+		t.Fatalf("DIR not set to panel dir: %q", content)
+	}
+	if !strings.HasPrefix(content, "#!/usr/bin/env bash\n") {
+		t.Fatalf("unexpected CLI content: %q", content)
+	}
+}
+
+func TestExtractCLISectionMissing(t *testing.T) {
+	if _, ok := extractCLISection("no markers here\n"); ok {
+		t.Fatal("expected extraction failure")
+	}
+}
+
 func TestUpdateProgressEndpoint(t *testing.T) {
 	t.Setenv("MEGHIFY_UPDATE_STATUS_FILE", filepath.Join(t.TempDir(), "update-status.json"))
 	server := &Server{}
@@ -286,6 +338,21 @@ func TestUpdateProgressEndpoint(t *testing.T) {
 	}
 	if body["toVersion"] != "v0.13.0" {
 		t.Fatalf("toVersion = %v", body["toVersion"])
+	}
+
+	// A frozen panel-seeded snapshot (an updater that never writes progress)
+	// degrades to honest indeterminate downloading instead of a stuck bar.
+	if err := updateprogress.Write(updateprogress.State{
+		Status: updateprogress.StatusDownloading, Percent: 5,
+		Message:   "Starting the updater…",
+		UpdatedAt: time.Now().Add(-60 * time.Second).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body = get()
+	if body["status"] != "downloading" || body["percent"] != float64(-1) ||
+		!strings.Contains(body["message"].(string), "Downloading the new release") {
+		t.Fatalf("frozen seed state = %v", body)
 	}
 
 	// An abandoned in-flight state reads as idle.

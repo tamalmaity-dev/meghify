@@ -200,10 +200,9 @@ export function UpdateCard({
               <div className="space-y-2.5">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="text-muted">
-                    {upd?.message ??
-                      (unreachable
-                        ? "Panel is restarting — waiting for it to come back…"
-                        : `Updating to ${updatingTo}…`)}
+                    {unreachable
+                      ? "Panel is restarting — waiting for it to come back…"
+                      : (upd?.message ?? `Updating to ${updatingTo}…`)}
                   </span>
                   {percent >= 0 && (
                     <span className="font-mono font-medium text-ink">{percent}%</span>

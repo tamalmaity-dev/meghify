@@ -156,6 +156,20 @@ fetch_progress() { # <url> <dest> — download while reporting progress (10–60
   fi
 }
 
+refresh_cli() { # refresh_cli <tag> — reinstall the meghify CLI from the release installer
+  local tag="$1" tmpd script
+  tmpd="$(mktemp -d /tmp/meghify-cli.XXXXXX)" || return 0
+  if fetch "${REPO_URL}/releases/download/${tag}/install.sh" "$tmpd/install.sh" 2>/dev/null; then
+    script="$(awk '/^cat > \/usr\/local\/bin\/meghify/{f=1;next} f&&/^CLI$/{exit} f' "$tmpd/install.sh")"
+    if [[ -n "$script" ]]; then
+      printf '%s\n' "$script" | sed "s|{{PANEL_DIR}}|${PANEL_DIR}|g" > "${PANEL_DIR}/.meghify-cli.new" 2>/dev/null \
+        && chmod +x "${PANEL_DIR}/.meghify-cli.new" \
+        && mv -f "${PANEL_DIR}/.meghify-cli.new" /usr/local/bin/meghify 2>/dev/null || true
+    fi
+  fi
+  rm -rf "$tmpd"
+}
+
 api_get() { fetch "$1" /dev/stdout 2>/dev/null || true; }
 
 # ---------------------------------------------------------------------------
@@ -323,6 +337,7 @@ swap_and_check() { # binary swap with rollback — used by --update
   upd_status healthcheck 93 "Waiting for the panel to come back…"
   if wait_healthy; then
     rm -f "$PANEL_DIR/meghify.old"
+    refresh_cli "$UPD_TO" || true
     upd_status done 100 "Updated to ${UPD_TO}"
     return 0
   fi
@@ -1072,6 +1087,20 @@ fetch_progress() { # <url> <dest> — download while reporting progress (10–60
     wget -qO "$dest" "$url"
   fi
 }
+refresh_cli() { # refresh_cli <tag> — reinstall this CLI from the release installer
+  local tag="$1" tmpd script
+  tmpd="$(mktemp -d /tmp/meghify-cli.XXXXXX)" || return 0
+  if fetch "${REPO}/releases/download/${tag}/install.sh" "$tmpd/install.sh" 2>/dev/null; then
+    script="$(awk '/^cat > \/usr\/local\/bin\/meghify/{f=1;next} f&&/^CLI$/{exit} f' "$tmpd/install.sh")"
+    if [[ -n "$script" ]]; then
+      printf '%s\n' "$script" | sed "s|{{PANEL_DIR}}|${DIR}|g" > "${DIR}/.meghify-cli.new" 2>/dev/null \
+        && chmod +x "${DIR}/.meghify-cli.new" \
+        && mv -f "${DIR}/.meghify-cli.new" /usr/local/bin/meghify 2>/dev/null || true
+    fi
+  fi
+  rm -rf "$tmpd"
+}
+
 ver_ge() { printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1 | grep -qx "$2"; }
 env_get() { sed -n "s/^${2}=//p" "$1" 2>/dev/null | tail -n1 | tr -d '\r'; }
 
@@ -1249,6 +1278,7 @@ swap_and_check() { # swap_and_check <tag> — binary swap with rollback (systemd
     sleep 2
   done
   rm -f "$DIR/meghify.old"
+  refresh_cli "$tag" || true
   upd_status done 100 "Updated to ${tag}"
 }
 
