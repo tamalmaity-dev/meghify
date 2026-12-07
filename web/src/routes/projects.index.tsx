@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ChevronRight, FolderKanban, Plus } from "lucide-react";
+import { ChevronRight, FolderKanban, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
-import { api } from "@/lib/api";
+import { toast } from "sonner";
+import { api, ApiError } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { PageHeader } from "@/components/app-shell";
 import { Card, CardContent } from "@/components/ui/card";
@@ -20,6 +21,8 @@ export function ProjectsPage() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
+  const [confirmName, setConfirmName] = useState("");
 
   const projects = useQuery({
     queryKey: ["projects"],
@@ -35,6 +38,24 @@ export function ProjectsPage() {
       setDescription("");
       return navigate({ to: "/projects/$projectId", params: { projectId: project.id } });
     },
+  });
+
+  const nameTaken =
+    name.trim() !== "" &&
+    (projects.data ?? []).some(
+      (project) => project.name.trim().toLowerCase() === name.trim().toLowerCase(),
+    );
+
+  const remove = useMutation({
+    mutationFn: (id: string) => api.delete(`/projects/${id}`),
+    onSuccess: async () => {
+      setDeleteTarget(null);
+      setConfirmName("");
+      toast.success("Project deleted");
+      await queryClient.invalidateQueries({ queryKey: ["projects"] });
+    },
+    onError: (error) =>
+      toast.error(error instanceof ApiError ? error.message : "Could not delete the project"),
   });
 
   const navigate = useNavigate();
@@ -88,7 +109,25 @@ export function ProjectsPage() {
                     <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-brand/12 text-[11px] font-semibold text-brand">
                       {project.name.slice(0, 2).toUpperCase()}
                     </div>
-                    <ChevronRight className="h-4 w-4 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
+                    <span className="flex items-center gap-1">
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          title="Delete project"
+                          aria-label={`Delete project ${project.name}`}
+                          className="rounded p-1 text-faint transition-colors hover:text-danger"
+                          onClick={(event) => {
+                            event.preventDefault();
+                            event.stopPropagation();
+                            setDeleteTarget(project);
+                            setConfirmName("");
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                      <ChevronRight className="h-4 w-4 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
+                    </span>
                   </div>
                   <div className="mt-3 text-[14px] font-semibold text-ink">{project.name}</div>
                   <div className="mt-1 line-clamp-2 flex-1 text-[12px] text-muted">
@@ -116,7 +155,7 @@ export function ProjectsPage() {
             </Button>
             <Button
               variant="primary"
-              disabled={!name.trim() || create.isPending}
+              disabled={!name.trim() || nameTaken || create.isPending}
               onClick={() => create.mutate()}
             >
               Create project
@@ -134,6 +173,11 @@ export function ProjectsPage() {
               placeholder="Acme storefront"
               autoFocus
             />
+            {nameTaken && (
+              <p className="mt-1 text-[11px] text-danger">
+                A project with this name already exists.
+              </p>
+            )}
           </div>
           <div>
             <Label htmlFor="project-description">Description</Label>
@@ -147,6 +191,40 @@ export function ProjectsPage() {
           {create.isError && (
             <p className="text-[11px] text-danger">{String(create.error)}</p>
           )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={deleteTarget !== null}
+        onClose={() => setDeleteTarget(null)}
+        title="Delete project"
+        description="This permanently deletes the project and everything inside it — all applications, databases, containers, volumes and data."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDeleteTarget(null)} disabled={remove.isPending}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={confirmName.trim() !== deleteTarget?.name || remove.isPending}
+              onClick={() => deleteTarget && remove.mutate(deleteTarget.id)}
+            >
+              {remove.isPending ? "Deleting…" : "Delete project"}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2">
+          <p className="text-[12px] text-muted">
+            Type <span className="font-medium text-ink">{deleteTarget?.name}</span> to confirm.
+          </p>
+          <Input
+            value={confirmName}
+            onChange={(event) => setConfirmName(event.target.value)}
+            placeholder={deleteTarget?.name ?? ""}
+            autoComplete="off"
+            spellCheck={false}
+          />
         </div>
       </Modal>
     </>

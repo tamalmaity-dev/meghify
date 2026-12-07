@@ -24,6 +24,25 @@ func (s *Server) listProjects(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, projects)
 }
 
+// projectNameTaken reports whether another project already uses this name
+// (case-insensitive). Existing duplicates created before this guard remain
+// untouched; new ones are refused at the API boundary.
+func (s *Server) projectNameTaken(ctx context.Context, name, excludeID string) (bool, error) {
+	projects, err := s.store.Projects.ListProjects(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, project := range projects {
+		if project.ID == excludeID {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(project.Name), name) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	var req createProjectRequest
 	if err := decode(r, &req); err != nil {
@@ -37,6 +56,13 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(name) > 100 {
 		writeError(w, http.StatusBadRequest, "project name is too long")
+		return
+	}
+	if taken, err := s.projectNameTaken(r.Context(), name, ""); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if taken {
+		writeError(w, http.StatusConflict, "a project with this name already exists")
 		return
 	}
 
@@ -77,7 +103,19 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "project name is required")
 		return
 	}
-	if err := s.store.Projects.UpdateProject(r.Context(), id, strings.TrimSpace(req.Name), req.Description); err != nil {
+	name := strings.TrimSpace(req.Name)
+	if len(name) > 100 {
+		writeError(w, http.StatusBadRequest, "project name is too long")
+		return
+	}
+	if taken, err := s.projectNameTaken(r.Context(), name, id); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	} else if taken {
+		writeError(w, http.StatusConflict, "a project with this name already exists")
+		return
+	}
+	if err := s.store.Projects.UpdateProject(r.Context(), id, name, req.Description); err != nil {
 		mapError(w, err)
 		return
 	}

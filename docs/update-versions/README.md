@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.20.0](0.20.0.md) | 2026-12-07 | Pull-progress lines now stream into database startup and deployment logs; project deletion (cascading, type-to-confirm) from the page and list; duplicate project names refused with an inline warning |
 | [0.19.0](0.19.0.md) | 2026-12-07 | Database startup logs (live pull/lifecycle output during create/restart), Access SSL + public-access/port-mapping controls, strong generated passwords and random name/database defaults with required-field marks |
 | [0.18.0](0.18.0.md) | 2026-12-07 | Fix update progress freezing at 5% (panel/CLI self-refresh, honest indeterminate state), fix database detail navigation (outlet layout) with row actions on the Databases list |
 | [0.17.1](0.17.1.md) | 2026-12-07 | Fix: whole database rows (project view and global list) now open the detail page, matching application rows |

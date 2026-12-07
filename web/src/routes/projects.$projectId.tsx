@@ -16,11 +16,12 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Trash2,
 } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import { toast } from "sonner";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { api } from "@/lib/api";
 import { displayHost } from "@/lib/utils";
 import { useSession } from "@/lib/session";
@@ -544,6 +545,28 @@ export function ProjectDetailPage() {
     onError: () => setDbLogsOpen(false),
   });
 
+  const navigate = useNavigate();
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [confirmDeleteName, setConfirmDeleteName] = useState("");
+
+  const deleteProject = useMutation({
+    mutationFn: () => api.delete(`/projects/${projectId}`),
+    onSuccess: async () => {
+      toast.success("Project deleted");
+      await queryClient.invalidateQueries({ queryKey: ["projects"] });
+      navigate({ to: "/projects" });
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
+
+  const projectEnvIds = new Set((environments.data ?? []).map((env) => env.id));
+  const projectAppCount = (apps.data ?? []).filter((app) =>
+    projectEnvIds.has(app.environmentId),
+  ).length;
+  const projectDbCount = (databases.data ?? []).filter((db) =>
+    projectEnvIds.has(db.environmentId),
+  ).length;
+
   const closeCredentials = () => {
     setCredentials(null);
     setDbForm(null);
@@ -646,10 +669,23 @@ export function ProjectDetailPage() {
             description={project.data?.description || "No description"}
             actions={
               isAdmin ? (
-                <Button variant="primary" onClick={() => setView("choose")}>
-                  <Plus className="h-4 w-4" />
-                  New resource
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={() => {
+                      setConfirmDeleteName("");
+                      setDeleteOpen(true);
+                    }}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete project
+                  </Button>
+                  <Button variant="primary" onClick={() => setView("choose")}>
+                    <Plus className="h-4 w-4" />
+                    New resource
+                  </Button>
+                </div>
               ) : undefined
             }
           />
@@ -1947,6 +1983,46 @@ export function ProjectDetailPage() {
             </div>
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        title="Delete project"
+        description="This permanently deletes the project and everything inside it — all applications, databases, containers, volumes and data. This cannot be undone."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setDeleteOpen(false)} disabled={deleteProject.isPending}>
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={
+                confirmDeleteName.trim() !== (project.data?.name ?? "") ||
+                deleteProject.isPending
+              }
+              onClick={() => deleteProject.mutate()}
+            >
+              {deleteProject.isPending ? "Deleting…" : "Delete project"}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2">
+          <p className="text-[12px] text-muted">
+            This project contains {projectAppCount} application
+            {projectAppCount === 1 ? "" : "s"} and {projectDbCount} database
+            {projectDbCount === 1 ? "" : "s"}. Type{" "}
+            <span className="font-medium text-ink">{project.data?.name}</span> to confirm.
+          </p>
+          <Input
+            value={confirmDeleteName}
+            onChange={(event) => setConfirmDeleteName(event.target.value)}
+            placeholder={project.data?.name ?? ""}
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </div>
       </Modal>
 
       <GitHubAppDialog open={newAppOpen} onClose={() => setNewAppOpen(false)} />
