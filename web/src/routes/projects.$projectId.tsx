@@ -26,6 +26,7 @@ import { displayHost } from "@/lib/utils";
 import { useSession } from "@/lib/session";
 import { PageHeader } from "@/components/app-shell";
 import { GitHubAppDialog } from "@/components/github-app-dialog";
+import { DatabaseStartupLogsModal } from "@/components/database-startup-logs";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
@@ -101,7 +102,7 @@ const APP_SOURCES: SourceCard[] = [
     title: "Docker Image",
     tag: "Docker source",
     description:
-      "Deploy a prebuilt image from any registry — no repository, no build step.",
+      "Deploy a prebuilt image from any registry â€” no repository, no build step.",
     icon: <Package className="h-4 w-4" />,
     iconClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
   },
@@ -125,6 +126,7 @@ export interface DatabaseCard {
   defaultUser: string;
   defaultDb: string;
   showInitialDb: boolean;
+  port: number;
   images: DatabaseImageChoice[];
 }
 
@@ -133,6 +135,7 @@ export interface DatabaseCard {
 export const DATABASE_CARDS: DatabaseCard[] = [
   {
     kind: "postgres",
+    port: 5432,
     title: "PostgreSQL",
     description: "An extensible relational database with strong SQL support.",
     monogram: "Pg",
@@ -152,6 +155,7 @@ export const DATABASE_CARDS: DatabaseCard[] = [
   },
   {
     kind: "mysql",
+    port: 3306,
     title: "MySQL",
     description: "A relational database for web and general-purpose applications.",
     monogram: "My",
@@ -167,6 +171,7 @@ export const DATABASE_CARDS: DatabaseCard[] = [
   },
   {
     kind: "mariadb",
+    port: 3306,
     title: "MariaDB",
     description: "A relational database and drop-in replacement for MySQL.",
     monogram: "Ma",
@@ -182,6 +187,7 @@ export const DATABASE_CARDS: DatabaseCard[] = [
   },
   {
     kind: "redis",
+    port: 6379,
     title: "Redis / Valkey",
     description: "An in-memory key-value store for caching, queues, and sessions.",
     monogram: "Re",
@@ -198,6 +204,7 @@ export const DATABASE_CARDS: DatabaseCard[] = [
   },
   {
     kind: "keydb",
+    port: 6379,
     title: "KeyDB",
     description: "A multithreaded, Redis-compatible in-memory store.",
     monogram: "Kd",
@@ -212,6 +219,7 @@ export const DATABASE_CARDS: DatabaseCard[] = [
   },
   {
     kind: "dragonfly",
+    port: 6379,
     title: "Dragonfly",
     description: "An in-memory datastore compatible with Redis and Memcached.",
     monogram: "Dr",
@@ -226,6 +234,7 @@ export const DATABASE_CARDS: DatabaseCard[] = [
   },
   {
     kind: "mongodb",
+    port: 27017,
     title: "MongoDB",
     description: "A NoSQL database that stores JSON-like documents.",
     monogram: "Mo",
@@ -241,6 +250,7 @@ export const DATABASE_CARDS: DatabaseCard[] = [
   },
   {
     kind: "clickhouse",
+    port: 8123,
     title: "ClickHouse",
     description: "A column-oriented database for real-time analytics.",
     monogram: "Ch",
@@ -280,11 +290,43 @@ interface DatabaseResult {
   externalUrl?: string;
 }
 
-/** Random URL-safe-ish password for the credentials form's Generate action. */
+/**
+ * Strong generated password: 32 characters from letters and digits,
+ * guaranteed to contain lowercase, uppercase and a digit. Character picks
+ * use crypto.getRandomValues with rejection sampling (no modulo bias);
+ * only the shuffle positions use Math.random.
+ */
 function generateDbPassword() {
-  const buf = new Uint32Array(18);
+  const lower = "abcdefghijklmnopqrstuvwxyz";
+  const upper = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  const digits = "0123456789";
+  const alphabet = lower + upper + digits;
+  const pickFrom = (charset: string) => {
+    const limit = Math.floor(256 / charset.length) * charset.length;
+    const buf = new Uint8Array(1);
+    let b = 0;
+    do {
+      crypto.getRandomValues(buf);
+      b = buf[0];
+    } while (b >= limit);
+    return charset[b % charset.length];
+  };
+
+  const chars = [pickFrom(lower), pickFrom(upper), pickFrom(digits)];
+  while (chars.length < 32) chars.push(pickFrom(alphabet));
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join("");
+}
+
+/** Short random suffix for default database/instance names. */
+function randomToken(length: number) {
+  const charset = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const buf = new Uint8Array(length);
   crypto.getRandomValues(buf);
-  return Array.from(buf, (n) => n.toString(36)).join("").slice(0, 28);
+  return Array.from(buf, (b) => charset[b % charset.length]).join("");
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -334,6 +376,7 @@ export function ProjectDetailPage() {
   const [dbStep, setDbStep] = useState<"gallery" | "images" | "details">("gallery");
   const [dbEngineKind, setDbEngineKind] = useState<string>("postgres");
   const [showDbPassword, setShowDbPassword] = useState(false);
+  const [dbLogsOpen, setDbLogsOpen] = useState(false);
   const [credentials, setCredentials] = useState<{
     user: string;
     password: string;
@@ -345,7 +388,7 @@ export function ProjectDetailPage() {
   } | null>(null);
 
   // GitHub App flow: pick a source (GitHub App), then the account it is
-  // installed on, then a repository, then its build configuration — the same
+  // installed on, then a repository, then its build configuration â€” the same
   // steps Coolify walks through when adding a private repository.
   const [githubStep, setGithubStep] = useState<"apps" | "repos" | "configure" | null>(null);
   const [githubInstallation, setGithubInstallation] = useState<GitHubInstallation | null>(null);
@@ -457,7 +500,7 @@ export function ProjectDetailPage() {
   };
 
   const createApplication = useMutation({
-    // The environment rides on the query string: POST /applications?environmentId=…
+    // The environment rides on the query string: POST /applications?environmentId=â€¦
     mutationFn: (input: { environmentId: string; body: Record<string, unknown> }) =>
       api.post<Application>(
         `/applications?environmentId=${encodeURIComponent(input.environmentId)}`,
@@ -470,7 +513,7 @@ export function ProjectDetailPage() {
       setGithubInstallation(null);
       setGithubRepo(null);
       setView("resources");
-      toast.success(`${created.name} created — open it to deploy`);
+      toast.success(`${created.name} created â€” open it to deploy`);
     },
   });
 
@@ -486,6 +529,7 @@ export function ProjectDetailPage() {
   const createDatabase = useMutation({
     mutationFn: (payload: Record<string, unknown>) => api.post<DatabaseResult>("/databases", payload),
     onSuccess: async (result) => {
+      setDbLogsOpen(false);
       await queryClient.invalidateQueries({ queryKey: ["databases"] });
       setCredentials({
         user: result.user,
@@ -497,6 +541,7 @@ export function ProjectDetailPage() {
         externalUrl: result.externalUrl,
       });
     },
+    onError: () => setDbLogsOpen(false),
   });
 
   const closeCredentials = () => {
@@ -720,7 +765,7 @@ export function ProjectDetailPage() {
                         </span>
                         <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
                           {db.image || `${db.kind} ${db.version}`}
-                          {db.publicPort ? ` · port ${db.publicPort}` : ""}
+                          {db.publicPort ? ` Â· port ${db.publicPort}` : ""}
                         </span>
                       </span>
                       <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
@@ -768,7 +813,7 @@ export function ProjectDetailPage() {
           {githubApps.isLoading ? (
             <Card>
               <CardContent className="py-8 text-center text-[12px] text-muted">
-                Loading GitHub Apps…
+                Loading GitHub Appsâ€¦
               </CardContent>
             </Card>
           ) : githubApps.isError ? (
@@ -851,7 +896,7 @@ export function ProjectDetailPage() {
 
                       <div className="mt-2.5 border-t border-line/50 pt-2.5">
                         {githubInstallations.isLoading ? (
-                          <p className="text-[11px] text-muted">Loading installations…</p>
+                          <p className="text-[11px] text-muted">Loading installationsâ€¦</p>
                         ) : githubInstallations.isError ? (
                           <p className="text-[11px] text-danger">
                             {errorText(githubInstallations.error)}
@@ -860,8 +905,8 @@ export function ProjectDetailPage() {
                           <p className="text-[11px] text-muted">
                             {app.configured
                               ? installUrl !== ""
-                                ? "Not installed on any account yet — press Install, grant access on GitHub, then Refresh."
-                                : "Not installed on any account yet — open this source in Sources to install it."
+                                ? "Not installed on any account yet â€” press Install, grant access on GitHub, then Refresh."
+                                : "Not installed on any account yet â€” open this source in Sources to install it."
                               : "Finish the setup to install it on your GitHub account."}
                           </p>
                         ) : (
@@ -887,7 +932,7 @@ export function ProjectDetailPage() {
                                     {installation.accountType === "Organization"
                                       ? "Organization"
                                       : "User"}{" "}
-                                    ·{" "}
+                                    Â·{" "}
                                     {installation.repositorySelection === "all"
                                       ? "all repositories"
                                       : "selected repositories"}
@@ -954,7 +999,7 @@ export function ProjectDetailPage() {
             <CardContent className="p-0">
               {githubRepos.isLoading ? (
                 <p className="px-4 py-8 text-center text-[12px] text-muted">
-                  Loading repositories from GitHub…
+                  Loading repositories from GitHubâ€¦
                 </p>
               ) : githubRepos.isError ? (
                 <p className="px-4 py-8 text-center text-[12px] text-danger">
@@ -1228,13 +1273,15 @@ export function ProjectDetailPage() {
                 type="button"
                 onClick={() => {
                   setDbForm({
-                    name: "",
+                    name: `${dbEngine.kind}-${randomToken(6)}`,
                     kind: dbEngine.kind,
                     image: variant.image,
                     description: "",
                     username: dbEngine.defaultUser,
-                    password: "",
-                    initialDatabase: dbEngine.defaultDb,
+                    password: generateDbPassword(),
+                    initialDatabase: dbEngine.showInitialDb
+                      ? `app_${randomToken(8)}`
+                      : "",
                     initArgs: "",
                     hostAuthMethod: "",
                     nodeId: "",
@@ -1279,7 +1326,7 @@ export function ProjectDetailPage() {
 
           <PageHeader
             title="Database details"
-            description="Leave the password blank to generate one — it is shown once after creation."
+            description="A strong password and database name are generated for you — edit them, or regenerate the password, before creating."
           />
 
           <div className="space-y-4">
@@ -1369,7 +1416,7 @@ export function ProjectDetailPage() {
                     </p>
                   </div>
                   <div>
-                    <Label htmlFor="db-password">Password</Label>
+                    <Label htmlFor="db-password">Password *</Label>
                     <div className="relative">
                       <Input
                         id="db-password"
@@ -1378,7 +1425,7 @@ export function ProjectDetailPage() {
                         onChange={(event) =>
                           setDbForm({ ...dbForm, password: event.target.value })
                         }
-                        placeholder="Generated if blank"
+                        placeholder="At least 8 characters"
                         autoComplete="new-password"
                         spellCheck={false}
                         className="pr-16 font-mono text-[12px]"
@@ -1478,7 +1525,7 @@ export function ProjectDetailPage() {
 
             {environmentId === "" && (
               <p className="text-[11px] text-warn">
-                This project has no environment yet — reload once one exists.
+                This project has no environment yet â€” reload once one exists.
               </p>
             )}
             {createDatabase.isError && (
@@ -1497,7 +1544,8 @@ export function ProjectDetailPage() {
                   createDatabase.isPending ||
                   (dbForm.password !== "" && dbForm.password.length < 8)
                 }
-                onClick={() =>
+                onClick={() => {
+                  setDbLogsOpen(true);
                   createDatabase.mutate({
                     name: dbForm.name.trim(),
                     kind: dbForm.kind,
@@ -1510,10 +1558,10 @@ export function ProjectDetailPage() {
                     hostAuthMethod: dbForm.hostAuthMethod || undefined,
                     environmentId,
                     nodeId: dbForm.nodeId,
-                  })
-                }
+                  });
+                }}
               >
-                {createDatabase.isPending ? "Creating…" : "Create database"}
+                {createDatabase.isPending ? "Creatingâ€¦" : "Create database"}
               </Button>
             </div>
           </div>
@@ -1828,7 +1876,7 @@ export function ProjectDetailPage() {
 
           {environmentId === "" && (
             <p className="text-[11px] text-warn">
-              This project has no environment yet — reload once one exists.
+              This project has no environment yet â€” reload once one exists.
             </p>
           )}
           {createApplication.isError && (
@@ -1836,6 +1884,12 @@ export function ProjectDetailPage() {
           )}
         </div>
       </Modal>
+
+      <DatabaseStartupLogsModal
+        databaseId={null}
+        open={dbLogsOpen}
+        onClose={() => setDbLogsOpen(false)}
+      />
 
       <Modal
         open={credentials !== null}
@@ -1850,7 +1904,7 @@ export function ProjectDetailPage() {
         {credentials && (
           <div className="space-y-3">
             <p className="text-[12px] text-muted">
-              Store these credentials now — the password is not shown again. They are already
+              Store these credentials now â€” the password is not shown again. They are already
               attached to this database&apos;s environment variables for linked apps.
             </p>
             <div className="space-y-2 rounded-lg border border-line/70 bg-recessed p-3 font-mono text-[12px] text-ink">

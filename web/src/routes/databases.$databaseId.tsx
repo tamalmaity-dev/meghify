@@ -6,8 +6,11 @@ import {
   Copy,
   Eye,
   EyeOff,
+  Minus,
   Play,
+  Plus,
   RefreshCw,
+  ScrollText,
   Square,
   Trash2,
   TriangleAlert,
@@ -15,6 +18,7 @@ import {
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
+import { DatabaseStartupLogsModal } from "@/components/database-startup-logs";
 import { DATABASE_CARDS } from "@/routes/projects.$projectId";
 import { useSession } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -36,6 +40,8 @@ interface DbForm {
   initialDatabase: string;
   initArgs: string;
   hostAuthMethod: string;
+  sslEnabled: boolean;
+  sslMode: string;
   publicPort: string;
 }
 
@@ -66,6 +72,7 @@ export function DatabaseDetailPage() {
   const [showInternal, setShowInternal] = useState(false);
   const [showExternal, setShowExternal] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [logsOpen, setLogsOpen] = useState(false);
 
   const db = useQuery({
     queryKey: ["databases", databaseId],
@@ -95,6 +102,8 @@ export function DatabaseDetailPage() {
         initialDatabase: "",
         initArgs: "",
         hostAuthMethod: "",
+        sslEnabled: false,
+        sslMode: "require",
         publicPort: database.publicPort ? String(database.publicPort) : "",
       });
     }
@@ -109,6 +118,8 @@ export function DatabaseDetailPage() {
         initialDatabase: creds.data.initialDatabase,
         initArgs: creds.data.initArgs,
         hostAuthMethod: creds.data.hostAuthMethod,
+        sslEnabled: creds.data.sslEnabled,
+        sslMode: creds.data.sslMode || "require",
       });
     }
     // Load credentials exactly once, when they first arrive.
@@ -174,7 +185,21 @@ export function DatabaseDetailPage() {
         form.initialDatabase !== creds.data.initialDatabase ||
         form.initArgs !== creds.data.initArgs ||
         form.hostAuthMethod !== creds.data.hostAuthMethod ||
+        form.sslEnabled !== creds.data.sslEnabled ||
+        form.sslMode !== (creds.data.sslMode || "require") ||
         (form.password.trim() !== "" && form.password !== loadedPassword)));
+
+  const publicPortNum = Number(form.publicPort) || 0;
+  const isPrivate = publicPortNum === 0;
+  const stepPort = (delta: number) => {
+    const next = Math.max(0, publicPortNum + delta);
+    setForm({ ...form, publicPort: next === 0 ? "" : String(next) });
+  };
+
+  const runAction = (name: "start" | "stop" | "restart") => {
+    setLogsOpen(true);
+    action.mutate(name);
+  };
 
   const submitSave = () => {
     const port = form.publicPort.trim() === "" ? 0 : Number(form.publicPort);
@@ -187,6 +212,8 @@ export function DatabaseDetailPage() {
       initialDatabase: form.initialDatabase,
       initArgs: form.initArgs,
       hostAuthMethod: form.hostAuthMethod,
+      sslEnabled: form.sslEnabled,
+      sslMode: form.sslMode,
       publicPort: Number.isFinite(port) ? port : 0,
     });
   };
@@ -209,13 +236,16 @@ export function DatabaseDetailPage() {
         actions={
           <div className="flex items-center gap-2">
             <StatusBadge status={database.status} />
+            <Button variant="neutral" size="sm" onClick={() => setLogsOpen(true)}>
+              <ScrollText className="h-3.5 w-3.5" /> Startup logs
+            </Button>
             {running ? (
               <>
                 <Button
                   variant="primary"
                   size="sm"
                   disabled={!isAdmin || action.isPending}
-                  onClick={() => action.mutate("restart")}
+                  onClick={() => runAction("restart")}
                 >
                   <RefreshCw className="h-3.5 w-3.5" /> Restart
                 </Button>
@@ -223,7 +253,7 @@ export function DatabaseDetailPage() {
                   variant="neutral"
                   size="sm"
                   disabled={!isAdmin || action.isPending}
-                  onClick={() => action.mutate("stop")}
+                  onClick={() => runAction("stop")}
                 >
                   <Square className="h-3.5 w-3.5" /> Stop
                 </Button>
@@ -235,7 +265,7 @@ export function DatabaseDetailPage() {
                 disabled={
                   !isAdmin || action.isPending || database.status === "deploying"
                 }
-                onClick={() => action.mutate("start")}
+                onClick={() => runAction("start")}
               >
                 <Play className="h-3.5 w-3.5" /> Start
               </Button>
@@ -495,22 +525,114 @@ export function DatabaseDetailPage() {
             </div>
 
             <div>
+              <p className="text-[12px] font-medium text-ink">SSL configuration</p>
+              <p className="mt-0.5 text-[10.5px] text-faint">
+                Encryption settings can only be changed while the database is stopped.
+              </p>
+              <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                <div>
+                  <Label htmlFor="db-ssl">SSL</Label>
+                  <Select
+                    id="db-ssl"
+                    value={form.sslEnabled ? "enabled" : "disabled"}
+                    disabled={!isAdmin || running}
+                    onChange={(event) =>
+                      setForm({ ...form, sslEnabled: event.target.value === "enabled" })
+                    }
+                  >
+                    <option value="disabled">Disabled</option>
+                    <option value="enabled">Enabled</option>
+                  </Select>
+                </div>
+                <div>
+                  <Label htmlFor="db-ssl-mode">SSL mode</Label>
+                  <Select
+                    id="db-ssl-mode"
+                    value={form.sslMode}
+                    disabled={!isAdmin || running || !form.sslEnabled}
+                    onChange={(event) => setForm({ ...form, sslMode: event.target.value })}
+                  >
+                    <option value="require">require (secure)</option>
+                    <option value="prefer">prefer</option>
+                    <option value="verify-ca">verify-ca</option>
+                    <option value="verify-full">verify-full</option>
+                  </Select>
+                </div>
+              </div>
+            </div>
+
+            <div>
               <p className="text-[12px] font-medium text-ink">Public access</p>
-              <div className="mt-2 sm:w-1/2 sm:pr-1.5">
-                <Label htmlFor="db-public-port">Public port</Label>
+              <div className="mt-2 grid gap-3 sm:grid-cols-2">
+                <div>
+                  <Label htmlFor="db-access">Access</Label>
+                  <Select
+                    id="db-access"
+                    value={isPrivate ? "private" : "public"}
+                    disabled={!isAdmin}
+                    onChange={(event) => {
+                      if (event.target.value === "private") {
+                        setForm({ ...form, publicPort: "" });
+                      } else if (isPrivate) {
+                        setForm({ ...form, publicPort: String(engine?.port ?? 5432) });
+                      }
+                    }}
+                  >
+                    <option value="private">Private</option>
+                    <option value="public">Public</option>
+                  </Select>
+                </div>
+                <div>
+                  <Label htmlFor="db-public-port">Public port</Label>
+                  <div className="relative">
+                    <Input
+                      id="db-public-port"
+                      type="number"
+                      min={0}
+                      max={65535}
+                      value={form.publicPort}
+                      disabled={!isAdmin || isPrivate}
+                      placeholder={String(engine?.port ?? "")}
+                      className="pr-14"
+                      onChange={(event) =>
+                        setForm({ ...form, publicPort: event.target.value })
+                      }
+                    />
+                    <div className="absolute top-1/2 right-1 flex -translate-y-1/2 items-center gap-0.5">
+                      <button
+                        type="button"
+                        aria-label="Decrease public port"
+                        disabled={!isAdmin || isPrivate}
+                        className="rounded p-1 text-muted transition-colors hover:text-ink disabled:opacity-40"
+                        onClick={() => stepPort(-1)}
+                      >
+                        <Minus className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Increase public port"
+                        disabled={!isAdmin || isPrivate}
+                        className="rounded p-1 text-muted transition-colors hover:text-ink disabled:opacity-40"
+                        onClick={() => stepPort(1)}
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div className="mt-3 sm:w-1/2 sm:pr-1.5">
+                <Label htmlFor="db-port-mappings">Port mappings</Label>
                 <Input
-                  id="db-public-port"
-                  type="number"
-                  min={0}
-                  max={65535}
-                  value={form.publicPort}
-                  disabled={!isAdmin}
-                  placeholder="Private (no public port)"
-                  onChange={(event) => setForm({ ...form, publicPort: event.target.value })}
+                  id="db-port-mappings"
+                  value={isPrivate ? "" : `${publicPortNum}:${engine?.port ?? ""}`}
+                  readOnly
+                  placeholder="Private — internal only"
+                  className="font-mono text-[12px]"
                 />
                 <p className="mt-1 text-[10.5px] text-faint">
-                  Leave empty or 0 for private (container network only). Changing the port
-                  recreates the container; its data volume is kept.
+                  Databases connect directly to the published port — there is no proxy hop.
+                  Changing the port recreates the container; its data volume is kept.
                 </p>
               </div>
             </div>
@@ -546,6 +668,12 @@ export function DatabaseDetailPage() {
           </CardContent>
         </Card>
       </div>
+
+      <DatabaseStartupLogsModal
+        databaseId={databaseId}
+        open={logsOpen}
+        onClose={() => setLogsOpen(false)}
+      />
 
       <Modal
         open={confirmDelete}

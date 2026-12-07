@@ -322,8 +322,23 @@ export interface DatabaseCredentials {
   initialDatabase: string;
   initArgs: string;
   hostAuthMethod: string;
+  sslEnabled: boolean;
+  sslMode: string;
   internalUrl: string;
   externalUrl: string;
+}
+
+/** One recorded database lifecycle operation with its streamed output. */
+export interface DatabaseOperation {
+  id: string;
+  databaseId: string;
+  action: string;
+  status: string;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs: number;
+  outputTail?: string;
+  error?: string;
 }
 
 export interface PatchStatus {

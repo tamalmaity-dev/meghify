@@ -6,18 +6,67 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tamalmaity-dev/meghify/internal/db"
 	"github.com/tamalmaity-dev/meghify/internal/docker"
 )
+
+// generateStrongPassword returns a 32-character password drawn from letters
+// and digits, guaranteed to contain at least one lowercase letter, one
+// uppercase letter and one digit. All randomness comes from crypto/rand with
+// unbiased rejection sampling (big.Int based selection).
+func generateStrongPassword() (string, error) {
+	const (
+		lower    = "abcdefghijklmnopqrstuvwxyz"
+		upper    = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		digits   = "0123456789"
+		alphabet = lower + upper + digits
+		length   = 32
+	)
+	pick := func(charset string) (byte, error) {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(charset))))
+		if err != nil {
+			return 0, err
+		}
+		return charset[n.Int64()], nil
+	}
+
+	chars := make([]byte, length)
+	for i := range chars {
+		c, err := pick(alphabet)
+		if err != nil {
+			return "", err
+		}
+		chars[i] = c
+	}
+	// Guarantee the three character classes, then shuffle everything.
+	for i, class := range []string{lower, upper, digits} {
+		c, err := pick(class)
+		if err != nil {
+			return "", err
+		}
+		chars[i] = c
+	}
+	for i := length - 1; i > 0; i-- {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(i+1)))
+		if err != nil {
+			return "", err
+		}
+		j := n.Int64()
+		chars[i], chars[j] = chars[j], chars[i]
+	}
+	return string(chars), nil
+}
 
 // randomSecret returns a URL-safe random credential.
 func randomSecret(n int) (string, error) {
@@ -166,6 +215,11 @@ type databaseCredentials struct {
 	InitialDatabase string
 	InitArgs        string
 	HostAuthMethod  string
+	// SSLEnabled/SSLMode are the stored client-TLS preference shown in the
+	// Access section; for PostgreSQL the mode is also reflected in
+	// connection URLs as ?sslmode=.
+	SSLEnabled bool
+	SSLMode    string
 }
 
 var (
@@ -176,6 +230,11 @@ var (
 
 var postgresHostAuthMethods = map[string]bool{
 	"": true, "trust": true, "scram-sha-256": true, "md5": true, "password": true,
+}
+
+// Client TLS modes offered in the Access section (PostgreSQL sslmode values).
+var databaseSSLModes = map[string]bool{
+	"require": true, "prefer": true, "verify-ca": true, "verify-full": true,
 }
 
 // databaseEnv sets the credential variables each image expects.
@@ -265,6 +324,26 @@ func databaseConnectionURL(scheme, user, password, host string, port int, databa
 	return u.String()
 }
 
+// connectionURLWithSSL reflects the stored SSL preference for PostgreSQL
+// clients (?sslmode=) when SSL is enabled.
+func connectionURLWithSSL(raw, kind string, creds databaseCredentials) string {
+	if kind != db.DBPostgres || !creds.SSLEnabled {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return raw
+	}
+	mode := creds.SSLMode
+	if mode == "" {
+		mode = "require"
+	}
+	query := u.Query()
+	query.Set("sslmode", mode)
+	u.RawQuery = query.Encode()
+	return u.String()
+}
+
 // dockerSpec is the internal builder for a database container.
 type dockerSpec struct {
 	Name    string
@@ -340,16 +419,16 @@ func (s *Server) getDatabaseCredentials(w http.ResponseWriter, r *http.Request) 
 	creds := s.databaseStoredCredentials(r.Context(), database)
 	defaults := specForDatabase(database)
 
-	internalURL := databaseConnectionURL(defaults.Scheme, creds.User, creds.Password,
-		databaseContainerName(database), defaults.Port, creds.InitialDatabase)
+	internalURL := connectionURLWithSSL(databaseConnectionURL(defaults.Scheme, creds.User, creds.Password,
+		databaseContainerName(database), defaults.Port, creds.InitialDatabase), database.Kind, creds)
 	externalURL := ""
 	if database.PublicPort > 0 {
 		host := r.Host
 		if h, _, err := net.SplitHostPort(r.Host); err == nil {
 			host = h
 		}
-		externalURL = databaseConnectionURL(defaults.Scheme, creds.User, creds.Password,
-			host, database.PublicPort, creds.InitialDatabase)
+		externalURL = connectionURLWithSSL(databaseConnectionURL(defaults.Scheme, creds.User, creds.Password,
+			host, database.PublicPort, creds.InitialDatabase), database.Kind, creds)
 	}
 
 	s.audit(r.Context(), r, "database.credentials.view", "database", database.ID, nil)
@@ -359,9 +438,52 @@ func (s *Server) getDatabaseCredentials(w http.ResponseWriter, r *http.Request) 
 		"initialDatabase": creds.InitialDatabase,
 		"initArgs":        creds.InitArgs,
 		"hostAuthMethod":  creds.HostAuthMethod,
+		"sslEnabled":      creds.SSLEnabled,
+		"sslMode":         creds.SSLMode,
 		"internalUrl":     internalURL,
 		"externalUrl":     externalURL,
 	})
+}
+
+// latestDatabaseOperation returns the newest lifecycle operation (with its
+// live output tail) for the startup-logs view.
+func (s *Server) latestDatabaseOperation(w http.ResponseWriter, r *http.Request) {
+	op, err := s.store.Resources.LatestDatabaseOperation(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, op)
+}
+
+// latestOperationAnywhere returns the newest operation across all databases.
+// The create wizard polls it while a creation is in flight (the new
+// database ID is not known until the synchronous create responds).
+func (s *Server) latestOperationAnywhere(w http.ResponseWriter, r *http.Request) {
+	op, err := s.store.Resources.LatestDatabaseOperation(r.Context(), "")
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, op)
+}
+
+func (s *Server) listDatabaseOperations(w http.ResponseWriter, r *http.Request) {
+	limit := 20
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	if limit > 50 {
+		limit = 50
+	}
+	ops, err := s.store.Resources.ListDatabaseOperations(r.Context(), chi.URLParam(r, "id"), limit)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, ops)
 }
 
 // updateDatabase edits a database record from its detail page.
@@ -389,6 +511,8 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		InitialDatabase *string `json:"initialDatabase"`
 		InitArgs        *string `json:"initArgs"`
 		HostAuthMethod  *string `json:"hostAuthMethod"`
+		SSLEnabled      *bool   `json:"sslEnabled"`
+		SSLMode         *string `json:"sslMode"`
 		PublicPort      *int    `json:"publicPort"`
 	}
 	if err := decode(r, &req); err != nil {
@@ -524,13 +648,42 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		}
 		creds.HostAuthMethod = method
 	}
+	sslChanged := false
+	if req.SSLEnabled != nil && *req.SSLEnabled != creds.SSLEnabled {
+		sslChanged = true
+		creds.SSLEnabled = *req.SSLEnabled
+	}
+	if req.SSLMode != nil {
+		mode := strings.TrimSpace(*req.SSLMode)
+		if mode != "" {
+			if !databaseSSLModes[mode] {
+				writeError(w, http.StatusBadRequest, "invalid sslMode")
+				return
+			}
+			if mode != creds.SSLMode {
+				sslChanged = true
+				creds.SSLMode = mode
+			}
+		}
+	}
+	if sslChanged && wasRunning {
+		writeError(w, http.StatusConflict, "stop the database before changing SSL settings")
+		return
+	}
 
 	needsRecreate := imageChanged || portChanged
+	var op *databaseOperationRun
+	opErrText := ""
 	if needsRecreate {
+		op = s.beginDatabaseOperation(r.Context(), database.ID, db.DBOpRecreate)
+		defer func() { op.finish(opErrText) }()
+		op.log("Recreating container for updated configuration…")
 		if err := s.removeDatabaseContainer(r.Context(), database); err != nil {
-			writeError(w, http.StatusInternalServerError, "remove container: "+err.Error())
+			opErrText = "remove container: " + err.Error()
+			writeError(w, http.StatusInternalServerError, opErrText)
 			return
 		}
+		op.log("Container removed; data volume kept.")
 		if wasRunning {
 			_ = s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusStopped)
 			database.Status = db.StatusStopped
@@ -565,13 +718,20 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	if req.HostAuthMethod != nil {
 		storeVar("HOST_AUTH_METHOD", creds.HostAuthMethod)
 	}
+	if req.SSLEnabled != nil {
+		storeVar("SSL_ENABLED", strconv.FormatBool(creds.SSLEnabled))
+	}
+	if req.SSLMode != nil && creds.SSLMode != "" {
+		storeVar("SSL_MODE", creds.SSLMode)
+	}
 
 	// A port change on a running database recreates it right away (data kept
 	// in the volume); an image change already required a stopped database,
 	// so recreation waits for the next Start.
 	if portChanged && wasRunning {
-		if err := s.createDatabaseContainer(r.Context(), database); err != nil {
-			writeError(w, http.StatusInternalServerError, "recreate container: "+err.Error())
+		if err := s.createDatabaseContainer(r.Context(), database, op); err != nil {
+			opErrText = "recreate container: " + err.Error()
+			writeError(w, http.StatusInternalServerError, opErrText)
 			return
 		}
 		if refreshed, err := s.store.Resources.DatabaseByID(r.Context(), database.ID); err == nil {
@@ -692,7 +852,7 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	password := req.Password
 	if password == "" {
 		var err error
-		password, err = randomSecret(24)
+		password, err = generateStrongPassword()
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
@@ -735,8 +895,14 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	op := s.beginDatabaseOperation(r.Context(), database.ID, db.DBOpCreate)
+	errText := ""
+	defer func() { op.finish(errText) }()
+	op.log("Provisioning " + database.Name + " (" + defaults.Image + ")…")
+
 	client, err := s.clientForNode(r.Context(), database.NodeID)
 	if err != nil {
+		errText = err.Error()
 		s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusError)
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -744,12 +910,16 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 
 	// Fresh VPS images are not local yet; pull the database image before creating
 	// its container so the first create works without a manual docker pull.
+	// Pull progress streams into the operation log the UI polls.
 	imageRef = defaults.Image
-	if err := client.PullImage(r.Context(), imageRef, io.Discard); err != nil {
+	op.log("Pulling image " + imageRef + "…")
+	if err := client.PullImage(r.Context(), imageRef, op.writer); err != nil {
+		errText = "pull image: " + err.Error()
 		s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusError)
-		writeError(w, http.StatusInternalServerError, "pull image: "+err.Error())
+		writeError(w, http.StatusInternalServerError, errText)
 		return
 	}
+	op.log("Image ready — creating container " + databaseContainerName(database) + "…")
 
 	spec := dockerSpec{
 		Name:    databaseContainerName(database),
@@ -763,16 +933,20 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 	containerID, err := client.CreateContainer(r.Context(), spec.toDocker())
 	if err != nil {
+		errText = err.Error()
 		s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusError)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 
+	op.log("Starting container…")
 	if err := client.StartContainer(r.Context(), containerID); err != nil {
+		errText = err.Error()
 		s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusError)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	op.log("Container started.")
 	s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusRunning)
 
 	// Store the credentials encrypted so a recreated container (and linked
@@ -801,16 +975,16 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	s.audit(r.Context(), r, "database.create", "database", database.ID,
 		map[string]any{"kind": kind, "image": defaults.Image})
 
-	internalURL := databaseConnectionURL(defaults.Scheme, creds.User, creds.Password,
-		databaseContainerName(database), defaults.Port, creds.InitialDatabase)
+	internalURL := connectionURLWithSSL(databaseConnectionURL(defaults.Scheme, creds.User, creds.Password,
+		databaseContainerName(database), defaults.Port, creds.InitialDatabase), database.Kind, creds)
 	externalURL := ""
 	if database.PublicPort > 0 {
 		host := r.Host
 		if h, _, err := net.SplitHostPort(r.Host); err == nil {
 			host = h
 		}
-		externalURL = databaseConnectionURL(defaults.Scheme, creds.User, creds.Password,
-			host, database.PublicPort, creds.InitialDatabase)
+		externalURL = connectionURLWithSSL(databaseConnectionURL(defaults.Scheme, creds.User, creds.Password,
+			host, database.PublicPort, creds.InitialDatabase), database.Kind, creds)
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"database":        database,
@@ -852,14 +1026,20 @@ func (s *Server) databaseAction(w http.ResponseWriter, r *http.Request, action s
 		mapError(w, err)
 		return
 	}
+	op := s.beginDatabaseOperation(r.Context(), id, action)
+	errText := ""
+	defer func() { op.finish(errText) }()
+
 	client, err := s.clientForNode(r.Context(), database.NodeID)
 	if err != nil {
+		errText = err.Error()
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 
 	container, err := client.ContainerByName(r.Context(), databaseContainerName(database))
 	if err != nil {
+		errText = err.Error()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -871,7 +1051,9 @@ func (s *Server) databaseAction(w http.ResponseWriter, r *http.Request, action s
 		}
 		// A prune or manual cleanup removed the container. Recreate it from the
 		// stored definition: the data volume and the sealed credentials survive.
-		if err := s.createDatabaseContainer(r.Context(), database); err != nil {
+		op.log("Container not found — recreating from the stored definition…")
+		if err := s.createDatabaseContainer(r.Context(), database, op); err != nil {
+			errText = err.Error()
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
@@ -881,18 +1063,24 @@ func (s *Server) databaseAction(w http.ResponseWriter, r *http.Request, action s
 
 	switch action {
 	case "start":
+		op.log("Starting container…")
 		err = client.StartContainer(r.Context(), container.ID)
 	case "restart":
+		op.log("Restarting container…")
 		if err = client.StopContainer(r.Context(), container.ID, 20*time.Second); err == nil {
+			op.log("Starting container…")
 			err = client.StartContainer(r.Context(), container.ID)
 		}
 	default: // stop
+		op.log("Stopping container…")
 		err = client.StopContainer(r.Context(), container.ID, 20*time.Second)
 	}
 	if err != nil {
+		errText = err.Error()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	op.log("Done.")
 	status := db.StatusStopped
 	if action != "stop" {
 		status = db.StatusRunning
@@ -903,6 +1091,91 @@ func (s *Server) databaseAction(w http.ResponseWriter, r *http.Request, action s
 
 func (s *Server) restartDatabase(w http.ResponseWriter, r *http.Request) {
 	s.databaseAction(w, r, "restart")
+}
+
+// --- database operations (startup logs) --------------------------------------
+
+// databaseOpWriter captures streamed output (image pull progress, lifecycle
+// lines) into a capped tail, flushing to the operation row at most every
+// 400ms so the UI can poll live logs during a long pull.
+type databaseOpWriter struct {
+	mu        sync.Mutex
+	tail      string
+	lastFlush time.Time
+	flush     func(string)
+}
+
+func (w *databaseOpWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tail += string(p)
+	if len(w.tail) > 64_000 {
+		w.tail = w.tail[len(w.tail)-64_000:]
+	}
+	if time.Since(w.lastFlush) >= 400*time.Millisecond {
+		w.flushLocked()
+	}
+	return len(p), nil
+}
+
+func (w *databaseOpWriter) flushLocked() {
+	if w.flush != nil {
+		w.flush(w.tail)
+	}
+	w.lastFlush = time.Now()
+}
+
+// Flush persists the current tail immediately.
+func (w *databaseOpWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.flushLocked()
+}
+
+func (w *databaseOpWriter) tailText() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.tail
+}
+
+// databaseOperationRun tracks one recorded lifecycle operation and its log.
+type databaseOperationRun struct {
+	server  *Server
+	id      string
+	writer  *databaseOpWriter
+	started time.Time
+}
+
+func (s *Server) beginDatabaseOperation(ctx context.Context, databaseID, action string) *databaseOperationRun {
+	op := &db.DatabaseOperation{
+		ID: db.NewID(), DatabaseID: databaseID, Action: action,
+		Status: db.DBOpRunning, StartedAt: time.Now().UTC(),
+	}
+	_ = s.store.Resources.CreateDatabaseOperation(ctx, op)
+	run := &databaseOperationRun{server: s, id: op.ID, started: op.StartedAt}
+	run.writer = &databaseOpWriter{
+		flush: func(tail string) {
+			_ = s.store.Resources.UpdateDatabaseOperationOutput(context.Background(), op.ID, tail)
+		},
+	}
+	return run
+}
+
+func (r *databaseOperationRun) log(line string) {
+	if r == nil || r.writer == nil {
+		return
+	}
+	_, _ = r.writer.Write([]byte(line + "\n"))
+}
+
+func (r *databaseOperationRun) finish(errText string) {
+	if r == nil {
+		return
+	}
+	r.writer.Flush()
+	finished := time.Now().UTC()
+	_ = r.server.store.Resources.FinishDatabaseOperation(context.Background(), r.id,
+		finished, finished.Sub(r.started).Milliseconds(), r.writer.tailText(), errText)
 }
 
 // databaseStoredCredentials reads the sealed credential variables back. The
@@ -926,8 +1199,15 @@ func (s *Server) databaseStoredCredentials(ctx context.Context, database *db.Dat
 				creds.InitArgs = plain
 			case "HOST_AUTH_METHOD":
 				creds.HostAuthMethod = plain
+			case "SSL_ENABLED":
+				creds.SSLEnabled = plain == "true"
+			case "SSL_MODE":
+				creds.SSLMode = plain
 			}
 		}
+	}
+	if creds.SSLMode == "" {
+		creds.SSLMode = "require"
 	}
 	return creds
 }
@@ -935,14 +1215,22 @@ func (s *Server) databaseStoredCredentials(ctx context.Context, database *db.Dat
 // createDatabaseContainer (re)creates and starts the container for a stored
 // database definition, pulling its image first. Data volume and credentials
 // always come from the stored record.
-func (s *Server) createDatabaseContainer(ctx context.Context, database *db.Database) error {
+func (s *Server) createDatabaseContainer(ctx context.Context, database *db.Database, op *databaseOperationRun) error {
 	client, err := s.clientForNode(ctx, database.NodeID)
 	if err != nil {
 		return err
 	}
 	defaults := specForDatabase(database)
-	if err := client.PullImage(ctx, defaults.Image, io.Discard); err != nil {
+	var sink io.Writer = io.Discard
+	if op != nil {
+		sink = op.writer
+		op.log("Pulling image " + defaults.Image + "…")
+	}
+	if err := client.PullImage(ctx, defaults.Image, sink); err != nil {
 		return fmt.Errorf("pull image: %w", err)
+	}
+	if op != nil {
+		op.log("Image ready — creating container " + databaseContainerName(database) + "…")
 	}
 	creds := s.databaseStoredCredentials(ctx, database)
 	containerID, err := client.CreateContainer(ctx, dockerSpec{
@@ -958,8 +1246,14 @@ func (s *Server) createDatabaseContainer(ctx context.Context, database *db.Datab
 	if err != nil {
 		return err
 	}
+	if op != nil {
+		op.log("Starting container…")
+	}
 	if err := client.StartContainer(ctx, containerID); err != nil {
 		return err
+	}
+	if op != nil {
+		op.log("Container started.")
 	}
 	s.store.Resources.PatchDatabaseStatus(ctx, database.ID, db.StatusRunning)
 	return nil

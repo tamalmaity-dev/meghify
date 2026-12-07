@@ -17,6 +17,34 @@ import (
 	"github.com/tamalmaity-dev/meghify/internal/db"
 )
 
+func TestGenerateStrongPassword(t *testing.T) {
+	for range 200 {
+		pw, err := generateStrongPassword()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pw) != 32 {
+			t.Fatalf("len = %d, want 32 (%q)", len(pw), pw)
+		}
+		var lower, upper, digit bool
+		for _, r := range pw {
+			switch {
+			case r >= 'a' && r <= 'z':
+				lower = true
+			case r >= 'A' && r <= 'Z':
+				upper = true
+			case r >= '0' && r <= '9':
+				digit = true
+			default:
+				t.Fatalf("password %q contains non-alphanumeric %q", pw, r)
+			}
+		}
+		if !lower || !upper || !digit {
+			t.Fatalf("password %q missing a character class (lower=%v upper=%v digit=%v)", pw, lower, upper, digit)
+		}
+	}
+}
+
 func TestDatabaseCatalogConsistency(t *testing.T) {
 	for kind, variants := range databaseCatalog {
 		if _, ok := databaseKindDefaults[kind]; !ok {
@@ -159,6 +187,7 @@ func TestDatabaseCredentialsAndUpdate(t *testing.T) {
 	router := chi.NewRouter()
 	router.Get("/databases/{id}/credentials", server.getDatabaseCredentials)
 	router.Put("/databases/{id}", server.updateDatabase)
+	router.Get("/databases/{id}/operations/latest", server.latestDatabaseOperation)
 
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/databases/db-1/credentials", nil))
@@ -219,6 +248,53 @@ func TestDatabaseCredentialsAndUpdate(t *testing.T) {
 	}
 	if got := server.databaseStoredCredentials(ctx, stored); got.Password != "rotated-pw-123" {
 		t.Fatalf("password after blank update = %q", got.Password)
+	}
+
+	// SSL settings cannot change while running, but can when stopped.
+	if recorder := put(`{"sslEnabled":true}`); recorder.Code != http.StatusConflict {
+		t.Fatalf("ssl while running = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if err := store.Resources.PatchDatabaseStatus(ctx, "db-1", db.StatusStopped); err != nil {
+		t.Fatal(err)
+	}
+	if recorder := put(`{"sslEnabled":true,"sslMode":"require"}`); recorder.Code != http.StatusOK {
+		t.Fatalf("ssl update = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/databases/db-1/credentials", nil))
+	var sslCreds struct {
+		SSLEnabled bool   `json:"sslEnabled"`
+		SSLMode    string `json:"sslMode"`
+		Internal   string `json:"internalUrl"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &sslCreds); err != nil {
+		t.Fatal(err)
+	}
+	if !sslCreds.SSLEnabled || sslCreds.SSLMode != "require" || !strings.Contains(sslCreds.Internal, "sslmode=require") {
+		t.Fatalf("ssl creds = %+v", sslCreds)
+	}
+
+	// Operation log lifecycle: begin, stream pull lines, finish, latest wins.
+	op := server.beginDatabaseOperation(ctx, "db-1", db.DBOpRestart)
+	op.log("Pulling image postgres:18-alpine…")
+	_, _ = op.writer.Write([]byte("abc123 Downloading 1.234MB\n"))
+	op.finish("")
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/databases/db-1/operations/latest", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("latest op status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var latest struct {
+		Action     string `json:"action"`
+		Status     string `json:"status"`
+		OutputTail string `json:"outputTail"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &latest); err != nil {
+		t.Fatal(err)
+	}
+	if latest.Action != "restart" || latest.Status != db.DBOpCompleted ||
+		!strings.Contains(latest.OutputTail, "Downloading 1.234MB") {
+		t.Fatalf("latest op = %+v", latest)
 	}
 }
 

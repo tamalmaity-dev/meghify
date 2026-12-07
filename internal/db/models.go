@@ -282,6 +282,33 @@ type Database struct {
 	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
+// Database operation actions and states.
+const (
+	DBOpCreate   = "create"
+	DBOpStart    = "start"
+	DBOpStop     = "stop"
+	DBOpRestart  = "restart"
+	DBOpRecreate = "recreate"
+
+	DBOpRunning   = "running"
+	DBOpCompleted = "completed"
+	DBOpFailed    = "failed"
+)
+
+// DatabaseOperation is one recorded container lifecycle run with its output
+// tail (image pull progress and lifecycle lines).
+type DatabaseOperation struct {
+	ID         string     `json:"id"`
+	DatabaseID string     `json:"databaseId"`
+	Action     string     `json:"action"`
+	Status     string     `json:"status"`
+	StartedAt  time.Time  `json:"startedAt"`
+	FinishedAt *time.Time `json:"finishedAt,omitempty"`
+	DurationMS int64      `json:"durationMs"`
+	OutputTail string     `json:"outputTail,omitempty"`
+	Error      string     `json:"error,omitempty"`
+}
+
 // Deployment is one execution of the pipeline against an application.
 type Deployment struct {
 	ID            string     `json:"id"`

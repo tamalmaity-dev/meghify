@@ -204,6 +204,108 @@ func (r *ResourceRepo) UpdateDatabase(ctx context.Context, d *Database) error {
 	return nil
 }
 
+// --- database operations ---
+
+const databaseOperationColumns = `id, database_id, action, status, started_at,
+	finished_at, duration_ms, output_tail, error`
+
+func scanDatabaseOperation(scanner interface{ Scan(dest ...any) error }) (*DatabaseOperation, error) {
+	var op DatabaseOperation
+	var startedAt string
+	var finishedAt sql.NullString
+	err := scanner.Scan(&op.ID, &op.DatabaseID, &op.Action, &op.Status, &startedAt,
+		&finishedAt, &op.DurationMS, &op.OutputTail, &op.Error)
+	if err != nil {
+		return nil, err
+	}
+	op.StartedAt = Parse(startedAt)
+	if finishedAt.Valid && finishedAt.String != "" {
+		t := Parse(finishedAt.String)
+		op.FinishedAt = &t
+	}
+	return &op, nil
+}
+
+// CreateDatabaseOperation records an operation in the running state.
+func (r *ResourceRepo) CreateDatabaseOperation(ctx context.Context, op *DatabaseOperation) error {
+	_, err := r.db.ExecContext(ctx,
+		`INSERT INTO database_operations (id, database_id, action, status, started_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		op.ID, op.DatabaseID, op.Action, DBOpRunning, Text(op.StartedAt))
+	if err != nil {
+		return fmt.Errorf("create database operation: %w", err)
+	}
+	return nil
+}
+
+// UpdateDatabaseOperationOutput refreshes the live output tail.
+func (r *ResourceRepo) UpdateDatabaseOperationOutput(ctx context.Context, id, tail string) error {
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE database_operations SET output_tail = ? WHERE id = ?`, tail, id)
+	return err
+}
+
+// FinishDatabaseOperation closes an operation with its final tail.
+func (r *ResourceRepo) FinishDatabaseOperation(ctx context.Context, id string, finishedAt time.Time, durationMS int64, tail, errText string) error {
+	status := DBOpCompleted
+	if errText != "" {
+		status = DBOpFailed
+	}
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE database_operations
+		    SET status = ?, finished_at = ?, duration_ms = ?, output_tail = ?, error = ?
+		  WHERE id = ?`,
+		status, Text(finishedAt), durationMS, tail, errText, id)
+	if err != nil {
+		return fmt.Errorf("finish database operation: %w", err)
+	}
+	return nil
+}
+
+// LatestDatabaseOperation returns the newest operation for a database, or
+// across all databases when databaseID is empty.
+func (r *ResourceRepo) LatestDatabaseOperation(ctx context.Context, databaseID string) (*DatabaseOperation, error) {
+	var row *sql.Row
+	if databaseID == "" {
+		row = r.db.QueryRowContext(ctx,
+			`SELECT `+databaseOperationColumns+` FROM database_operations
+			  ORDER BY started_at DESC LIMIT 1`)
+	} else {
+		row = r.db.QueryRowContext(ctx,
+			`SELECT `+databaseOperationColumns+` FROM database_operations
+			  WHERE database_id = ? ORDER BY started_at DESC LIMIT 1`, databaseID)
+	}
+	op, err := scanDatabaseOperation(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return op, err
+}
+
+// ListDatabaseOperations returns recent operations for a database.
+func (r *ResourceRepo) ListDatabaseOperations(ctx context.Context, databaseID string, limit int) ([]*DatabaseOperation, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT `+databaseOperationColumns+` FROM database_operations
+		  WHERE database_id = ? ORDER BY started_at DESC LIMIT ?`, databaseID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := []*DatabaseOperation{}
+	for rows.Next() {
+		op, err := scanDatabaseOperation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, op)
+	}
+	return out, rows.Err()
+}
+
 // PatchDatabaseStatus updates the database state.
 func (r *ResourceRepo) PatchDatabaseStatus(ctx context.Context, id, status string) error {
 	res, err := r.db.ExecContext(ctx,
