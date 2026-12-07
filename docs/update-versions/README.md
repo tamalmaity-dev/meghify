@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.20.2](0.20.2.md) | 2026-12-07 | Restart/start redeploy the database container (pull → recreate → start) with the full startup log sequence; config and image changes apply on restart |
 | [0.20.1](0.20.1.md) | 2026-12-07 | Startup logs reshaped to the familiar format: Pulling/Pulled image summaries, volume/container step lines, verbatim layer progress on fresh downloads |
 | [0.20.0](0.20.0.md) | 2026-12-07 | Pull-progress lines now stream into database startup and deployment logs; project deletion (cascading, type-to-confirm) from the page and list; duplicate project names refused with an inline warning |
 | [0.19.0](0.19.0.md) | 2026-12-07 | Database startup logs (live pull/lifecycle output during create/restart), Access SSL + public-access/port-mapping controls, strong generated passwords and random name/database defaults with required-field marks |

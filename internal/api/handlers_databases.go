@@ -1069,37 +1069,40 @@ func (s *Server) databaseAction(w http.ResponseWriter, r *http.Request, action s
 	}
 
 	containerName := databaseContainerName(database)
-	switch action {
-	case "start":
-		op.log("Container " + containerName + " Starting")
-		err = client.StartContainer(r.Context(), container.ID)
-	case "restart":
-		op.log("Container " + containerName + " Stopping")
-		if err = client.StopContainer(r.Context(), container.ID, 20*time.Second); err == nil {
-			op.log("Container " + containerName + " Starting")
-			err = client.StartContainer(r.Context(), container.ID)
-		}
-	default: // stop
+	if action == "stop" {
 		op.log("Container " + containerName + " Stopping")
 		err = client.StopContainer(r.Context(), container.ID, 20*time.Second)
+		if err != nil {
+			errText = err.Error()
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		op.log("Container " + containerName + " Stopped")
+		s.store.Resources.PatchDatabaseStatus(r.Context(), id, db.StatusStopped)
+		writeJSON(w, http.StatusOK, map[string]string{"status": db.StatusStopped})
+		return
 	}
-	if err != nil {
+
+	// Start and restart redeploy the container (pull → recreate → start),
+	// like Coolify: configuration and image changes take effect, and the
+	// startup log shows the full sequence instead of three lines. The data
+	// volume is always kept.
+	if action == "restart" {
+		op.log("Container " + containerName + " Stopping")
+		_ = client.StopContainer(r.Context(), container.ID, 20*time.Second)
+		op.log("Container " + containerName + " Stopped")
+	}
+	if err := client.RemoveContainer(r.Context(), container.ID); err != nil {
 		errText = err.Error()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if action == "stop" {
-		op.log("Container " + containerName + " Stopped")
-	} else {
-		op.log("Database started.")
-		op.log("  Container " + containerName + " Started")
+	if err := s.createDatabaseContainer(r.Context(), database, op); err != nil {
+		errText = err.Error()
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
 	}
-	status := db.StatusStopped
-	if action != "stop" {
-		status = db.StatusRunning
-	}
-	s.store.Resources.PatchDatabaseStatus(r.Context(), id, status)
-	writeJSON(w, http.StatusOK, map[string]string{"status": status})
+	writeJSON(w, http.StatusOK, map[string]string{"status": db.StatusRunning})
 }
 
 func (s *Server) restartDatabase(w http.ResponseWriter, r *http.Request) {
