@@ -898,7 +898,9 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	op := s.beginDatabaseOperation(r.Context(), database.ID, db.DBOpCreate)
 	errText := ""
 	defer func() { op.finish(errText) }()
-	op.log("Provisioning " + database.Name + " (" + defaults.Image + ")…")
+	op.log("Starting database.")
+	op.log("Creating directories.")
+	op.log("Directories created successfully.")
 
 	client, err := s.clientForNode(r.Context(), database.NodeID)
 	if err != nil {
@@ -912,14 +914,15 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	// its container so the first create works without a manual docker pull.
 	// Pull progress streams into the operation log the UI polls.
 	imageRef = defaults.Image
-	op.log("Pulling image " + imageRef + "…")
-	if err := client.PullImage(r.Context(), imageRef, op.writer); err != nil {
+	op.log("Pulling " + imageRef + " image.")
+	if err := client.PullImage(r.Context(), imageRef, newPullLogWriter(op, imageRef)); err != nil {
 		errText = "pull image: " + err.Error()
 		s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusError)
 		writeError(w, http.StatusInternalServerError, errText)
 		return
 	}
-	op.log("Image ready — creating container " + databaseContainerName(database) + "…")
+	op.log("  Image " + imageRef + " Pulled")
+	op.log("Volume " + databaseVolumeName(database) + " Creating")
 
 	spec := dockerSpec{
 		Name:    databaseContainerName(database),
@@ -939,14 +942,18 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	op.log("Starting container…")
+	op.log("Volume " + databaseVolumeName(database) + " Created")
+	op.log("Container " + databaseContainerName(database) + " Creating")
+	op.log("Container " + databaseContainerName(database) + " Created")
+	op.log("Container " + databaseContainerName(database) + " Starting")
 	if err := client.StartContainer(r.Context(), containerID); err != nil {
 		errText = err.Error()
 		s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusError)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	op.log("Container started.")
+	op.log("Database started.")
+	op.log("  Container " + databaseContainerName(database) + " Started")
 	s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusRunning)
 
 	// Store the credentials encrypted so a recreated container (and linked
@@ -1061,18 +1068,19 @@ func (s *Server) databaseAction(w http.ResponseWriter, r *http.Request, action s
 		return
 	}
 
+	containerName := databaseContainerName(database)
 	switch action {
 	case "start":
-		op.log("Starting container…")
+		op.log("Container " + containerName + " Starting")
 		err = client.StartContainer(r.Context(), container.ID)
 	case "restart":
-		op.log("Restarting container…")
+		op.log("Container " + containerName + " Stopping")
 		if err = client.StopContainer(r.Context(), container.ID, 20*time.Second); err == nil {
-			op.log("Starting container…")
+			op.log("Container " + containerName + " Starting")
 			err = client.StartContainer(r.Context(), container.ID)
 		}
 	default: // stop
-		op.log("Stopping container…")
+		op.log("Container " + containerName + " Stopping")
 		err = client.StopContainer(r.Context(), container.ID, 20*time.Second)
 	}
 	if err != nil {
@@ -1080,7 +1088,12 @@ func (s *Server) databaseAction(w http.ResponseWriter, r *http.Request, action s
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	op.log("Done.")
+	if action == "stop" {
+		op.log("Container " + containerName + " Stopped")
+	} else {
+		op.log("Database started.")
+		op.log("  Container " + containerName + " Started")
+	}
 	status := db.StatusStopped
 	if action != "stop" {
 		status = db.StatusRunning
@@ -1178,6 +1191,63 @@ func (r *databaseOperationRun) finish(errText string) {
 		finished, finished.Sub(r.started).Milliseconds(), r.writer.tailText(), errText)
 }
 
+// pullProgressLine matches daemon layer-progress lines
+// ("1645cfdb7f22 Downloading 67.11MB") which stay unindented in the log.
+var pullProgressLinePattern = regexp.MustCompile(`^(?:sha256:)?[0-9a-f]{12,64} (Downloading|Download complete|Extracting|Pull complete|Already exists|Verifying Checksum|Waiting|Retrying)( |$)`)
+
+// pullLogWriter reshapes raw pull output into the familiar startup-log
+// format: a summary "Image <ref> Pulling" line, layer progress lines kept
+// verbatim, other daemon lines indented, and the noisy Digest/Status tail
+// dropped (the caller logs the "Pulled" summary itself).
+type pullLogWriter struct {
+	op        *databaseOperationRun
+	ref       string
+	buf       string
+	announced bool
+}
+
+func newPullLogWriter(op *databaseOperationRun, ref string) io.Writer {
+	if op == nil {
+		return io.Discard
+	}
+	return &pullLogWriter{op: op, ref: ref}
+}
+
+func (w *pullLogWriter) Write(p []byte) (int, error) {
+	w.buf += string(p)
+	for {
+		idx := strings.IndexByte(w.buf, '\n')
+		if idx < 0 {
+			break
+		}
+		line := w.buf[:idx]
+		w.buf = w.buf[idx+1:]
+		if out := w.transform(line); out != "" {
+			w.op.log(out)
+		}
+	}
+	return len(p), nil
+}
+
+func (w *pullLogWriter) transform(line string) string {
+	t := strings.TrimRight(line, "\r")
+	if strings.HasPrefix(t, "Digest:") || strings.HasPrefix(t, "sha256:") ||
+		strings.HasPrefix(t, "Status: Image is up to date") {
+		return ""
+	}
+	if strings.Contains(t, "Pulling from ") {
+		if w.announced {
+			return ""
+		}
+		w.announced = true
+		return "  Image " + w.ref + " Pulling"
+	}
+	if pullProgressLinePattern.MatchString(t) {
+		return t
+	}
+	return "  " + t
+}
+
 // databaseStoredCredentials reads the sealed credential variables back. The
 // kind default user fills in when nothing was stored (legacy rows).
 func (s *Server) databaseStoredCredentials(ctx context.Context, database *db.Database) databaseCredentials {
@@ -1223,14 +1293,16 @@ func (s *Server) createDatabaseContainer(ctx context.Context, database *db.Datab
 	defaults := specForDatabase(database)
 	var sink io.Writer = io.Discard
 	if op != nil {
-		sink = op.writer
-		op.log("Pulling image " + defaults.Image + "…")
+		sink = newPullLogWriter(op, defaults.Image)
+		op.log("Starting database.")
+		op.log("Pulling " + defaults.Image + " image.")
 	}
 	if err := client.PullImage(ctx, defaults.Image, sink); err != nil {
 		return fmt.Errorf("pull image: %w", err)
 	}
 	if op != nil {
-		op.log("Image ready — creating container " + databaseContainerName(database) + "…")
+		op.log("  Image " + defaults.Image + " Pulled")
+		op.log("Volume " + databaseVolumeName(database) + " Creating")
 	}
 	creds := s.databaseStoredCredentials(ctx, database)
 	containerID, err := client.CreateContainer(ctx, dockerSpec{
@@ -1247,13 +1319,17 @@ func (s *Server) createDatabaseContainer(ctx context.Context, database *db.Datab
 		return err
 	}
 	if op != nil {
-		op.log("Starting container…")
+		op.log("Volume " + databaseVolumeName(database) + " Created")
+		op.log("Container " + databaseContainerName(database) + " Creating")
+		op.log("Container " + databaseContainerName(database) + " Created")
+		op.log("Container " + databaseContainerName(database) + " Starting")
 	}
 	if err := client.StartContainer(ctx, containerID); err != nil {
 		return err
 	}
 	if op != nil {
-		op.log("Container started.")
+		op.log("Database started.")
+		op.log("  Container " + databaseContainerName(database) + " Started")
 	}
 	s.store.Resources.PatchDatabaseStatus(ctx, database.ID, db.StatusRunning)
 	return nil

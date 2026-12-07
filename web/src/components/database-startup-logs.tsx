@@ -89,6 +89,17 @@ export function DatabaseStartupLogsModal({
             {op.error}
           </p>
         )}
+        {op &&
+          !op.error &&
+          (tail.includes("Image is up to date") ||
+            (tail.includes(" Pulled") && !tail.includes("Downloading"))) && (
+          <p className="rounded-lg border border-line/70 bg-recessed/60 px-2.5 py-1.5 text-[11px] leading-relaxed text-muted">
+            This image was already downloaded on the server, so Docker verified
+            it instead of downloading layers — that's why there are no
+            Downloading lines. On a fresh server the layer-by-layer download
+            appears here.
+          </p>
+        )}
         <pre
           ref={preRef}
           className="max-h-[50vh] overflow-auto rounded-lg border border-line/70 bg-recessed p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-ink"

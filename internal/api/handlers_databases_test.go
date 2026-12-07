@@ -309,3 +309,31 @@ func TestDatabaseConnectionURL(t *testing.T) {
 		t.Fatalf("redis url = %q", redis)
 	}
 }
+
+func TestPullLogWriterTransform(t *testing.T) {
+	base := &databaseOpWriter{}
+	op := &databaseOperationRun{writer: base}
+	pw := newPullLogWriter(op, "postgres:18-alpine")
+	for _, line := range []string{
+		"18-alpine Pulling from library/postgres\n",
+		"1645cfdb7f22 Downloading 2.097MB\n",
+		"Digest: sha256:abc123\n",
+		"sha256:deadbeef\n",
+		"Status: Image is up to date for postgres:18-alpine\n",
+	} {
+		if _, err := pw.Write([]byte(line)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tail := base.tailText()
+	for _, want := range []string{"  Image postgres:18-alpine Pulling", "1645cfdb7f22 Downloading 2.097MB"} {
+		if !strings.Contains(tail, want) {
+			t.Errorf("tail missing %q:\n%s", want, tail)
+		}
+	}
+	for _, unwanted := range []string{"Digest:", "sha256:deadbeef", "Status: Image is up to date"} {
+		if strings.Contains(tail, unwanted) {
+			t.Errorf("tail contains %q:\n%s", unwanted, tail)
+		}
+	}
+}
