@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Database as DatabaseIcon } from "lucide-react";
 import { api, formatBytes } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
@@ -10,6 +10,7 @@ import type { Database } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
 
 export function DatabasesPage() {
+  const navigate = useNavigate();
   const databases = useQuery({
     queryKey: ["databases"],
     queryFn: () => api.get<Database[]>("/databases"),
@@ -59,7 +60,12 @@ export function DatabasesPage() {
             }
           >
             {(databases.data ?? []).map((database) => (
-              <Tr key={database.id}>
+              <Tr
+                key={database.id}
+                onClick={() =>
+                  navigate({ to: "/databases/$databaseId", params: { databaseId: database.id } })
+                }
+              >
                 <Td>
                   <Link
                     to="/databases/$databaseId"

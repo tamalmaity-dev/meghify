@@ -702,22 +702,20 @@ export function ProjectDetailPage() {
               ) : (
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   {dbList.map((db) => (
-                    <div
+                    <Link
                       key={db.id}
-                      className="flex items-center gap-3 rounded-lg border border-line/70 bg-recessed/40 px-3.5 py-3"
+                      to="/databases/$databaseId"
+                      params={{ databaseId: db.id }}
+                      className="group flex items-center gap-3 rounded-lg border border-line/70 bg-recessed/40 px-3.5 py-3 transition-colors hover:border-brand/45"
                     >
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-ok/12 text-ok">
                         <DatabaseIcon className="h-4 w-4" />
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center gap-2">
-                          <Link
-                            to="/databases/$databaseId"
-                            params={{ databaseId: db.id }}
-                            className="truncate text-[13px] font-semibold text-ink transition-colors hover:text-brand"
-                          >
+                          <span className="truncate text-[13px] font-semibold text-ink group-hover:text-brand">
                             {db.name}
-                          </Link>
+                          </span>
                           <StatusBadge status={db.status} />
                         </span>
                         <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
@@ -725,7 +723,8 @@ export function ProjectDetailPage() {
                           {db.publicPort ? ` · port ${db.publicPort}` : ""}
                         </span>
                       </span>
-                    </div>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
+                    </Link>
                   ))}
                 </div>
               )}
