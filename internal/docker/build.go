@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/docker/docker/api/types/build"
@@ -105,7 +106,7 @@ type BuildResult struct {
 	ImageID string
 }
 
-// buildFrame is one line of the engine's build progress output.
+// buildFrame is one line of the engine's build/pull progress output.
 type buildFrame struct {
 	Stream      string `json:"stream"`
 	ErrorDetail struct {
@@ -113,6 +114,14 @@ type buildFrame struct {
 	} `json:"errorDetail"`
 	Error string          `json:"error"`
 	Aux   json.RawMessage `json:"aux"`
+	// Pull/push progress frames (no stream field).
+	ID             string `json:"id"`
+	Status         string `json:"status"`
+	Progress       string `json:"progress"`
+	ProgressDetail *struct {
+		Current int64 `json:"current"`
+		Total   int64 `json:"total"`
+	} `json:"progressDetail"`
 }
 
 // readBuildStream decodes the engine's newline-delimited JSON, writes human
@@ -121,6 +130,7 @@ func readBuildStream(body io.Reader, sink io.Writer) (*BuildResult, error) {
 	out := &BuildResult{}
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	lastProgressLine := ""
 
 	for scanner.Scan() {
 		line := scanner.Bytes()
@@ -150,6 +160,24 @@ func readBuildStream(body io.Reader, sink io.Writer) (*BuildResult, error) {
 			continue
 		}
 
+		// Pull/push progress frames: "<layer> Downloading 67.11MB" and
+		// friends. Without this, image pulls are silent in every log sink
+		// (database startup logs, deployment logs).
+		if frame.Status != "" {
+			line := frame.Status
+			if frame.ID != "" {
+				line = frame.ID + " " + line
+			}
+			if frame.ProgressDetail != nil {
+				line += " " + humanBytes(frame.ProgressDetail.Current)
+			}
+			if line != lastProgressLine {
+				sink.Write([]byte(line + "\n"))
+				lastProgressLine = line
+			}
+			continue
+		}
+
 		if len(frame.Aux) > 0 {
 			var aux struct {
 				ID string `json:"ID"`
@@ -165,6 +193,25 @@ func readBuildStream(body io.Reader, sink io.Writer) (*BuildResult, error) {
 		return out, err
 	}
 	return out, nil
+}
+
+// humanBytes formats a byte count the way the Docker CLI does in pull
+// progress (116B, 901.1kB, 2.097MB, 67.11MB): four significant digits.
+func humanBytes(n int64) string {
+	if n < 1000 {
+		return fmt.Sprintf("%dB", n)
+	}
+	units := []string{"kB", "MB", "GB", "TB", "PB"}
+	value := float64(n)
+	unit := "B"
+	for _, u := range units {
+		value /= 1000
+		unit = u
+		if value < 1000 {
+			break
+		}
+	}
+	return strconv.FormatFloat(value, 'g', 4, 64) + unit
 }
 
 // safeBuildPath keeps the Dockerfile reference inside the build context. The
