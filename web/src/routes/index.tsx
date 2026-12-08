@@ -291,7 +291,7 @@ function UpdateAvailableBanner() {
           Release notes <ExternalLink className="h-3 w-3" />
         </a>
       )}
-      <Link to="/settings" hash="update">
+      <Link to="/settings/update">
         <Button variant="primary" size="sm">
           Review update
         </Button>

@@ -20,6 +20,7 @@ import { UpdateProgressBanner } from "@/components/update-progress-banner";
 import { api } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { useTheme } from "@/lib/theme";
+import { useInstanceSettings } from "@/lib/instance";
 import { useUpdateCheck, useUpdateSession } from "@/lib/update";
 import { cn } from "@/lib/utils";
 
@@ -132,6 +133,8 @@ const GROUP_LABELS: Record<NavItem["group"], string> = {
  */
 export function AppShell() {
   const { user, version } = useSession();
+  const instance = useInstanceSettings(user?.role === "admin");
+  const brandName = instance.data?.instanceName?.trim() || "Meghify";
   const updateCheck = useUpdateCheck();
   const updateSession = useUpdateSession();
   const updateAvailable = updateCheck.data?.available === true && !updateSession;
@@ -157,7 +160,7 @@ export function AppShell() {
           <Link to="/" className="flex items-center gap-2.5">
             <BrandMark />
             <div className="leading-none">
-              <div className="text-[13.5px] font-semibold tracking-tight text-ink">Meghify</div>
+              <div className="text-[13.5px] font-semibold tracking-tight text-ink">{brandName}</div>
               {version && (
                 <div className="mt-0.5 font-mono text-[10px] text-faint">v{version}</div>
               )}
@@ -222,7 +225,7 @@ export function AppShell() {
         <header className="flex h-13 shrink-0 items-center gap-2 border-b border-line/70 bg-surface/85 px-4 backdrop-blur-md">
           <div className="flex items-center gap-2 md:hidden">
             <BrandMark className="h-6 w-6" />
-            <span className="text-[13.5px] font-semibold tracking-tight">Meghify</span>
+            <span className="text-[13.5px] font-semibold tracking-tight">{brandName}</span>
           </div>
 
           <MobileNav />

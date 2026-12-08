@@ -27,6 +27,13 @@ import { Route as NodesIndexRouteImport } from './routes/nodes.index'
 import { Route as NodesNodeIdRouteImport } from './routes/nodes.$nodeId'
 import { Route as ProjectsIndexRouteImport } from './routes/projects.index'
 import { Route as ProjectsProjectIdRouteImport } from './routes/projects.$projectId'
+import { Route as SettingsIndexRouteImport } from './routes/settings.index'
+import { Route as SettingsAccountRouteImport } from './routes/settings.account'
+import { Route as SettingsApiRouteImport } from './routes/settings.api'
+import { Route as SettingsAppearanceRouteImport } from './routes/settings.appearance'
+import { Route as SettingsGeneralRouteImport } from './routes/settings.general'
+import { Route as SettingsSecurityRouteImport } from './routes/settings.security'
+import { Route as SettingsUpdateRouteImport } from './routes/settings.update'
 import { Route as SourcesIndexRouteImport } from './routes/sources.index'
 import { Route as SourcesAppIdRouteImport } from './routes/sources.$appId'
 
@@ -121,6 +128,41 @@ const ProjectsProjectIdRoute = ProjectsProjectIdRouteImport.update({
   path: '/$projectId',
   getParentRoute: () => ProjectsRoute,
 } as any)
+const SettingsIndexRoute = SettingsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsAccountRoute = SettingsAccountRouteImport.update({
+  id: '/account',
+  path: '/account',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsApiRoute = SettingsApiRouteImport.update({
+  id: '/api',
+  path: '/api',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsAppearanceRoute = SettingsAppearanceRouteImport.update({
+  id: '/appearance',
+  path: '/appearance',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsGeneralRoute = SettingsGeneralRouteImport.update({
+  id: '/general',
+  path: '/general',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsSecurityRoute = SettingsSecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsUpdateRoute = SettingsUpdateRouteImport.update({
+  id: '/update',
+  path: '/update',
+  getParentRoute: () => SettingsRoute,
+} as any)
 const SourcesIndexRoute = SourcesIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -140,7 +182,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/nodes': typeof NodesRouteWithChildren
   '/projects': typeof ProjectsRouteWithChildren
-  '/settings': typeof SettingsRoute
+  '/settings': typeof SettingsRouteWithChildren
   '/sources': typeof SourcesRouteWithChildren
   '/team': typeof TeamRoute
   '/terminal': typeof TerminalRoute
@@ -148,10 +190,17 @@ export interface FileRoutesByFullPath {
   '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/nodes/$nodeId': typeof NodesNodeIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
+  '/settings/account': typeof SettingsAccountRoute
+  '/settings/api': typeof SettingsApiRoute
+  '/settings/appearance': typeof SettingsAppearanceRoute
+  '/settings/general': typeof SettingsGeneralRoute
+  '/settings/security': typeof SettingsSecurityRoute
+  '/settings/update': typeof SettingsUpdateRoute
   '/sources/$appId': typeof SourcesAppIdRoute
   '/databases/': typeof DatabasesIndexRoute
   '/nodes/': typeof NodesIndexRoute
   '/projects/': typeof ProjectsIndexRoute
+  '/settings/': typeof SettingsIndexRoute
   '/sources/': typeof SourcesIndexRoute
 }
 export interface FileRoutesByTo {
@@ -159,17 +208,23 @@ export interface FileRoutesByTo {
   '/help': typeof HelpRoute
   '/jobs': typeof JobsRoute
   '/login': typeof LoginRoute
-  '/settings': typeof SettingsRoute
   '/team': typeof TeamRoute
   '/terminal': typeof TerminalRoute
   '/applications/$applicationId': typeof ApplicationsApplicationIdRoute
   '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/nodes/$nodeId': typeof NodesNodeIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
+  '/settings/account': typeof SettingsAccountRoute
+  '/settings/api': typeof SettingsApiRoute
+  '/settings/appearance': typeof SettingsAppearanceRoute
+  '/settings/general': typeof SettingsGeneralRoute
+  '/settings/security': typeof SettingsSecurityRoute
+  '/settings/update': typeof SettingsUpdateRoute
   '/sources/$appId': typeof SourcesAppIdRoute
   '/databases': typeof DatabasesIndexRoute
   '/nodes': typeof NodesIndexRoute
   '/projects': typeof ProjectsIndexRoute
+  '/settings': typeof SettingsIndexRoute
   '/sources': typeof SourcesIndexRoute
 }
 export interface FileRoutesById {
@@ -181,7 +236,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/nodes': typeof NodesRouteWithChildren
   '/projects': typeof ProjectsRouteWithChildren
-  '/settings': typeof SettingsRoute
+  '/settings': typeof SettingsRouteWithChildren
   '/sources': typeof SourcesRouteWithChildren
   '/team': typeof TeamRoute
   '/terminal': typeof TerminalRoute
@@ -189,10 +244,17 @@ export interface FileRoutesById {
   '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/nodes/$nodeId': typeof NodesNodeIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
+  '/settings/account': typeof SettingsAccountRoute
+  '/settings/api': typeof SettingsApiRoute
+  '/settings/appearance': typeof SettingsAppearanceRoute
+  '/settings/general': typeof SettingsGeneralRoute
+  '/settings/security': typeof SettingsSecurityRoute
+  '/settings/update': typeof SettingsUpdateRoute
   '/sources/$appId': typeof SourcesAppIdRoute
   '/databases/': typeof DatabasesIndexRoute
   '/nodes/': typeof NodesIndexRoute
   '/projects/': typeof ProjectsIndexRoute
+  '/settings/': typeof SettingsIndexRoute
   '/sources/': typeof SourcesIndexRoute
 }
 export interface FileRouteTypes {
@@ -213,10 +275,17 @@ export interface FileRouteTypes {
     | '/databases/$databaseId'
     | '/nodes/$nodeId'
     | '/projects/$projectId'
+    | '/settings/account'
+    | '/settings/api'
+    | '/settings/appearance'
+    | '/settings/general'
+    | '/settings/security'
+    | '/settings/update'
     | '/sources/$appId'
     | '/databases/'
     | '/nodes/'
     | '/projects/'
+    | '/settings/'
     | '/sources/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -224,17 +293,23 @@ export interface FileRouteTypes {
     | '/help'
     | '/jobs'
     | '/login'
-    | '/settings'
     | '/team'
     | '/terminal'
     | '/applications/$applicationId'
     | '/databases/$databaseId'
     | '/nodes/$nodeId'
     | '/projects/$projectId'
+    | '/settings/account'
+    | '/settings/api'
+    | '/settings/appearance'
+    | '/settings/general'
+    | '/settings/security'
+    | '/settings/update'
     | '/sources/$appId'
     | '/databases'
     | '/nodes'
     | '/projects'
+    | '/settings'
     | '/sources'
   id:
     | '__root__'
@@ -253,10 +328,17 @@ export interface FileRouteTypes {
     | '/databases/$databaseId'
     | '/nodes/$nodeId'
     | '/projects/$projectId'
+    | '/settings/account'
+    | '/settings/api'
+    | '/settings/appearance'
+    | '/settings/general'
+    | '/settings/security'
+    | '/settings/update'
     | '/sources/$appId'
     | '/databases/'
     | '/nodes/'
     | '/projects/'
+    | '/settings/'
     | '/sources/'
   fileRoutesById: FileRoutesById
 }
@@ -268,7 +350,7 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   NodesRoute: typeof NodesRouteWithChildren
   ProjectsRoute: typeof ProjectsRouteWithChildren
-  SettingsRoute: typeof SettingsRoute
+  SettingsRoute: typeof SettingsRouteWithChildren
   SourcesRoute: typeof SourcesRouteWithChildren
   TeamRoute: typeof TeamRoute
   TerminalRoute: typeof TerminalRoute
@@ -403,6 +485,55 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProjectsProjectIdRouteImport
       parentRoute: typeof ProjectsRoute
     }
+    '/settings/': {
+      id: '/settings/'
+      path: '/'
+      fullPath: '/settings/'
+      preLoaderRoute: typeof SettingsIndexRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/account': {
+      id: '/settings/account'
+      path: '/account'
+      fullPath: '/settings/account'
+      preLoaderRoute: typeof SettingsAccountRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/api': {
+      id: '/settings/api'
+      path: '/api'
+      fullPath: '/settings/api'
+      preLoaderRoute: typeof SettingsApiRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/appearance': {
+      id: '/settings/appearance'
+      path: '/appearance'
+      fullPath: '/settings/appearance'
+      preLoaderRoute: typeof SettingsAppearanceRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/general': {
+      id: '/settings/general'
+      path: '/general'
+      fullPath: '/settings/general'
+      preLoaderRoute: typeof SettingsGeneralRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/security': {
+      id: '/settings/security'
+      path: '/security'
+      fullPath: '/settings/security'
+      preLoaderRoute: typeof SettingsSecurityRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/update': {
+      id: '/settings/update'
+      path: '/update'
+      fullPath: '/settings/update'
+      preLoaderRoute: typeof SettingsUpdateRouteImport
+      parentRoute: typeof SettingsRoute
+    }
     '/sources/': {
       id: '/sources/'
       path: '/'
@@ -460,6 +591,30 @@ const ProjectsRouteWithChildren = ProjectsRoute._addFileChildren(
   ProjectsRouteChildren,
 )
 
+interface SettingsRouteChildren {
+  SettingsAccountRoute: typeof SettingsAccountRoute
+  SettingsApiRoute: typeof SettingsApiRoute
+  SettingsAppearanceRoute: typeof SettingsAppearanceRoute
+  SettingsGeneralRoute: typeof SettingsGeneralRoute
+  SettingsSecurityRoute: typeof SettingsSecurityRoute
+  SettingsUpdateRoute: typeof SettingsUpdateRoute
+  SettingsIndexRoute: typeof SettingsIndexRoute
+}
+
+const SettingsRouteChildren: SettingsRouteChildren = {
+  SettingsAccountRoute: SettingsAccountRoute,
+  SettingsApiRoute: SettingsApiRoute,
+  SettingsAppearanceRoute: SettingsAppearanceRoute,
+  SettingsGeneralRoute: SettingsGeneralRoute,
+  SettingsSecurityRoute: SettingsSecurityRoute,
+  SettingsUpdateRoute: SettingsUpdateRoute,
+  SettingsIndexRoute: SettingsIndexRoute,
+}
+
+const SettingsRouteWithChildren = SettingsRoute._addFileChildren(
+  SettingsRouteChildren,
+)
+
 interface SourcesRouteChildren {
   SourcesAppIdRoute: typeof SourcesAppIdRoute
   SourcesIndexRoute: typeof SourcesIndexRoute
@@ -481,7 +636,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   NodesRoute: NodesRouteWithChildren,
   ProjectsRoute: ProjectsRouteWithChildren,
-  SettingsRoute: SettingsRoute,
+  SettingsRoute: SettingsRouteWithChildren,
   SourcesRoute: SourcesRouteWithChildren,
   TeamRoute: TeamRoute,
   TerminalRoute: TerminalRoute,

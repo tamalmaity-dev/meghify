@@ -140,7 +140,7 @@ func (s *Server) gitHubAppManifest(w http.ResponseWriter, r *http.Request) {
 	if base == "" {
 		base = github.DefaultBaseURL
 	}
-	panel := strings.TrimRight(s.cfg.PublicURL, "/")
+	panel := s.publicURL(r.Context())
 	webhookURL := panel + "/api/webhooks/github"
 
 	action := base + "/settings/apps/new"
@@ -240,7 +240,7 @@ func (s *Server) setGitHubAppCredentials(w http.ResponseWriter, r *http.Request)
 // bounces the browser back to the Sources page.
 func (s *Server) gitHubCallback(w http.ResponseWriter, r *http.Request) {
 	redirect := func(query string) {
-		http.Redirect(w, r, strings.TrimRight(s.cfg.PublicURL, "/")+"/sources"+query, http.StatusFound)
+		http.Redirect(w, r, s.publicURL(r.Context())+"/sources"+query, http.StatusFound)
 	}
 
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
@@ -300,7 +300,7 @@ func (s *Server) gitHubCallback(w http.ResponseWriter, r *http.Request) {
 // account. It resolves which source the installation belongs to and records it.
 func (s *Server) gitHubSetup(w http.ResponseWriter, r *http.Request) {
 	redirect := func(query string) {
-		http.Redirect(w, r, strings.TrimRight(s.cfg.PublicURL, "/")+"/sources"+query, http.StatusFound)
+		http.Redirect(w, r, s.publicURL(r.Context())+"/sources"+query, http.StatusFound)
 	}
 
 	installationID, err := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("installation_id")), 10, 64)

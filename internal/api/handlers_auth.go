@@ -140,7 +140,7 @@ func (s *Server) acmeEmail(ctx context.Context) string {
 // drops Secure cookies on plain-http origins, which would make an http://
 // install impossible to sign in to.
 func (s *Server) setSessionCookie(w http.ResponseWriter, r *http.Request, token string, expires time.Time) {
-	secure := r.TLS != nil || strings.HasPrefix(strings.ToLower(s.cfg.PublicURL), "https://")
+	secure := r.TLS != nil || strings.HasPrefix(strings.ToLower(s.publicURL(r.Context())), "https://")
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.SessionCookieName,
 		Value:    token,

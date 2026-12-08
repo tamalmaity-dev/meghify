@@ -41,6 +41,17 @@ export interface UpdateStatus {
   applyBlockedReason?: string;
 }
 
+/** Instance (General) settings from Settings → General. */
+export interface InstanceSettings {
+  /** Effective public URL (override when set, else PANEL_PUBLIC_URL). */
+  publicUrl: string;
+  publicUrlOverride: boolean;
+  envPublicUrl?: string;
+  instanceName: string;
+  publicIpv4?: string;
+  publicIpv6?: string;
+}
+
 /** Progress snapshot written by the `meghify update` CLI (see /update/status). */
 export interface UpdateProgress {
   status:

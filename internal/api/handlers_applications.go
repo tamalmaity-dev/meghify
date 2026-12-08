@@ -1137,7 +1137,7 @@ func (s *Server) appIPv4(ctx context.Context, app *db.Application) string {
 // panelIPv4 finds the panel's public IPv4: from PANEL_PUBLIC_URL when it holds
 // an address, otherwise by resolving its hostname once.
 func (s *Server) panelIPv4(ctx context.Context) string {
-	public := strings.TrimSpace(s.cfg.PublicURL)
+	public := s.publicURL(ctx)
 	host := public
 	if parsed, err := url.Parse(public); err == nil && parsed.Host != "" {
 		host = parsed.Hostname()

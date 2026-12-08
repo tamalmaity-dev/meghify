@@ -313,6 +313,15 @@ func (s *Server) Router() http.Handler {
 			r.Get("/events", s.resourceGuardEvents)
 		})
 
+		// Instance (General) settings: public URL, instance name and
+		// public network addresses. The URL override applies immediately.
+		r.Route("/settings", func(r chi.Router) {
+			r.Use(s.authMW.RequireAdmin)
+			r.Get("/general", s.instanceSettings)
+			r.Put("/general", s.updateInstanceSettings)
+			r.Post("/network/detect", s.detectNetworkAddresses)
+		})
+
 		// Host malware scans and removal: sweeps with a durable report
 		// history, an automatic-removal policy, and a reversible quarantine.
 		r.Route("/malware", func(r chi.Router) {
