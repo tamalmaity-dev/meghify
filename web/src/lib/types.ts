@@ -256,6 +256,66 @@ export interface MalwareFinding {
   path?: string;
   evidence?: string;
   recommendation?: string;
+  pid?: number;
+  line?: number;
+}
+
+export interface MalwareSettings {
+  autoRemove: boolean;
+  minSeverity: string;
+  schedule: string;
+  killProcesses: boolean;
+  removePersistence: boolean;
+  quarantineFiles: boolean;
+  removeContainers: boolean;
+  lastScanAt?: string;
+  updatedAt: string;
+}
+
+export interface MalwareRemovalResult {
+  findingIndex: number;
+  category: string;
+  severity: MalwareSeverity;
+  title: string;
+  action: string;
+  target?: string;
+  status: string;
+  detail?: string;
+  error?: string;
+  originalPath?: string;
+  quarantinedPath?: string;
+  quarantineKind?: string;
+}
+
+export interface MalwareRemoval {
+  id: string;
+  scanId: string;
+  trigger: string;
+  action: string;
+  target?: string;
+  category?: string;
+  severity?: string;
+  title?: string;
+  status: string;
+  detail?: string;
+  error?: string;
+  quarantineId?: string;
+  createdAt: string;
+}
+
+export interface MalwareQuarantineItem {
+  id: string;
+  scanId?: string;
+  removalId?: string;
+  originalPath: string;
+  kind: string;
+  sha256?: string;
+  size: number;
+  mode: number;
+  title?: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface MalwareScan {

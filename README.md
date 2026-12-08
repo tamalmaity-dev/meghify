@@ -38,6 +38,12 @@ Meghify (Go + SQLite)       ~16 MB           ~0%             1
 - **Protect the host** with per-application CPU and memory limits plus a
   resource guard that throttles or stops application containers after sustained
   pressure (admins).
+- **Scan for and remove malware on the host** — a signature/heuristic sweep
+  (miners, reverse shells, persistence, rogue accounts, suspicious files)
+  whose conclusive findings can be removed from the panel: processes killed,
+  files quarantined (restorable, never blindly deleted), persistence stripped
+  after backup. One switch turns on automatic removal after every scan;
+  daily/weekly unattended scans are built in (admins).
 - **Automate work** with a durable job queue that needs no Redis.
 
 ---
@@ -227,6 +233,7 @@ Full details live in the docs folder:
 | [docs/ci-release.md](docs/ci-release.md) | the CI gates, the release workflow, how versions get stamped into binaries |
 | [docs/github-apps.md](docs/github-apps.md) | connecting GitHub: creating the app from the panel, installations, repository pickers, push-to-deploy webhooks |
 | [docs/deployments.md](docs/deployments.md) | the build pipeline, the isolated build sandbox, build packs, deployment history and logs |
+| [docs/malware-removal.md](docs/malware-removal.md) | host malware scan, quarantine-first removal, the automatic-removal policy and its safety guards |
 | [docs/update-versions/](docs/update-versions/) | release-by-release update logs — what changed and how to upgrade |
 
 ---
@@ -261,6 +268,10 @@ on `:5173` and proxies `/api` and the SSE stream to the Go panel on `:8080`.
 | `GET` `/api/docker/cleanup/history` | Recent cleanup executions (admin) |
 | `GET/PUT` `/api/resource-guard/settings` | Panel-wide CPU/memory protection policy (admin) |
 | `GET` `/api/resource-guard/events` | Resource-guard action history (admin) |
+| `POST` `/api/malware/scans` | Start a host malware scan (admin) |
+| `POST` `/api/malware/scans/{id}/remediate` | Remove malware from a scan (`all`/`selected`/`auto`, optional `dryRun`) (admin) |
+| `GET/PUT` `/api/malware/settings` | Automatic-removal policy: severity floor, schedule, action families (admin) |
+| `GET` `/api/malware/removals` · `/api/malware/quarantine` | Removal audit log · quarantined files with restore/purge (admin) |
 | `POST` `/api/applications/{id}/apply-limits` | Push saved CPU/memory limits to the running container (admin) |
 | `GET` `/openapi.json` | API schema (planned) |
 
@@ -283,6 +294,9 @@ default. The ones that matter:
 | `TRUST_PROXY` | `false` | Trust `X-Forwarded-For` only behind your own reverse proxy. |
 | `WORKER_CONCURRENCY` | `4` | Concurrent jobs. |
 | `REGISTRY_URL` | (empty) | When set, built images are pushed. When empty, they stay on the build node. |
+| `MALWARE_AUTO_REMOVE` | `false` | Preset automatic malware removal on first boot (UI owns it afterwards) |
+| `MALWARE_MIN_SEVERITY` | `critical` | Severity floor for automatic removal (`critical`/`high`/`medium`), first boot only |
+| `MALWARE_SCAN_SCHEDULE` | `manual` | Unattended host scans: `manual`, `daily` or `weekly`, first boot only |
 
 ---
 

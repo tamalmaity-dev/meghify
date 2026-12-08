@@ -60,9 +60,13 @@ type Server struct {
 	dockerUsageAt     time.Time
 
 	// malwareMu serialises scan launches; hostScanner is a test seam
-	// (nil means the production host sweep).
-	malwareMu   sync.Mutex
-	hostScanner func(ctx context.Context) (*malwarescan.Report, error)
+	// (nil means the production host sweep). malwareRemoving is the
+	// single-flight slot for removal passes; hostRemediator is its seam.
+	malwareMu       sync.Mutex
+	hostScanner     func(ctx context.Context) (*malwarescan.Report, error)
+	malwareRemoveMu sync.Mutex
+	malwareRemoving bool
+	hostRemediator  func(ctx context.Context, findings []malwarescan.Finding, opts malwarescan.RemediationOptions) ([]malwarescan.RemovalResult, error)
 }
 
 // Options builds a Server.
@@ -309,13 +313,21 @@ func (s *Server) Router() http.Handler {
 			r.Get("/events", s.resourceGuardEvents)
 		})
 
-		// Host malware scans: read-only sweeps with a durable report history.
+		// Host malware scans and removal: sweeps with a durable report
+		// history, an automatic-removal policy, and a reversible quarantine.
 		r.Route("/malware", func(r chi.Router) {
 			r.Use(s.authMW.RequireAdmin)
 			r.Post("/scans", s.startMalwareScan)
 			r.Get("/scans", s.listMalwareScans)
 			r.Get("/scans/{id}", s.getMalwareScan)
 			r.Delete("/scans/{id}", s.deleteMalwareScan)
+			r.Post("/scans/{id}/remediate", s.remediateMalwareScan)
+			r.Get("/settings", s.malwareSettings)
+			r.Put("/settings", s.updateMalwareSettings)
+			r.Get("/removals", s.listMalwareRemovals)
+			r.Get("/quarantine", s.listMalwareQuarantine)
+			r.Post("/quarantine/{id}/restore", s.restoreMalwareQuarantine)
+			r.Delete("/quarantine/{id}", s.purgeMalwareQuarantine)
 		})
 
 		// OS package patching for the local server.

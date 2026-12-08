@@ -100,6 +100,20 @@ func run() error {
 		logger.Warn("ensure local node failed", "error", err)
 	}
 
+	// MALWARE_* env vars preset the automatic-removal policy on first boot
+	// only; the row is afterwards owned by the panel UI.
+	if err := store.MalwareScans.SeedSettings(context.Background(), &db.MalwareSettings{
+		AutoRemove:        cfg.MalwareAutoRemove,
+		MinSeverity:       strings.ToLower(cfg.MalwareMinSeverity),
+		Schedule:          strings.ToLower(cfg.MalwareSchedule),
+		KillProcesses:     true,
+		RemovePersistence: true,
+		QuarantineFiles:   true,
+		RemoveContainers:  true,
+	}); err != nil {
+		logger.Warn("seed malware settings failed", "error", err)
+	}
+
 	authService := auth.NewService(store, box, cfg)
 	authMW := auth.NewMiddleware(authService, cfg)
 	hub := realtime.NewHub(200)
@@ -218,6 +232,11 @@ func run() error {
 		Guard:    resourceGuard,
 		SPA:      spa,
 		Logger:   logger,
+	})
+	// Scheduled malware scans (daily/weekly) are evaluated every minute;
+	// the check is a cheap no-op unless a scan is due.
+	runner.RegisterCronFunc("@every 1m", func(ctx context.Context) {
+		server.MaybeScheduledMalwareScan(ctx)
 	})
 	httpServer := &http.Server{
 		Addr:              cfg.Addr,

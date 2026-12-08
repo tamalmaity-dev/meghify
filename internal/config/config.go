@@ -141,6 +141,16 @@ type Config struct {
 	// MetricsRetentionDays controls how long container metrics are kept.
 	MetricsRetentionDays int `env:"METRICS_RETENTION_DAYS" envDefault:"14"`
 
+	// Malware removal presets. These seed the panel's malware_settings row
+	// on first boot only; afterwards the policy is edited in the UI and
+	// these variables no longer apply. MalwareAutoRemove switches on
+	// automatic removal of conclusive findings after every scan;
+	// MalwareSchedule (manual|daily|weekly) runs unattended scans.
+	// Removal is quarantine-first and reversible from the panel.
+	MalwareAutoRemove  bool   `env:"MALWARE_AUTO_REMOVE" envDefault:"false"`
+	MalwareMinSeverity string `env:"MALWARE_MIN_SEVERITY" envDefault:"critical"`
+	MalwareSchedule    string `env:"MALWARE_SCAN_SCHEDULE" envDefault:"manual"`
+
 	S3Endpoint  string `env:"S3_ENDPOINT" envDefault:""`
 	S3Bucket    string `env:"S3_BUCKET" envDefault:""`
 	S3AccessKey string `env:"S3_ACCESS_KEY" envDefault:""`
@@ -206,6 +216,16 @@ func (c *Config) validate() error {
 	}
 	if c.BuildConcurrency < 1 {
 		return errors.New("BUILD_CONCURRENCY must be at least 1")
+	}
+	switch strings.ToLower(c.MalwareMinSeverity) {
+	case "critical", "high", "medium":
+	default:
+		return fmt.Errorf("MALWARE_MIN_SEVERITY must be critical, high or medium (got %q)", c.MalwareMinSeverity)
+	}
+	switch strings.ToLower(c.MalwareSchedule) {
+	case "manual", "daily", "weekly":
+	default:
+		return fmt.Errorf("MALWARE_SCAN_SCHEDULE must be manual, daily or weekly (got %q)", c.MalwareSchedule)
 	}
 	switch c.BuildSandbox {
 	case "", "auto", "on", "off":
