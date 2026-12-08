@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -60,10 +61,37 @@ func TestTeeWriterCapsTheDurableLog(t *testing.T) {
 	if !writer.truncated {
 		t.Fatal("writer did not mark the log truncated")
 	}
-	if !strings.HasPrefix(log.String(), "01234567") {
-		t.Fatalf("log does not start with the capped payload: %q", log.String())
+	// The durable stream is timestamp-prefixed, so the cap cuts into the
+	// prefix; the notice still lands (prefixed) past the cap.
+	if !regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z `).MatchString(log.String()) &&
+		!strings.HasPrefix(log.String(), "20") {
+		t.Fatalf("log does not start with a timestamp prefix: %q", log.String())
 	}
 	if !strings.Contains(log.String(), "truncated at 50 MiB") {
 		t.Fatalf("log is missing the truncation notice: %q", log.String())
+	}
+}
+
+func TestTeeWriterPrefixesStoredLinesOnly(t *testing.T) {
+	var log bytes.Buffer
+	writer := newTeeWriter(&log, nil, "deployment")
+	if _, err := writer.Write([]byte("first line\nsecond")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte(" continued\n\nthird\n")); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSuffix(log.String(), "\n"), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("stored lines = %d (%q), want 4 (continuation not re-prefixed, blank line bare)", len(lines), log.String())
+	}
+	ts := regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z `)
+	for i, want := range []string{"first line", "second continued", "", "third"} {
+		if !strings.HasSuffix(lines[i], want) {
+			t.Fatalf("line %d = %q, want suffix %q", i, lines[i], want)
+		}
+		if want != "" && !ts.MatchString(lines[i]) {
+			t.Fatalf("line %d missing timestamp prefix: %q", i, lines[i])
+		}
 	}
 }

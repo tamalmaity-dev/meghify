@@ -5,6 +5,7 @@
 package docker
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/tls"
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -543,18 +545,44 @@ func (c *Client) InspectContainer(ctx context.Context, id string) (*container.In
 }
 
 // ContainerLogs streams a container's output. Follow blocks until the context ends.
-func (c *Client) ContainerLogs(ctx context.Context, id string, tail string, follow bool) (io.ReadCloser, error) {
+// With timestamps set, Docker prepends an RFC3339Nano timestamp to every line.
+func (c *Client) ContainerLogs(ctx context.Context, id string, tail string, follow bool, timestamps bool) (io.ReadCloser, error) {
 	reader, err := c.cli.ContainerLogs(ctx, id, container.LogsOptions{
 		ShowStdout: true,
 		ShowStderr: true,
 		Follow:     follow,
-		Timestamps: false,
+		Timestamps: timestamps,
 		Tail:       tail,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("container logs: %w", err)
 	}
 	return reader, nil
+}
+
+// CopyFileToContainer writes one file into a container that has been
+// created but not started yet (the archive API works pre-start, which is
+// exactly when panel-managed file mounts are applied). destDir is the
+// in-container directory; the file lands at destDir/name with mode perm.
+func (c *Client) CopyFileToContainer(ctx context.Context, id, destDir, name string, content []byte, perm os.FileMode) error {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	if err := tw.WriteHeader(&tar.Header{Name: name, Mode: int64(perm), Size: int64(len(content))}); err != nil {
+		return fmt.Errorf("copy file to container: %w", err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		return fmt.Errorf("copy file to container: %w", err)
+	}
+	if err := tw.Close(); err != nil {
+		return fmt.Errorf("copy file to container: %w", err)
+	}
+	if err := c.cli.CopyToContainer(ctx, id, destDir, &buf, container.CopyToContainerOptions{}); err != nil {
+		if isNotFound(err) {
+			return ErrNoSuchContainer
+		}
+		return fmt.Errorf("copy file to container: %w", err)
+	}
+	return nil
 }
 
 // ContainerEndpoint is one container's name and IP on a network, the raw
@@ -602,7 +630,7 @@ func (c *Client) NetworkContainers(ctx context.Context, networkName string) ([]C
 // so a container that dies at startup explains itself instead of leaving the
 // domain answering the proxy's bare 404.
 func (c *Client) TailContainerLogs(ctx context.Context, id, tail string, limit int64) (string, error) {
-	reader, err := c.ContainerLogs(ctx, id, tail, false)
+	reader, err := c.ContainerLogs(ctx, id, tail, false, false)
 	if err != nil {
 		return "", err
 	}

@@ -1,17 +1,23 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
+  Activity,
+  Box,
   ChevronDown,
   Copy,
   Cpu,
   Download,
+  File,
+  FileSymlink,
   FileText,
+  Folder,
   Github,
   Globe,
   HardDrive,
   History,
   KeyRound,
   Network,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -35,6 +41,7 @@ import { PageHeader } from "@/components/app-shell";
 import { XTerminal } from "@/components/terminal";
 import { ApplicationResourceGuardCard } from "@/components/resource-guard";
 import { EnvPanel } from "@/components/env-panel";
+import { ContainerMetrics } from "@/components/container-metrics";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
@@ -65,6 +72,7 @@ const SECTIONS = [
   { key: "logs", label: "Deployment logs", icon: ScrollText },
   { key: "runtimeLogs", label: "Runtime logs", icon: FileText },
   { key: "deployments", label: "Deployments", icon: History },
+  { key: "metrics", label: "Metrics", icon: Activity },
   { key: "danger", label: "Danger zone", icon: ShieldAlert },
 ] as const;
 
@@ -100,6 +108,7 @@ export function ApplicationDetailPage() {
     "logs",
     "runtimeLogs",
     "deployments",
+    "metrics",
   ];
   const sections = SECTIONS.filter(
     (item) => isAdmin || memberSections.includes(item.key),
@@ -408,40 +417,12 @@ export function ApplicationDetailPage() {
           )}
 
           {section === "volumes" && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Persistent storage</CardTitle>
-              </CardHeader>
-              <CardContent className="p-0">
-                {(volumes.data ?? []).length === 0 ? (
-                  <p className="px-4 py-6 text-center text-[12px] text-muted">
-                    No volumes mounted.
-                  </p>
-                ) : (
-                  <Table
-                    head={
-                      <>
-                        <Th>Name</Th>
-                        <Th>Mount path</Th>
-                        <Th align="right">Read only</Th>
-                      </>
-                    }
-                  >
-                    {(volumes.data ?? []).map((volume) => (
-                      <Tr key={volume.id}>
-                        <Td className="font-medium text-ink">{volume.name}</Td>
-                        <Td className="font-mono text-[12px] text-muted">
-                          {volume.mountPath}
-                        </Td>
-                        <Td align="right" className="text-muted">
-                          {volume.readOnly ? "yes" : "no"}
-                        </Td>
-                      </Tr>
-                    ))}
-                  </Table>
-                )}
-              </CardContent>
-            </Card>
+            <PersistentStorageSection
+              applicationId={applicationId}
+              volumes={volumes.data ?? []}
+              buildPack={app.data?.buildPack}
+              canEdit={isAdmin}
+            />
           )}
 
           {section === "logs" && (
@@ -462,6 +443,8 @@ export function ApplicationDetailPage() {
               onOpen={openLogs}
             />
           )}
+
+          {section === "metrics" && <ContainerMetrics applicationId={applicationId} />}
         </div>
       </div>
     </>
@@ -1499,6 +1482,378 @@ function deploymentDuration(deployment: Deployment): string {
   return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
+type MountKind = "volume" | "file" | "host_file" | "host_dir";
+
+const MOUNT_KINDS: { kind: MountKind; label: string; icon: typeof Box; hint: string }[] = [
+  { kind: "volume", label: "Volume mount", icon: Box, hint: "A named Docker volume that survives redeploys and container recreation." },
+  { kind: "file", label: "File mount", icon: File, hint: "Content stored in Meghify and copied into the container on each deployment." },
+  { kind: "host_file", label: "Host file mount", icon: FileSymlink, hint: "Bind-mount a single file that already exists on the server." },
+  { kind: "host_dir", label: "Directory mount", icon: Folder, hint: "Bind-mount a directory that already exists on the server." },
+];
+
+function mountKindOf(volume: Volume): MountKind {
+  const kind = (volume.kind ?? "volume") as MountKind;
+  return MOUNT_KINDS.some((k) => k.kind === kind) ? kind : "volume";
+}
+
+function mountKindMeta(kind: MountKind) {
+  return MOUNT_KINDS.find((k) => k.kind === kind) ?? MOUNT_KINDS[0];
+}
+
+/**
+ * Persistent storage: named volumes, panel-stored file mounts, and host
+ * bind mounts (admin-only writes). Changes apply on the next deployment.
+ * Compose applications declare storage in their compose file instead, so
+ * panel mounts apply to single-container deployments.
+ */
+function PersistentStorageSection({
+  applicationId,
+  volumes,
+  buildPack,
+  canEdit,
+}: {
+  applicationId: string;
+  volumes: Volume[];
+  buildPack?: string;
+  canEdit: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const [formOpen, setFormOpen] = useState(false);
+  const [editing, setEditing] = useState<Volume | null>(null);
+  const [kind, setKind] = useState<MountKind>("volume");
+  const [name, setName] = useState("");
+  const [mountPath, setMountPath] = useState("");
+  const [sourcePath, setSourcePath] = useState("");
+  const [content, setContent] = useState("");
+  const [contentLoading, setContentLoading] = useState(false);
+  const [readOnly, setReadOnly] = useState(false);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDocumentClick = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDocumentClick);
+    return () => document.removeEventListener("mousedown", onDocumentClick);
+  }, [menuOpen]);
+
+  const invalidate = () =>
+    queryClient.invalidateQueries({ queryKey: ["volumes", applicationId] });
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body = {
+        kind,
+        name: name.trim(),
+        mountPath: mountPath.trim(),
+        sourcePath: kind === "host_file" || kind === "host_dir" ? sourcePath.trim() : "",
+        content: kind === "file" ? content : "",
+        readOnly,
+      };
+      return editing
+        ? api.put<Volume>(`/applications/${applicationId}/volumes/${editing.id}`, body)
+        : api.post<Volume>(`/applications/${applicationId}/volumes`, body);
+    },
+    onSuccess: async () => {
+      setFormOpen(false);
+      await invalidate();
+      toast.success("Mount saved — redeploy to apply it");
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
+
+  const remove = useMutation({
+    mutationFn: (volume: Volume) => api.delete(`/applications/volumes/${volume.id}`),
+    onSuccess: async () => {
+      await invalidate();
+      toast.success("Mount removed");
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
+
+  const openCreate = (next: MountKind) => {
+    setMenuOpen(false);
+    setEditing(null);
+    setKind(next);
+    setName("");
+    setMountPath("");
+    setSourcePath("");
+    setContent("");
+    setReadOnly(false);
+    setFormOpen(true);
+  };
+
+  const openEdit = async (volume: Volume) => {
+    const k = mountKindOf(volume);
+    setEditing(volume);
+    setKind(k);
+    setName(volume.name);
+    setMountPath(volume.mountPath);
+    setSourcePath(volume.sourcePath ?? "");
+    setContent("");
+    setReadOnly(volume.readOnly);
+    setFormOpen(true);
+    if (k === "file") {
+      setContentLoading(true);
+      try {
+        const data = await api.get<{ content: string }>(
+          `/applications/${applicationId}/volumes/${volume.id}/content`,
+        );
+        setContent(data.content);
+      } catch (error) {
+        toast.error(errorText(error));
+      } finally {
+        setContentLoading(false);
+      }
+    }
+  };
+
+  const confirmDelete = (volume: Volume) => {
+    const k = mountKindOf(volume);
+    const consequences =
+      k === "volume"
+        ? "The named volume and ALL data in it will be permanently deleted."
+        : k === "file"
+          ? "The stored file content will be permanently deleted."
+          : "Only the mount record is removed — the host path itself is untouched.";
+    if (window.confirm(`Remove mount "${volume.name}"?\n\n${consequences}`)) {
+      remove.mutate(volume);
+    }
+  };
+
+  const meta = mountKindMeta(kind);
+  const isHostKind = kind === "host_file" || kind === "host_dir";
+  const canSave =
+    !save.isPending &&
+    !contentLoading &&
+    mountPath.trim() !== "" &&
+    (kind !== "volume" || name.trim() !== "") &&
+    (!isHostKind || sourcePath.trim() !== "");
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Persistent storage</CardTitle>
+        {canEdit && (
+          <div className="relative" ref={menuRef}>
+            <Button variant="primary" size="sm" onClick={() => setMenuOpen((v) => !v)}>
+              <Plus className="h-3.5 w-3.5" />
+              Add Mount
+              <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", menuOpen && "rotate-180")} />
+            </Button>
+            {menuOpen && (
+              <div className="absolute right-0 z-40 mt-1.5 w-56 overflow-hidden rounded-xl border border-line/80 bg-base py-1 shadow-[var(--shadow-dropdown)]">
+                {MOUNT_KINDS.map((item) => {
+                  const ItemIcon = item.icon;
+                  return (
+                    <button
+                      key={item.kind}
+                      type="button"
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-ink transition-colors hover:bg-recessed"
+                      onClick={() => openCreate(item.kind)}
+                    >
+                      <ItemIcon className="h-4 w-4 shrink-0 text-muted" />
+                      {item.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+      </CardHeader>
+      <CardContent className="p-0">
+        {buildPack === "compose" && (
+          <p className="border-b border-line/60 px-4 py-2.5 text-[11.5px] leading-relaxed text-muted">
+            This is a Compose application: panel mounts apply to single-container deployments.
+            Declare storage in the compose definition for stacks.
+          </p>
+        )}
+        {volumes.length === 0 ? (
+          <div className="px-4 py-10 text-center">
+            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-xl border border-line/70 bg-recessed text-muted">
+              <Box className="h-5 w-5" />
+            </div>
+            <p className="mt-3 text-[13px] font-medium text-ink">No persistent storage</p>
+            <p className="mt-1 text-[12px] text-muted">
+              Add a volume, file, or directory mount to preserve data between deployments.
+            </p>
+          </div>
+        ) : (
+          <Table
+            head={
+              <>
+                <Th>Mount</Th>
+                <Th>Container path</Th>
+                <Th>Source</Th>
+                <Th>Read only</Th>
+                {canEdit && <Th align="right">Actions</Th>}
+              </>
+            }
+          >
+            {volumes.map((volume) => {
+              const k = mountKindOf(volume);
+              const KindIcon = mountKindMeta(k).icon;
+              return (
+                <Tr key={volume.id}>
+                  <Td>
+                    <span className="flex items-center gap-2">
+                      <KindIcon className="h-4 w-4 shrink-0 text-muted" />
+                      <span className="font-medium text-ink">{volume.name}</span>
+                      <span className="rounded-full border border-line/60 bg-subtle/70 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted">
+                        {mountKindMeta(k).label.replace(" mount", "")}
+                      </span>
+                    </span>
+                  </Td>
+                  <Td className="font-mono text-[12px] text-muted">{volume.mountPath}</Td>
+                  <Td className="font-mono text-[12px] text-muted">
+                    {k === "volume"
+                      ? "Named volume"
+                      : k === "file"
+                        ? "Stored in Meghify"
+                        : (volume.sourcePath ?? "")}
+                  </Td>
+                  <Td className="text-muted">{volume.readOnly ? "yes" : "no"}</Td>
+                  {canEdit && (
+                    <Td align="right">
+                      <span className="inline-flex gap-1">
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title="Edit mount"
+                          aria-label={`Edit mount ${volume.name}`}
+                          onClick={() => void openEdit(volume)}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          title="Remove mount"
+                          aria-label={`Remove mount ${volume.name}`}
+                          className="hover:text-danger"
+                          disabled={remove.isPending}
+                          onClick={() => confirmDelete(volume)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
+                      </span>
+                    </Td>
+                  )}
+                </Tr>
+              );
+            })}
+          </Table>
+        )}
+        {volumes.length > 0 && (
+          <p className="border-t border-line/60 px-4 py-2.5 text-[11px] text-faint">
+            Mount changes apply on the next deployment.
+          </p>
+        )}
+      </CardContent>
+
+      <Modal
+        open={formOpen}
+        onClose={() => setFormOpen(false)}
+        title={editing ? `Edit ${meta.label.toLowerCase()}` : `Add ${meta.label.toLowerCase()}`}
+        description={meta.hint}
+        footer={
+          <>
+            <Button variant="neutral" onClick={() => setFormOpen(false)} disabled={save.isPending}>
+              Cancel
+            </Button>
+            <Button variant="primary" disabled={!canSave} onClick={() => save.mutate()}>
+              {save.isPending ? "Saving…" : editing ? "Save changes" : "Add mount"}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <div>
+            <Label htmlFor="mount-name">
+              Name{kind !== "volume" ? " (optional)" : ""}
+            </Label>
+            <Input
+              id="mount-name"
+              value={name}
+              placeholder={kind === "volume" ? "data" : "Defaults to the file or folder name"}
+              autoComplete="off"
+              onChange={(event) => setName(event.target.value)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="mount-path">Mount path in container</Label>
+            <Input
+              id="mount-path"
+              value={mountPath}
+              placeholder={
+                kind === "file" || kind === "host_file"
+                  ? "/app/config.json"
+                  : "/data"
+              }
+              autoComplete="off"
+              spellCheck={false}
+              className="font-mono"
+              onChange={(event) => setMountPath(event.target.value)}
+            />
+          </div>
+          {isHostKind && (
+            <div>
+              <Label htmlFor="mount-source">Path on the server</Label>
+              <Input
+                id="mount-source"
+                value={sourcePath}
+                placeholder={kind === "host_file" ? "/srv/app/config.json" : "/srv/app/data"}
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                onChange={(event) => setSourcePath(event.target.value)}
+              />
+              <p className="mt-1 text-[11px] text-faint">
+                Absolute path on the target server (on the local server for this install). It must
+                already exist there.
+              </p>
+            </div>
+          )}
+          {kind === "file" && (
+            <div>
+              <Label htmlFor="mount-content">File content</Label>
+              <Textarea
+                id="mount-content"
+                value={contentLoading ? "Loading…" : content}
+                disabled={contentLoading}
+                placeholder={"{\n  \"key\": \"value\"\n}"}
+                className="min-h-40 font-mono text-[12px]"
+                onChange={(event) => setContent(event.target.value)}
+              />
+              <p className="mt-1 text-[11px] text-faint">
+                Stored in Meghify and copied into the container at the mount path on each
+                deployment, replacing any file the image ships there.
+              </p>
+            </div>
+          )}
+          <label className="flex items-center gap-2 text-[12px] text-ink">
+            <input
+              type="checkbox"
+              checked={readOnly}
+              onChange={(event) => setReadOnly(event.target.checked)}
+            />
+            Read-only inside the container
+            {kind === "file" && <span className="text-faint">(copied as mode 0444)</span>}
+          </label>
+          <p className="text-[11px] leading-relaxed text-faint">
+            Changes take effect on the next deployment.
+            {isHostKind ? " Deleting this mount never deletes the host path itself." : ""}
+          </p>
+        </div>
+      </Modal>
+    </Card>
+  );
+}
+
 /**
  * Build and deployment output. Live lines arrive over SSE and are appended to
  * the stored log so a refresh never loses the tail of a build. The header
@@ -1515,8 +1870,18 @@ function DeploymentLogs({
   const [lines, setLines] = useState<string[]>([]);
   const [query, setQuery] = useState("");
   const [reload, setReload] = useState(0);
+  const [showTimestamps, setShowTimestampsState] = useState(initialShowTimestamps);
   const bottom = useRef<HTMLDivElement>(null);
   const deploymentId = deployment?.id;
+
+  const setShowTimestamps = (value: boolean) => {
+    setShowTimestampsState(value);
+    try {
+      window.localStorage.setItem("meghify.log-timestamps", value ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  };
 
   const cancel = useMutation({
     mutationFn: () => api.delete(`/deployments/${deploymentId}`),
@@ -1534,7 +1899,7 @@ function DeploymentLogs({
     const controller = new AbortController();
     (async () => {
       try {
-        const response = await fetch(`/api/deployments/${deploymentId}/logs`, {
+        const response = await fetch(`/api/deployments/${deploymentId}/logs?timestamps=1`, {
           credentials: "same-origin",
           signal: controller.signal,
         });
@@ -1542,7 +1907,11 @@ function DeploymentLogs({
 
         for await (const event of streamEvents(`/api/stream?channel=deployment:${deploymentId}&replay=0`, controller.signal)) {
           if (event.event === "log" && typeof event.line === "string") {
-            const line = event.line;
+            // Stored lines carry a timestamp prefix; synthesize the same
+            // shape for live lines from the event's `at` so the toggle
+            // renders both uniformly.
+            const at = typeof event.at === "string" ? event.at : "";
+            const line = at ? `${at} ${event.line}` : event.line;
             setLines((current) => [...current, line]);
           }
         }
@@ -1555,7 +1924,9 @@ function DeploymentLogs({
   }, [deploymentId, reload]);
 
   const needle = query.trim().toLowerCase();
-  const matches = needle ? lines.filter((line) => line.toLowerCase().includes(needle)).length : 0;
+  const matches = needle
+    ? lines.filter((line) => splitLogTimestamp(line).rest.toLowerCase().includes(needle)).length
+    : 0;
 
   useEffect(() => {
     if (!needle) bottom.current?.scrollIntoView({ block: "end" });
@@ -1572,7 +1943,8 @@ function DeploymentLogs({
   }
 
   const download = () => {
-    const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const visible = lines.map((line) => (showTimestamps ? line : splitLogTimestamp(line).rest));
+    const blob = new Blob([visible.join("\n")], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -1632,6 +2004,7 @@ function DeploymentLogs({
                   {matches === 1 ? "1 match" : `${matches} matches`}
                 </span>
               )}
+              <TimestampsToggle checked={showTimestamps} onChange={setShowTimestamps} />
               <Button
                 variant="ghost"
                 size="icon"
@@ -1654,7 +2027,7 @@ function DeploymentLogs({
         />
         <pre className="max-h-[26rem] overflow-auto rounded-b-xl bg-[#0f1117] p-3.5 font-mono text-[11px] leading-relaxed text-zinc-200">
           {lines.map((line, index) => (
-            <LogLine key={index} line={line} needle={needle} />
+            <LogLine key={index} line={line} needle={needle} showTimestamps={showTimestamps} />
           ))}
           <div ref={bottom} />
         </pre>
@@ -1663,12 +2036,58 @@ function DeploymentLogs({
   );
 }
 
-/** One log line with Coolify-style tones and search highlighting. */
-function LogLine({ line, needle }: { line: string; needle: string }) {
-  const match = needle !== "" && line.toLowerCase().includes(needle);
-  const parts = match ? highlight(line, needle) : [line];
+const LOG_TIMESTAMP_PREFIX =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+/;
+
+/** Splits a leading RFC3339 timestamp (Docker log timestamps / stored build-log prefix) from the message. */
+function splitLogTimestamp(line: string): { ts: string | null; rest: string } {
+  const match = LOG_TIMESTAMP_PREFIX.exec(line);
+  return match ? { ts: match[1], rest: line.slice(match[0].length) } : { ts: null, rest: line };
+}
+
+function initialShowTimestamps(): boolean {
+  try {
+    return window.localStorage.getItem("meghify.log-timestamps") === "1";
+  } catch {
+    return false;
+  }
+}
+
+function TimestampsToggle({
+  checked,
+  onChange,
+}: {
+  checked: boolean;
+  onChange: (value: boolean) => void;
+}) {
   return (
-    <div className={cn(logTone(line), needle !== "" && !match && "opacity-40")}>
+    <label className="flex items-center gap-1.5 text-[11px] text-muted" title="Show or hide the timestamp at the start of each line">
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      Timestamps
+    </label>
+  );
+}
+
+/** One log line with Coolify-style tones and search highlighting. */
+function LogLine({
+  line,
+  needle,
+  showTimestamps,
+}: {
+  line: string;
+  needle: string;
+  showTimestamps: boolean;
+}) {
+  const { ts, rest } = splitLogTimestamp(line);
+  const match = needle !== "" && rest.toLowerCase().includes(needle);
+  const parts = match ? highlight(rest, needle) : [rest];
+  return (
+    <div className={cn(logTone(rest), needle !== "" && !match && "opacity-40")}>
+      {showTimestamps && ts && <span className="text-zinc-500">{ts} </span>}
       {parts.map((part, index) =>
         index % 2 === 1 ? (
           <mark key={index} className="rounded-sm bg-amber-400/35 px-0.5 text-white">
@@ -1896,6 +2315,15 @@ function RuntimeLogs({ applicationId, running }: { applicationId: string; runnin
   const [lines, setLines] = useState<string[]>([]);
   const [tail, setTail] = useState("500");
   const [follow, setFollow] = useState(true);
+  const [showTimestamps, setShowTimestampsState] = useState(initialShowTimestamps);
+  const setShowTimestamps = (value: boolean) => {
+    setShowTimestampsState(value);
+    try {
+      window.localStorage.setItem("meghify.log-timestamps", value ? "1" : "0");
+    } catch {
+      // ignore
+    }
+  };
   const [query, setQuery] = useState("");
   const [reload, setReload] = useState(0);
   const [error, setError] = useState("");
@@ -1908,7 +2336,7 @@ function RuntimeLogs({ applicationId, running }: { applicationId: string; runnin
     (async () => {
       try {
         const response = await fetch(
-          `/api/applications/${applicationId}/logs?tail=${encodeURIComponent(tail)}${
+          `/api/applications/${applicationId}/logs?timestamps=1&tail=${encodeURIComponent(tail)}${
             follow ? "&follow=1" : ""
           }`,
           { credentials: "same-origin", signal: controller.signal },
@@ -1938,14 +2366,17 @@ function RuntimeLogs({ applicationId, running }: { applicationId: string; runnin
   }, [applicationId, tail, follow, reload]);
 
   const needle = query.trim().toLowerCase();
-  const matches = needle ? lines.filter((line) => line.toLowerCase().includes(needle)).length : 0;
+  const matches = needle
+    ? lines.filter((line) => splitLogTimestamp(line).rest.toLowerCase().includes(needle)).length
+    : 0;
 
   useEffect(() => {
     if (!needle) bottom.current?.scrollIntoView({ block: "end" });
   }, [lines, needle]);
 
   const download = () => {
-    const blob = new Blob([lines.join("\n")], { type: "text/plain;charset=utf-8" });
+    const visible = lines.map((line) => (showTimestamps ? line : splitLogTimestamp(line).rest));
+    const blob = new Blob([visible.join("\n")], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -1988,6 +2419,7 @@ function RuntimeLogs({ applicationId, running }: { applicationId: string; runnin
                 />
                 Stream live
               </label>
+              <TimestampsToggle checked={showTimestamps} onChange={setShowTimestamps} />
               <Select
                 value={tail}
                 onChange={(event) => setTail(event.target.value)}
@@ -2030,7 +2462,7 @@ function RuntimeLogs({ applicationId, running }: { applicationId: string; runnin
             </div>
           )}
           {lines.map((line, index) => (
-            <LogLine key={index} line={line} needle={needle} />
+            <LogLine key={index} line={line} needle={needle} showTimestamps={showTimestamps} />
           ))}
           <div ref={bottom} />
         </pre>

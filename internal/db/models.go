@@ -363,18 +363,35 @@ type Domain struct {
 	CreatedAt    time.Time  `json:"createdAt"`
 }
 
+// Volume mount kinds.
+const (
+	VolumeKindVolume   = "volume"    // named Docker volume (legacy default)
+	VolumeKindFile     = "file"      // panel-stored content copied in at deploy
+	VolumeKindHostFile = "host_file" // bind mount of a host file
+	VolumeKindHostDir  = "host_dir"  // bind mount of a host directory
+)
+
 // Volume binds persistent storage to a resource.
 type Volume struct {
 	ID       string `json:"id"`
 	Target   string `json:"target"`
 	TargetID string `json:"targetId"`
 	Name     string `json:"name"`
-	// HostPath is the engine-side named volume (meghify-vol-<id>). It is an
-	// implementation detail and never exposed or accepted over the API.
-	HostPath  string    `json:"-"`
-	MountPath string    `json:"mountPath"`
-	ReadOnly  bool      `json:"readOnly"`
-	CreatedAt time.Time `json:"createdAt"`
+	// Kind is volume|file|host_file|host_dir (empty on legacy rows = volume).
+	Kind string `json:"kind"`
+	// HostPath is the engine-side named volume (meghify-vol-<id>) for volume
+	// mounts. It is an implementation detail and never exposed or accepted
+	// over the API.
+	HostPath string `json:"-"`
+	// SourcePath is the absolute engine-host path for bind mounts
+	// (host_file/host_dir); empty for volume and file mounts.
+	SourcePath string `json:"sourcePath,omitempty"`
+	// FileContent is the panel-stored payload of a file mount. It is only
+	// returned by the dedicated content endpoint, never in list responses.
+	FileContent string    `json:"-"`
+	MountPath   string    `json:"mountPath"`
+	ReadOnly    bool      `json:"readOnly"`
+	CreatedAt   time.Time `json:"createdAt"`
 }
 
 // Job is a unit of durable background work.

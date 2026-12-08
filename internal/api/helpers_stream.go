@@ -5,9 +5,20 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
+
+// logTimestampPrefix matches the RFC3339-milli prefix the deployment log
+// writer stamps on stored lines (and Docker's own format). The deployments
+// endpoint strips it unless timestamps were requested, keeping the default
+// API output byte-identical to pre-timestamp logs.
+var logTimestampPrefix = regexp.MustCompile(`(?m)^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z `)
+
+func stripLogTimestamps(content string) string {
+	return logTimestampPrefix.ReplaceAllString(content, "")
+}
 
 // readLogFile loads a stored build log, returning an error when it is absent so
 // the caller can answer 404.

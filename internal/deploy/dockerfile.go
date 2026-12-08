@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -577,6 +578,13 @@ func (p *Pipeline) release(ctx context.Context, sink io.Writer, app *db.Applicat
 		return err
 	}
 
+	// Panel-stored file mounts are copied in now that the container exists
+	// but before it starts; a failure aborts this release cleanly.
+	if err := p.applyFileMounts(ctx, sink, containerID, volumes); err != nil {
+		p.client.RemoveContainer(ctx, containerID)
+		return err
+	}
+
 	// Host ports cannot be bound twice, so an application that publishes one
 	// must retire the old container before the replacement starts. Everything
 	// else swaps without downtime: start and health-check first, retire after.
@@ -1068,16 +1076,44 @@ func (p *Pipeline) envList(ctx context.Context, targetID string, buildOnly bool)
 	return out, nil
 }
 
-// toMounts converts stored volume records into named Docker volumes. Named
-// volumes work identically on local and remote engines; bind-mounting a host
-// path supplied by a panel user allowed them to mount (and later ask the panel
-// to delete) arbitrary paths on the Docker host.
+// toMounts converts stored volume records into container mounts. Named
+// volumes and host bind mounts ride the create spec; file mounts are
+// panel-stored content applied separately after create (applyFileMounts),
+// because the content must not depend on a path existing on the engine host.
 func toMounts(volumes []*db.Volume) []docker.Mount {
 	out := make([]docker.Mount, 0, len(volumes))
 	for _, v := range volumes {
-		out = append(out, docker.Mount{Source: VolumeName(v.ID), Target: v.MountPath, ReadOnly: v.ReadOnly})
+		switch v.Kind {
+		case db.VolumeKindFile:
+			continue
+		case db.VolumeKindHostFile, db.VolumeKindHostDir:
+			out = append(out, docker.Mount{Source: v.SourcePath, Target: v.MountPath, ReadOnly: v.ReadOnly})
+		default:
+			out = append(out, docker.Mount{Source: VolumeName(v.ID), Target: v.MountPath, ReadOnly: v.ReadOnly})
+		}
 	}
 	return out
+}
+
+// applyFileMounts copies each panel-stored file mount into the freshly
+// created container, before it starts. A failure aborts the release: a
+// missing config file should fail loudly here, not as a crash-looping app.
+func (p *Pipeline) applyFileMounts(ctx context.Context, sink io.Writer, containerID string, volumes []*db.Volume) error {
+	for _, v := range volumes {
+		if v.Kind != db.VolumeKindFile {
+			continue
+		}
+		mode := os.FileMode(0o644)
+		if v.ReadOnly {
+			mode = 0o444
+		}
+		sink.Write([]byte(fmt.Sprintf("[*] file mount %s (%d bytes)\n", v.MountPath, len(v.FileContent))))
+		dir := path.Dir(v.MountPath)
+		if err := p.client.CopyFileToContainer(ctx, containerID, dir, path.Base(v.MountPath), []byte(v.FileContent), mode); err != nil {
+			return fmt.Errorf("file mount %s: %w", v.MountPath, err)
+		}
+	}
+	return nil
 }
 
 // VolumeName is the stable engine-side name for a volume record. Deriving it

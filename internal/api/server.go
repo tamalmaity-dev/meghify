@@ -225,6 +225,7 @@ func (s *Server) Router() http.Handler {
 			r.Post("/{id}/restart", s.restartApplication)
 			r.Post("/{id}/stop", s.stopApplication)
 			r.Get("/{id}/logs", s.applicationLogs)
+			r.Get("/{id}/metrics", s.applicationMetrics)
 			r.Get("/{id}/deployments", s.listDeployments)
 			r.Get("/{id}/labels", s.applicationLabels)
 			r.Get("/{id}/domains", s.listDomains)
@@ -257,6 +258,8 @@ func (s *Server) Router() http.Handler {
 				r.Put("/{id}/env/raw", s.putEnvRaw)
 
 				r.Post("/{id}/volumes", s.createVolume)
+				r.Put("/{id}/volumes/{volumeID}", s.updateVolume)
+				r.Get("/{id}/volumes/{volumeID}/content", s.volumeContent)
 				r.Delete("/volumes/{volumeID}", s.deleteVolume)
 			})
 		})

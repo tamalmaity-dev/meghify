@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.25.0](0.25.0.md) | 2026-12-09 | Application page upgrades: timestamps toggle for runtime and deployment logs (Docker + stored build-log prefixes, API-compatible), Coolify-style persistent storage (volume / file / host-file / directory mounts with per-kind forms), and per-container CPU/memory Metrics charts with retained history |
 | [0.24.0](0.24.0.md) | 2026-12-09 | Settings → General: editable instance domain URL (immediate effect on cookies/webhooks/domains), instance name, and detected/manual public IPv4/IPv6 network addresses; Settings restructured as routed sub-pages (/settings/general, /appearance, /account, /security, /update, /api) with a Coolify-style sidebar |
 | [0.23.0](0.23.0.md) | 2026-12-09 | Update auto-detection (dashboard banner, sidebar dot, Settings badge on one shared cached check), global persisted download→install progress banner across pages and restarts, and a sidebar-organized Settings page with hash deep links |
 | [0.22.0](0.22.0.md) | 2026-12-09 | Resource guard hardening: duty-cycle sustained windows, throttle→stop escalation with auto-restore, memory-leak projection, host CPU/disk emergencies with a 98%/30s fast path, and coverage for databases, compose services/stacks and the build sandbox |

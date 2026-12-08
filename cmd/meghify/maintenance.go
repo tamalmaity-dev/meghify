@@ -105,6 +105,9 @@ func collectGarbage(ctx context.Context, store *db.Store, client *docker.Client,
 	if _, err := store.Nodes.PruneMetrics(ctx, time.Now().AddDate(0, 0, -retentionDays)); err != nil {
 		return err
 	}
+	if _, err := store.ResourceGuard.PruneContainerMetrics(ctx, time.Now().AddDate(0, 0, -retentionDays)); err != nil {
+		return err
+	}
 	if _, err := store.Jobs.PruneJobs(ctx, time.Now().AddDate(0, 0, -7)); err != nil {
 		return err
 	}

@@ -472,6 +472,7 @@ func (g *Guard) Run(ctx context.Context) error {
 			t.writeRate = g.stateFor(t).observeWrite(now, t.usage.WriteBytes)
 		}
 	}
+	g.recordMetrics(ctx, targets, now)
 
 	targetsByNode := make(map[string][]*target)
 	for _, t := range targets {
@@ -571,6 +572,32 @@ func siblingsOf(stack []*docker.ContainerInfo, self *docker.ContainerInfo) []*do
 		}
 	}
 	return out
+}
+
+// recordMetrics persists this pass's samples for the per-container
+// Metrics charts. Best-effort: a failed insert must never break guarding.
+func (g *Guard) recordMetrics(ctx context.Context, targets []*target, now time.Time) {
+	rows := make([]*db.ContainerMetric, 0, len(targets))
+	for _, t := range targets {
+		if t.err != nil || t.usage == nil {
+			continue
+		}
+		rows = append(rows, &db.ContainerMetric{
+			ID:            db.NewID(),
+			WorkloadKind:  t.kind,
+			WorkloadID:    t.id,
+			WorkloadName:  t.name,
+			ContainerID:   t.container.ID,
+			ContainerName: t.container.Name,
+			NodeID:        t.nodeID,
+			CPUPercent:    t.usage.CPUPercent,
+			MemoryBytes:   t.usage.MemoryBytes,
+			RecordedAt:    now,
+		})
+	}
+	if err := g.store.ResourceGuard.InsertContainerMetrics(ctx, rows); err != nil {
+		g.logger.Debug("resource guard: could not persist container metrics", "error", err)
+	}
 }
 
 func (g *Guard) sample(ctx context.Context, targets []*target) {

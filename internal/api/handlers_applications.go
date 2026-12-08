@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -1339,9 +1340,109 @@ func (s *Server) listVolumes(w http.ResponseWriter, r *http.Request) {
 }
 
 type volumeRequest struct {
-	Name      string `json:"name"`
-	MountPath string `json:"mountPath"`
-	ReadOnly  bool   `json:"readOnly"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	SourcePath string `json:"sourcePath"`
+	Content    string `json:"content"`
+	MountPath  string `json:"mountPath"`
+	ReadOnly   bool   `json:"readOnly"`
+}
+
+// maxFileMountBytes caps one panel-stored file mount's content.
+const maxFileMountBytes = 1 << 20
+
+func normalizeMountKind(raw string) (string, error) {
+	switch strings.TrimSpace(raw) {
+	case "", db.VolumeKindVolume:
+		return db.VolumeKindVolume, nil
+	case db.VolumeKindFile, db.VolumeKindHostFile, db.VolumeKindHostDir:
+		return strings.TrimSpace(raw), nil
+	default:
+		return "", fmt.Errorf("kind must be %q, %q, %q or %q",
+			db.VolumeKindVolume, db.VolumeKindFile, db.VolumeKindHostFile, db.VolumeKindHostDir)
+	}
+}
+
+// validateHostSourcePath accepts the absolute path on the engine host a
+// bind mount reads from. It is Cleaned (forward-slash, engine-side
+// semantics) and refuses the filesystem root and pseudo-filesystems:
+// mounting those into an application container is never a legitimate
+// storage setup, and the panel's own working files stay out of reach via
+// the mount path checks on the container side.
+func validateHostSourcePath(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || !strings.HasPrefix(value, "/") {
+		return "", errors.New("sourcePath must be an absolute path on the server")
+	}
+	if strings.ContainsRune(value, 0) || strings.ContainsAny(value, "\r\n\\") {
+		return "", errors.New("sourcePath contains an invalid character")
+	}
+	cleaned := path.Clean(value)
+	if cleaned == "/" {
+		return "", errors.New("sourcePath must not be the filesystem root")
+	}
+	for _, denied := range []string{"/proc", "/sys", "/dev"} {
+		if cleaned == denied || strings.HasPrefix(cleaned, denied+"/") {
+			return "", fmt.Errorf("sourcePath %s is a pseudo-filesystem and cannot be mounted", denied)
+		}
+	}
+	if len(cleaned) > 512 {
+		return "", errors.New("sourcePath is too long")
+	}
+	return cleaned, nil
+}
+
+// validateVolumeFields resolves and validates the per-kind fields of a
+// mount create/update. kind is immutable after creation (except that an
+// update may omit it, keeping the record's kind).
+func validateVolumeFields(kind, name, mountPath, sourcePath, content string, readOnly bool) (resolvedName, resolvedSource, resolvedContent string, err error) {
+	mountPath, err = validateMountPath(mountPath)
+	if err != nil {
+		return "", "", "", err
+	}
+	name = strings.TrimSpace(name)
+	switch kind {
+	case db.VolumeKindVolume:
+		if name == "" {
+			return "", "", "", errors.New("name is required for a volume mount")
+		}
+		return name, "", "", nil
+	case db.VolumeKindFile:
+		if strings.HasSuffix(mountPath, "/") {
+			return "", "", "", errors.New("mountPath for a file mount must be a file path, not a directory")
+		}
+		if len(content) > maxFileMountBytes {
+			return "", "", "", fmt.Errorf("file content must be at most %d bytes", maxFileMountBytes)
+		}
+		if name == "" {
+			name = path.Base(mountPath)
+		}
+		return name, "", content, nil
+	case db.VolumeKindHostFile, db.VolumeKindHostDir:
+		source, err := validateHostSourcePath(sourcePath)
+		if err != nil {
+			return "", "", "", err
+		}
+		if name == "" {
+			name = path.Base(source)
+		}
+		return name, source, "", nil
+	default:
+		return "", "", "", fmt.Errorf("unknown mount kind %q", kind)
+	}
+}
+
+func checkDuplicateMountPath(ctx context.Context, store *db.Store, appID, mountPath, excludeID string) error {
+	existing, err := store.Applications.VolumesByTarget(ctx, db.TargetApplication, appID)
+	if err != nil {
+		return err
+	}
+	for _, v := range existing {
+		if v.ID != excludeID && v.MountPath == mountPath {
+			return fmt.Errorf("mount path %s is already used by %q", mountPath, v.Name)
+		}
+	}
+	return nil
 }
 
 // validateMountPath accepts the absolute in-container path a named volume is
@@ -1368,12 +1469,12 @@ func (s *Server) createVolume(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" {
-		writeError(w, http.StatusBadRequest, "name is required")
+	kind, err := normalizeMountKind(req.Kind)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	mountPath, err := validateMountPath(req.MountPath)
+	name, sourcePath, content, err := validateVolumeFields(kind, req.Name, req.MountPath, req.SourcePath, req.Content, req.ReadOnly)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -1383,24 +1484,121 @@ func (s *Server) createVolume(w http.ResponseWriter, r *http.Request) {
 		mapError(w, err)
 		return
 	}
+	mountPath, _ := validateMountPath(req.MountPath)
+	if err := checkDuplicateMountPath(r.Context(), s.store, appID, mountPath, ""); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
 	id := db.NewID()
 	volume := &db.Volume{
-		ID:        id,
-		Target:    db.TargetApplication,
-		TargetID:  appID,
-		Name:      name,
-		MountPath: mountPath,
-		// The engine-side name is derived only from the record ID. No host path
-		// is accepted from clients: that was an arbitrary bind-mount and delete
-		// primitive against the Docker host.
-		HostPath: deploy.VolumeName(id),
-		ReadOnly: req.ReadOnly,
+		ID:          id,
+		Target:      db.TargetApplication,
+		TargetID:    appID,
+		Name:        name,
+		Kind:        kind,
+		SourcePath:  sourcePath,
+		FileContent: content,
+		MountPath:   mountPath,
+		ReadOnly:    req.ReadOnly,
+	}
+	if kind == db.VolumeKindVolume {
+		// The engine-side name is derived only from the record ID.
+		volume.HostPath = deploy.VolumeName(id)
 	}
 	if err := s.store.Applications.CreateVolume(r.Context(), volume); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.audit(r.Context(), r, "volume.create", "volume", volume.ID, map[string]any{
+		"applicationId": appID, "kind": kind, "mountPath": mountPath,
+	})
 	writeJSON(w, http.StatusCreated, volume)
+}
+
+// updateVolume edits an existing mount's fields. The kind is immutable;
+// file content is editable here too (it reaches the container on the next
+// deployment).
+func (s *Server) updateVolume(w http.ResponseWriter, r *http.Request) {
+	var req volumeRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	appID := chi.URLParam(r, "id")
+	volume, err := s.store.Applications.VolumeByID(r.Context(), chi.URLParam(r, "volumeID"))
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	if volume.Target != db.TargetApplication || volume.TargetID != appID {
+		writeError(w, http.StatusNotFound, "volume not found")
+		return
+	}
+	kind := volume.Kind
+	if kind == "" {
+		kind = db.VolumeKindVolume
+	}
+	if strings.TrimSpace(req.Kind) != "" {
+		requested, err := normalizeMountKind(req.Kind)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if requested != kind {
+			writeError(w, http.StatusBadRequest, "mount kind cannot be changed; delete and re-add the mount")
+			return
+		}
+	}
+	name, sourcePath, content, err := validateVolumeFields(kind, req.Name, req.MountPath, req.SourcePath, req.Content, req.ReadOnly)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	mountPath, _ := validateMountPath(req.MountPath)
+	if err := checkDuplicateMountPath(r.Context(), s.store, appID, mountPath, volume.ID); err != nil {
+		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	volume.Name = name
+	volume.SourcePath = sourcePath
+	// For non-file kinds validateVolumeFields returns empty content, which
+	// is also what's stored — file kind keeps the submitted content.
+	volume.FileContent = content
+	volume.MountPath = mountPath
+	volume.ReadOnly = req.ReadOnly
+	if err := s.store.Applications.UpdateVolume(r.Context(), volume); err != nil {
+		mapError(w, err)
+		return
+	}
+	s.audit(r.Context(), r, "volume.update", "volume", volume.ID, map[string]any{
+		"applicationId": appID, "kind": kind, "mountPath": mountPath,
+	})
+	writeJSON(w, http.StatusOK, volume)
+}
+
+// volumeContent returns a file mount's stored content for the editor.
+// Admin-only: file content routinely holds secrets.
+func (s *Server) volumeContent(w http.ResponseWriter, r *http.Request) {
+	appID := chi.URLParam(r, "id")
+	volume, err := s.store.Applications.VolumeByID(r.Context(), chi.URLParam(r, "volumeID"))
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	if volume.Target != db.TargetApplication || volume.TargetID != appID {
+		writeError(w, http.StatusNotFound, "volume not found")
+		return
+	}
+	if volume.Kind != db.VolumeKindFile {
+		writeError(w, http.StatusConflict, "only file mounts carry editable content")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":      volume.Name,
+		"mountPath": volume.MountPath,
+		"readOnly":  volume.ReadOnly,
+		"content":   volume.FileContent,
+	})
 }
 
 func (s *Server) deleteVolume(w http.ResponseWriter, r *http.Request) {
@@ -1413,10 +1611,19 @@ func (s *Server) deleteVolume(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "volume not found")
 		return
 	}
-	if app, err := s.store.Applications.ApplicationByID(r.Context(), volume.TargetID); err == nil {
-		if client, err := s.clientForNode(r.Context(), app.NodeID); err == nil {
-			if err := client.RemoveVolume(r.Context(), deploy.VolumeName(volume.ID)); err != nil {
-				s.logger.Warn("could not remove named volume", "volume", volume.ID, "error", err)
+	// Only named-volume mounts own engine-side storage to remove. File
+	// content lives in the panel record, and host bind sources are the
+	// operator's files — deleting a mount never deletes those.
+	kind := volume.Kind
+	if kind == "" {
+		kind = db.VolumeKindVolume
+	}
+	if kind == db.VolumeKindVolume {
+		if app, err := s.store.Applications.ApplicationByID(r.Context(), volume.TargetID); err == nil {
+			if client, err := s.clientForNode(r.Context(), app.NodeID); err == nil {
+				if err := client.RemoveVolume(r.Context(), deploy.VolumeName(volume.ID)); err != nil {
+					s.logger.Warn("could not remove named volume", "volume", volume.ID, "error", err)
+				}
 			}
 		}
 	}
@@ -1424,6 +1631,9 @@ func (s *Server) deleteVolume(w http.ResponseWriter, r *http.Request) {
 		mapError(w, err)
 		return
 	}
+	s.audit(r.Context(), r, "volume.delete", "volume", volume.ID, map[string]any{
+		"applicationId": volume.TargetID, "kind": kind, "mountPath": volume.MountPath,
+	})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

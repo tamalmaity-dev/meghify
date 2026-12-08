@@ -209,7 +209,8 @@ func (s *Server) applicationLogs(w http.ResponseWriter, r *http.Request) {
 		tail = "500"
 	}
 	follow := r.URL.Query().Get("follow") == "1"
-	reader, err := client.ContainerLogs(r.Context(), container.ID, tail, follow)
+	timestamps := r.URL.Query().Get("timestamps") == "1"
+	reader, err := client.ContainerLogs(r.Context(), container.ID, tail, follow, timestamps)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -220,6 +221,55 @@ func (s *Server) applicationLogs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	streamDockerLogs(w, reader)
+}
+
+// applicationMetrics returns bucket-averaged CPU/memory history for the
+// application Metrics charts. Ranges are fixed (5m..7d); the bucket size
+// targets ~240 points regardless of the underlying 10s sample cadence.
+func (s *Server) applicationMetrics(w http.ResponseWriter, r *http.Request) {
+	appID := chi.URLParam(r, "id")
+	app, err := s.store.Applications.ApplicationByID(r.Context(), appID)
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	ranges := map[string]time.Duration{
+		"5m":  5 * time.Minute,
+		"15m": 15 * time.Minute,
+		"1h":  time.Hour,
+		"6h":  6 * time.Hour,
+		"24h": 24 * time.Hour,
+		"7d":  7 * 24 * time.Hour,
+	}
+	raw := r.URL.Query().Get("range")
+	if raw == "" {
+		raw = "1h"
+	}
+	window, ok := ranges[raw]
+	if !ok {
+		writeError(w, http.StatusBadRequest, "range must be one of 5m, 15m, 1h, 6h, 24h, 7d")
+		return
+	}
+	bucketSeconds := int64(window.Seconds()) / 240
+	if bucketSeconds < 10 {
+		bucketSeconds = 10
+	}
+	points, err := s.store.ResourceGuard.ContainerMetricPoints(
+		r.Context(), db.GuardWorkloadApplication, appID, time.Now().UTC().Add(-window), bucketSeconds)
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	if points == nil {
+		points = []*db.ContainerMetricPoint{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"range":         raw,
+		"bucketSeconds": bucketSeconds,
+		"points":        points,
+		"cpuLimit":      app.CPULimit,
+		"memoryLimit":   app.MemoryLimit,
+	})
 }
 
 func (s *Server) listDeployments(w http.ResponseWriter, r *http.Request) {
@@ -253,6 +303,11 @@ func (s *Server) deploymentLogs(w http.ResponseWriter, r *http.Request) {
 	if readErr != nil {
 		writeError(w, http.StatusNotFound, "no logs available for this deployment")
 		return
+	}
+	// Stored lines carry a timestamp prefix (see teeWriter); only return it
+	// when requested so default output stays byte-identical.
+	if r.URL.Query().Get("timestamps") != "1" {
+		content = stripLogTimestamps(content)
 	}
 
 	if r.URL.Query().Get("follow") == "1" {

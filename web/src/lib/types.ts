@@ -461,6 +461,9 @@ export interface Volume {
   target: string;
   targetId: string;
   name: string;
+  /** volume (named) | file (panel-stored) | host_file | host_dir; absent = volume. */
+  kind?: string;
+  sourcePath?: string;
   mountPath: string;
   readOnly: boolean;
   createdAt: string;

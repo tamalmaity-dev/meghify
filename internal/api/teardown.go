@@ -87,7 +87,10 @@ func (s *Server) teardownApplication(ctx context.Context, app *db.Application, o
 		}
 		removed := 0
 		for _, volume := range volumes {
-			if opts.Volumes {
+			// Only named-volume mounts own engine-side storage. File
+			// content dies with the record; host bind sources are the
+			// operator's files and are never removed here.
+			if opts.Volumes && (volume.Kind == "" || volume.Kind == db.VolumeKindVolume) {
 				if err := client.RemoveVolume(ctx, deploy.VolumeName(volume.ID)); err != nil {
 					s.logger.Warn("could not remove named volume", "volume", volume.ID, "error", err)
 				} else {

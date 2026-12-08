@@ -303,3 +303,127 @@ func (r *ResourceGuardRepo) PruneEvents(ctx context.Context, before time.Time) (
 	}
 	return res.RowsAffected()
 }
+
+// --- container metrics (historical charts) -----------------------------------
+
+// ContainerMetric is one persisted usage sample for a workload container.
+type ContainerMetric struct {
+	ID            string    `json:"id"`
+	WorkloadKind  string    `json:"workloadKind"`
+	WorkloadID    string    `json:"workloadId"`
+	WorkloadName  string    `json:"workloadName"`
+	ContainerID   string    `json:"containerId"`
+	ContainerName string    `json:"containerName"`
+	NodeID        string    `json:"nodeId"`
+	CPUPercent    float64   `json:"cpuPercent"`
+	MemoryBytes   int64     `json:"memoryBytes"`
+	RecordedAt    time.Time `json:"recordedAt"`
+}
+
+// ContainerMetricPoint is one downsampled chart point (bucket average).
+type ContainerMetricPoint struct {
+	At          time.Time `json:"t"`
+	CPUPercent  float64   `json:"cpuPercent"`
+	MemoryBytes int64     `json:"memoryBytes"`
+}
+
+// InsertContainerMetrics stores one guard pass of samples in a transaction.
+func (r *ResourceGuardRepo) InsertContainerMetrics(ctx context.Context, rows []*ContainerMetric) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("insert container metrics: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx,
+		`INSERT INTO container_metrics (id, workload_kind, workload_id, workload_name,
+		     container_id, container_name, node_id, cpu_percent, memory_bytes, recorded_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return fmt.Errorf("insert container metrics: %w", err)
+	}
+	defer func() { _ = stmt.Close() }()
+	for _, row := range rows {
+		if _, err := stmt.ExecContext(ctx, row.ID, row.WorkloadKind, row.WorkloadID,
+			row.WorkloadName, row.ContainerID, row.ContainerName, row.NodeID,
+			row.CPUPercent, row.MemoryBytes, Text(row.RecordedAt)); err != nil {
+			return fmt.Errorf("insert container metrics: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("insert container metrics: %w", err)
+	}
+	return nil
+}
+
+// ContainerMetricPoints returns bucket-averaged samples for one workload
+// since the given time, oldest first. Bucketing happens in Go so the query
+// stays dialect-portable; callers pick a bucket sized to the range.
+func (r *ResourceGuardRepo) ContainerMetricPoints(ctx context.Context, kind, workloadID string, since time.Time, bucketSeconds int64) ([]*ContainerMetricPoint, error) {
+	if bucketSeconds <= 0 {
+		bucketSeconds = 10
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT cpu_percent, memory_bytes, recorded_at FROM container_metrics
+		  WHERE workload_kind = ? AND workload_id = ? AND recorded_at >= ?
+		  ORDER BY recorded_at ASC`, kind, workloadID, Text(since))
+	if err != nil {
+		return nil, fmt.Errorf("query container metrics: %w", err)
+	}
+	defer rows.Close()
+
+	type bucket struct {
+		start  time.Time
+		cpuSum float64
+		memSum int64
+		count  int64
+	}
+	var buckets []*bucket
+	byIndex := map[int64]*bucket{}
+	for rows.Next() {
+		var cpu float64
+		var mem int64
+		var recorded string
+		if err := rows.Scan(&cpu, &mem, &recorded); err != nil {
+			return nil, err
+		}
+		at := Parse(recorded)
+		index := at.Unix() / bucketSeconds
+		b, ok := byIndex[index]
+		if !ok {
+			b = &bucket{start: time.Unix(index*bucketSeconds, 0).UTC()}
+			byIndex[index] = b
+			buckets = append(buckets, b)
+		}
+		b.cpuSum += cpu
+		b.memSum += mem
+		b.count++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := make([]*ContainerMetricPoint, 0, len(buckets))
+	for _, b := range buckets {
+		if b.count == 0 {
+			continue
+		}
+		out = append(out, &ContainerMetricPoint{
+			At:          b.start,
+			CPUPercent:  b.cpuSum / float64(b.count),
+			MemoryBytes: b.memSum / b.count,
+		})
+	}
+	return out, nil
+}
+
+// PruneContainerMetrics drops samples older than the retention window.
+func (r *ResourceGuardRepo) PruneContainerMetrics(ctx context.Context, before time.Time) (int64, error) {
+	res, err := r.db.ExecContext(ctx,
+		`DELETE FROM container_metrics WHERE recorded_at < ?`, Text(before))
+	if err != nil {
+		return 0, fmt.Errorf("prune container metrics: %w", err)
+	}
+	return res.RowsAffected()
+}

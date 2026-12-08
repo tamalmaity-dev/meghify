@@ -103,6 +103,50 @@ func TestResourceGuardEventsAreNewestFirstAndFilterable(t *testing.T) {
 	}
 }
 
+func TestContainerMetricsRoundTripBucketsAndPrune(t *testing.T) {
+	store := openStore(t)
+	ctx := context.Background()
+	base := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	rows := []*db.ContainerMetric{}
+	for i := 0; i < 4; i++ {
+		rows = append(rows, &db.ContainerMetric{
+			ID: db.NewID(), WorkloadKind: db.GuardWorkloadApplication, WorkloadID: "app-1",
+			WorkloadName: "worker", CPUPercent: float64(10 * (i + 1)),
+			MemoryBytes: int64((i + 1) << 20), RecordedAt: base.Add(time.Duration(i) * 10 * time.Second),
+		})
+	}
+	// A sample for another workload must not leak into app-1's series.
+	rows = append(rows, &db.ContainerMetric{
+		ID: db.NewID(), WorkloadKind: db.GuardWorkloadApplication, WorkloadID: "app-2",
+		CPUPercent: 99, MemoryBytes: 1 << 30, RecordedAt: base,
+	})
+	if err := store.ResourceGuard.InsertContainerMetrics(ctx, rows); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	points, err := store.ResourceGuard.ContainerMetricPoints(ctx, db.GuardWorkloadApplication, "app-1", base, 20)
+	if err != nil {
+		t.Fatalf("points: %v", err)
+	}
+	if len(points) != 2 {
+		t.Fatalf("points = %+v, want 2 buckets of 20s", points)
+	}
+	if points[0].CPUPercent != 15 || points[0].MemoryBytes != (3<<20)/2 {
+		t.Fatalf("first bucket = %+v, want avg cpu 15 / mem 1.5MiB", points[0])
+	}
+	if points[1].CPUPercent != 35 {
+		t.Fatalf("second bucket cpu = %v, want 35", points[1].CPUPercent)
+	}
+
+	pruned, err := store.ResourceGuard.PruneContainerMetrics(ctx, base.Add(time.Hour))
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if pruned != 5 {
+		t.Fatalf("pruned = %d, want 5", pruned)
+	}
+}
+
 func TestResourceGuardEventPrune(t *testing.T) {
 	store := openStore(t)
 	ctx := context.Background()

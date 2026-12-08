@@ -452,15 +452,41 @@ func (r *AppRepo) DeleteEnvVarsByTarget(ctx context.Context, target, targetID st
 
 // --- volumes ---
 
+const volumeColumns = `id, target, target_id, name, kind, host_path, source_path,
+	file_content, mount_path, read_only, created_at`
+
+func normalizeVolumeKind(v *Volume) {
+	if v.Kind == "" {
+		v.Kind = VolumeKindVolume
+	}
+}
+
 // CreateVolume attaches persistent storage to a resource.
 func (r *AppRepo) CreateVolume(ctx context.Context, v *Volume) error {
+	normalizeVolumeKind(v)
 	if _, err := r.db.ExecContext(ctx,
-		`INSERT INTO volumes (id, target, target_id, name, host_path, mount_path, read_only, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		v.ID, v.Target, v.TargetID, v.Name, v.HostPath, v.MountPath, v.ReadOnly, Text(time.Now().UTC())); err != nil {
+		`INSERT INTO volumes (id, target, target_id, name, kind, host_path, source_path,
+		     file_content, mount_path, read_only, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		v.ID, v.Target, v.TargetID, v.Name, v.Kind, v.HostPath, v.SourcePath,
+		v.FileContent, v.MountPath, v.ReadOnly, Text(time.Now().UTC())); err != nil {
 		return fmt.Errorf("insert volume: %w", err)
 	}
 	return nil
+}
+
+// UpdateVolume replaces the editable fields of a mount record (kind and
+// host identity are immutable; callers validate per-kind rules).
+func (r *AppRepo) UpdateVolume(ctx context.Context, v *Volume) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE volumes
+		    SET name = ?, source_path = ?, file_content = ?, mount_path = ?, read_only = ?
+		  WHERE id = ?`,
+		v.Name, v.SourcePath, v.FileContent, v.MountPath, v.ReadOnly, v.ID)
+	if err != nil {
+		return fmt.Errorf("update volume: %w", err)
+	}
+	return rowsAffected(res)
 }
 
 // VolumeByID loads one volume record.
@@ -468,15 +494,16 @@ func (r *AppRepo) VolumeByID(ctx context.Context, id string) (*Volume, error) {
 	var v Volume
 	var createdAt string
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, target, target_id, name, host_path, mount_path, read_only, created_at
-		   FROM volumes WHERE id = ?`, id).
-		Scan(&v.ID, &v.Target, &v.TargetID, &v.Name, &v.HostPath, &v.MountPath, &v.ReadOnly, &createdAt)
+		`SELECT `+volumeColumns+` FROM volumes WHERE id = ?`, id).
+		Scan(&v.ID, &v.Target, &v.TargetID, &v.Name, &v.Kind, &v.HostPath, &v.SourcePath,
+			&v.FileContent, &v.MountPath, &v.ReadOnly, &createdAt)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrNotFound
 	case err != nil:
 		return nil, err
 	}
+	normalizeVolumeKind(&v)
 	v.CreatedAt = Parse(createdAt)
 	return &v, nil
 }
@@ -484,8 +511,7 @@ func (r *AppRepo) VolumeByID(ctx context.Context, id string) (*Volume, error) {
 // VolumesByTarget lists a resource's volumes.
 func (r *AppRepo) VolumesByTarget(ctx context.Context, target, targetID string) ([]*Volume, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, target, target_id, name, host_path, mount_path, read_only, created_at
-		   FROM volumes WHERE target = ? AND target_id = ? ORDER BY created_at ASC`, target, targetID)
+		`SELECT `+volumeColumns+` FROM volumes WHERE target = ? AND target_id = ? ORDER BY created_at ASC`, target, targetID)
 	if err != nil {
 		return nil, err
 	}
@@ -495,10 +521,11 @@ func (r *AppRepo) VolumesByTarget(ctx context.Context, target, targetID string) 
 	for rows.Next() {
 		var v Volume
 		var createdAt string
-		if err := rows.Scan(&v.ID, &v.Target, &v.TargetID, &v.Name, &v.HostPath,
-			&v.MountPath, &v.ReadOnly, &createdAt); err != nil {
+		if err := rows.Scan(&v.ID, &v.Target, &v.TargetID, &v.Name, &v.Kind, &v.HostPath,
+			&v.SourcePath, &v.FileContent, &v.MountPath, &v.ReadOnly, &createdAt); err != nil {
 			return nil, err
 		}
+		normalizeVolumeKind(&v)
 		v.CreatedAt = Parse(createdAt)
 		out = append(out, &v)
 	}
