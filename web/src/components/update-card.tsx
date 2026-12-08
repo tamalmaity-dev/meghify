@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpCircle,
   Check,
@@ -14,7 +14,13 @@ import { api, ApiError } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
-import type { UpdateProgress, UpdateStatus } from "@/lib/types";
+import {
+  beginUpdateSession,
+  refreshUpdateCheck,
+  UPDATE_STEPS,
+  useUpdateCheck,
+  useUpdateState,
+} from "@/lib/update";
 
 async function copyCommand() {
   try {
@@ -32,32 +38,6 @@ interface ApplyResponse {
   message: string;
 }
 
-/** The four phases shown while `meghify update` runs. */
-const UPDATE_STEPS = [
-  { key: "downloading", label: "Downloading" },
-  { key: "installing", label: "Installing" },
-  { key: "restarting", label: "Restarting" },
-  { key: "finishing", label: "Finishing" },
-] as const;
-
-function updateStepIndex(status: string | undefined): number {
-  switch (status) {
-    case "downloading":
-      return 0;
-    case "extracting":
-    case "installing":
-    case "building":
-      return 1;
-    case "restarting":
-      return 2;
-    case "healthcheck":
-    case "done":
-      return 3;
-    default:
-      return 0;
-  }
-}
-
 export function UpdateCard({
   currentVersion,
   canUpdate = false,
@@ -65,58 +45,14 @@ export function UpdateCard({
   currentVersion?: string;
   canUpdate?: boolean;
 }) {
-  const [force, setForce] = useState(0);
+  const queryClient = useQueryClient();
   const [confirming, setConfirming] = useState(false);
-  const [updatingTo, setUpdatingTo] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
-  const update = useQuery({
-    queryKey: ["update-check", force],
-    queryFn: () =>
-      api.get<UpdateStatus>(force > 0 ? "/update/check?force=1" : "/update/check"),
-    staleTime: 30 * 60_000,
-    refetchInterval: 6 * 60 * 60_000,
-    retry: false,
-  });
-
-  const apply = useMutation({
-    mutationFn: () => api.post<ApplyResponse>("/update/apply"),
-    onSuccess: (data) => {
-      setConfirming(false);
-      setUpdatingTo(data.to);
-      toast.success(data.message);
-    },
-    onError: (error) => {
-      if (error instanceof ApiError) {
-        toast.error(error.message);
-        return;
-      }
-      setConfirming(false);
-      setUpdatingTo(update.data?.latest ?? "the new release");
-    },
-  });
-
-  const versionPoll = useQuery({
-    queryKey: ["panel-version", updatingTo],
-    queryFn: () => api.get<{ version: string }>("/version"),
-    enabled: updatingTo !== null,
-    refetchInterval: 3_000,
-    retry: 1,
-  });
-
-  // Live progress from the CLI updater (download %, phase, restart). Polls
-  // fail while the panel restarts — that failure is itself the signal for
-  // the "Restarting" step.
-  const progress = useQuery({
-    queryKey: ["update-status", updatingTo],
-    queryFn: () => api.get<UpdateProgress>("/update/status"),
-    enabled: updatingTo !== null,
-    refetchInterval: 1_500,
-    retry: false,
-  });
-  const upd = progress.data && !progress.data.stale ? progress.data : null;
-  const unreachable = progress.isError;
-  const stepIndex = unreachable ? 2 : updateStepIndex(upd?.status);
-  const percent = upd && upd.percent >= 0 ? upd.percent : -1;
+  // Shared with the shell badge, the dashboard banner and the global
+  // progress banner: one cached check, one session, one progress poll.
+  const update = useUpdateCheck();
+  const { progress: upd, unreachable, updatingTo, stepIndex, percent } = useUpdateState();
 
   const status = update.data;
   const current = status?.current ?? currentVersion ?? "dev";
@@ -124,32 +60,35 @@ export function UpdateCard({
   const available = status?.available === true;
   const canApply = canUpdate && status?.canApply === true;
 
-  useEffect(() => {
-    if (!updatingTo) return;
-    const next = versionPoll.data?.version;
-    if (next && next !== current) {
-      toast.success(`Updated to ${next}`);
-      setUpdatingTo(null);
-      window.location.reload();
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      await refreshUpdateCheck(queryClient);
+    } catch {
+      toast.error("Could not check for updates. Try again in a moment.");
+    } finally {
+      setRefreshing(false);
     }
-  }, [updatingTo, versionPoll.data, current]);
+  };
 
-  useEffect(() => {
-    if (!updatingTo || upd?.status !== "failed") return;
-    toast.error(upd.message ?? "The update failed — the previous version is back.");
-    setUpdatingTo(null);
-  }, [updatingTo, upd]);
-
-  useEffect(() => {
-    if (!updatingTo) return;
-    const timer = window.setTimeout(() => {
-      setUpdatingTo(null);
-      toast.error(
-        "The panel did not come back with a new version. Check `journalctl -u meghify-update`.",
-      );
-    }, 10 * 60_000);
-    return () => window.clearTimeout(timer);
-  }, [updatingTo]);
+  const apply = useMutation({
+    mutationFn: () => api.post<ApplyResponse>("/update/apply"),
+    onSuccess: (data) => {
+      setConfirming(false);
+      beginUpdateSession(data.to, data.from);
+      toast.success(data.message);
+    },
+    onError: (error) => {
+      if (error instanceof ApiError) {
+        toast.error(error.message);
+        return;
+      }
+      // A dropped connection right after apply usually means the panel is
+      // already restarting into the new binary; track it like a success.
+      setConfirming(false);
+      beginUpdateSession(update.data?.latest ?? "the new release", current);
+    },
+  });
 
   return (
     <Card>
@@ -166,11 +105,11 @@ export function UpdateCard({
           variant="ghost"
           size="icon"
           title="Check for updates"
-          onClick={() => setForce((n) => n + 1)}
-          disabled={update.isFetching || updatingTo !== null}
+          onClick={() => void refresh()}
+          disabled={refreshing || updatingTo !== null}
         >
           <RefreshCw
-            className={update.isFetching ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
+            className={refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
           />
         </Button>
       </CardHeader>

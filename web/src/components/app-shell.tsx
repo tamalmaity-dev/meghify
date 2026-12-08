@@ -16,9 +16,11 @@ import {
   Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { UpdateProgressBanner } from "@/components/update-progress-banner";
 import { api } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { useTheme } from "@/lib/theme";
+import { useUpdateCheck, useUpdateSession } from "@/lib/update";
 import { cn } from "@/lib/utils";
 
 /** Isometric cube brand mark matching favicon.svg. */
@@ -130,6 +132,9 @@ const GROUP_LABELS: Record<NavItem["group"], string> = {
  */
 export function AppShell() {
   const { user, version } = useSession();
+  const updateCheck = useUpdateCheck();
+  const updateSession = useUpdateSession();
+  const updateAvailable = updateCheck.data?.available === true && !updateSession;
   const nav = NAV.filter((item) => !item.adminOnly || user?.role === "admin");
 
   const groups = (["workspace", "infrastructure", "panel"] as const)
@@ -182,6 +187,12 @@ export function AppShell() {
                   >
                     <Icon className="h-4 w-4 shrink-0" />
                     {label}
+                    {to === "/settings" && updateAvailable && (
+                      <span
+                        className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
+                        title="A new version is available"
+                      />
+                    )}
                   </Link>
                 ))}
               </div>
@@ -231,6 +242,8 @@ export function AppShell() {
           </Button>
         </header>
 
+        <UpdateProgressBanner />
+
         <main className="min-h-0 flex-1 overflow-y-auto bg-app p-4 lg:p-6">
           <div className="mx-auto max-w-6xl">
             <Outlet />
@@ -244,6 +257,9 @@ export function AppShell() {
 function MobileNav() {
   const [open, setOpen] = React.useState(false);
   const { user } = useSession();
+  const updateCheck = useUpdateCheck();
+  const updateSession = useUpdateSession();
+  const updateAvailable = updateCheck.data?.available === true && !updateSession;
   const ref = React.useRef<HTMLDivElement>(null);
   const nav = NAV.filter((item) => !item.adminOnly || user?.role === "admin");
 
@@ -284,6 +300,12 @@ function MobileNav() {
             >
               <Icon className="h-4 w-4 shrink-0" />
               {label}
+              {to === "/settings" && updateAvailable && (
+                <span
+                  className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
+                  title="A new version is available"
+                />
+              )}
             </Link>
           ))}
         </div>

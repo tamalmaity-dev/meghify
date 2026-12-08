@@ -1,15 +1,20 @@
+import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   Activity,
   ArrowRight,
+  ArrowUpCircle,
   Database as DatabaseIcon,
+  ExternalLink,
   FolderKanban,
   Server,
+  X,
 } from "lucide-react";
-import { api, formatBytes } from "@/lib/api";
+import { api, formatBytes, formatDate } from "@/lib/api";
 import { useSession } from "@/lib/session";
+import { useUpdateCheck, useUpdateSession } from "@/lib/update";
 import { PageHeader } from "@/components/app-shell";
 import { SystemMetrics } from "@/components/system-metrics";
 import { DockerDiskUsage } from "@/components/docker-disk";
@@ -62,6 +67,8 @@ export function DashboardPage() {
           </Link>
         }
       />
+
+      <UpdateAvailableBanner />
 
       {isAdmin && (
         <>
@@ -227,6 +234,78 @@ export function DashboardPage() {
         </Card>
       )}
     </>
+  );
+}
+
+/**
+ * Auto-detected release notice. The check is cached server-side for an
+ * hour and shared (one React Query entry) with the shell badge and the
+ * Settings update card, so opening the dashboard is enough to learn a
+ * new version exists. Dismissing is per-version; an in-flight update
+ * hides it (the global progress banner owns that state instead).
+ */
+function UpdateAvailableBanner() {
+  const check = useUpdateCheck();
+  const session = useUpdateSession();
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem("meghify.update-dismissed") ?? "";
+    } catch {
+      return "";
+    }
+  });
+
+  const status = check.data;
+  if (session || !status?.available || !status.latest || status.latest === dismissed) {
+    return null;
+  }
+  const latest = status.latest;
+  const dismiss = () => {
+    try {
+      window.localStorage.setItem("meghify.update-dismissed", latest);
+    } catch {
+      // ignore
+    }
+    setDismissed(latest);
+  };
+
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-brand/25 bg-brand/8 px-4 py-3">
+      <ArrowUpCircle className="h-5 w-5 shrink-0 text-brand" />
+      <div className="min-w-0 flex-1">
+        <p className="text-[13px] font-medium text-ink">
+          Meghify <span className="font-mono">{latest}</span> is available
+        </p>
+        <p className="text-[11.5px] text-muted">
+          Installed <span className="font-mono">{status.current}</span>
+          {status.publishedAt ? <> · published {formatDate(status.publishedAt)}</> : null}
+        </p>
+      </div>
+      {status.releaseUrl && (
+        <a
+          href={status.releaseUrl}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 text-[12px] font-medium text-brand hover:underline"
+        >
+          Release notes <ExternalLink className="h-3 w-3" />
+        </a>
+      )}
+      <Link to="/settings" hash="update">
+        <Button variant="primary" size="sm">
+          Review update
+        </Button>
+      </Link>
+      <Button
+        variant="ghost"
+        size="icon"
+        title="Dismiss this version notice"
+        aria-label="Dismiss update notice"
+        onClick={dismiss}
+      >
+        <X className="h-4 w-4" />
+      </Button>
+    </div>
   );
 }
 

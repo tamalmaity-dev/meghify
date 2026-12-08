@@ -1,5 +1,16 @@
-import { useState } from "react";
-import { Copy, KeyRound, Monitor, Moon, ShieldCheck, Sun } from "lucide-react";
+import { useEffect, useState } from "react";
+import {
+  ArrowUpCircle,
+  Copy,
+  KeyRound,
+  Monitor,
+  Moon,
+  Palette,
+  Server,
+  ShieldCheck,
+  Sun,
+  User,
+} from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { useTheme, type ThemePreference } from "@/lib/theme";
@@ -16,6 +27,7 @@ import {
   useTotpEnroll,
 } from "@/lib/session";
 import { cn } from "@/lib/utils";
+import { useUpdateCheck } from "@/lib/update";
 import { createFileRoute } from "@tanstack/react-router";
 
 async function copyText(value: string, label: string) {
@@ -38,6 +50,80 @@ const THEME_OPTIONS: {
   { value: "system", label: "System", description: "Match OS preference", icon: Monitor },
 ];
 
+const SETTINGS_SECTIONS = [
+  { id: "appearance", label: "Appearance", icon: Palette },
+  { id: "account", label: "Account", icon: User },
+  { id: "panel", label: "Panel", icon: Server },
+  { id: "update", label: "Updates", icon: ArrowUpCircle },
+  { id: "security", label: "Security", icon: ShieldCheck },
+  { id: "api", label: "API access", icon: KeyRound },
+] as const;
+
+type SettingsSectionId = (typeof SETTINGS_SECTIONS)[number]["id"];
+
+function SettingsNav({
+  active,
+  onSelect,
+  updateAvailable,
+  variant,
+}: {
+  active: SettingsSectionId;
+  onSelect: (id: SettingsSectionId) => void;
+  updateAvailable: boolean;
+  variant: "desktop" | "mobile";
+}) {
+  const buttons = SETTINGS_SECTIONS.map((section) => {
+    const Icon = section.icon;
+    const isActive = active === section.id;
+    const showDot = section.id === "update" && updateAvailable;
+    return (
+      <button
+        key={section.id}
+        type="button"
+        onClick={() => onSelect(section.id)}
+        aria-current={isActive ? "true" : undefined}
+        className={
+          variant === "desktop"
+            ? cn(
+                "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[12.5px] transition-colors cursor-pointer",
+                isActive
+                  ? "bg-brand/12 font-medium text-brand"
+                  : "text-muted hover:bg-recessed hover:text-ink",
+              )
+            : cn(
+                "flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] transition-colors cursor-pointer",
+                isActive
+                  ? "border-brand bg-brand/12 font-medium text-brand"
+                  : "border-line/70 bg-base text-muted hover:text-ink",
+              )
+        }
+      >
+        <Icon className="h-4 w-4 shrink-0" />
+        {section.label}
+        {showDot && (
+          <span
+            className="ml-auto h-1.5 w-1.5 shrink-0 rounded-full bg-brand"
+            title="A new version is available"
+          />
+        )}
+      </button>
+    );
+  });
+
+  if (variant === "mobile") {
+    return (
+      <div className="mb-3 flex gap-1.5 overflow-x-auto pb-1 md:hidden" aria-label="Settings sections">
+        {buttons}
+      </div>
+    );
+  }
+  return (
+    <aside className="sticky top-4 hidden w-52 shrink-0 md:block" aria-label="Settings sections">
+      <div className="space-y-0.5 rounded-xl border border-line/70 bg-surface p-2">{buttons}</div>
+    </aside>
+  );
+}
+
 export function SettingsPage() {
   const { user, version } = useSession();
   const { theme, setTheme } = useTheme();
@@ -56,6 +142,44 @@ export function SettingsPage() {
   const [disablePassword, setDisablePassword] = useState("");
 
   const [issuedToken, setIssuedToken] = useState("");
+
+  const [activeSection, setActiveSection] = useState<SettingsSectionId>("appearance");
+  const updateCheck = useUpdateCheck();
+  const updateAvailable = updateCheck.data?.available === true;
+
+  // Scroll-spy + deep links: opening /settings#update (e.g. from the
+  // dashboard banner) lands on that section; scrolling moves the highlight.
+  useEffect(() => {
+    const ids = SETTINGS_SECTIONS.map((section) => section.id);
+    const hash = window.location.hash.replace("#", "");
+    if ((ids as readonly string[]).includes(hash)) {
+      setActiveSection(hash as SettingsSectionId);
+      requestAnimationFrame(() =>
+        document.getElementById(hash)?.scrollIntoView({ behavior: "smooth", block: "start" }),
+      );
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setActiveSection(entry.target.id as SettingsSectionId);
+          }
+        }
+      },
+      { rootMargin: "-25% 0px -65% 0px" },
+    );
+    for (const id of ids) {
+      const el = document.getElementById(id);
+      if (el) observer.observe(el);
+    }
+    return () => observer.disconnect();
+  }, []);
+
+  const selectSection = (id: SettingsSectionId) => {
+    setActiveSection(id);
+    document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
+    window.history.replaceState(null, "", `#${id}`);
+  };
 
   const submit = () => {
     if (next !== confirm) {
@@ -126,7 +250,25 @@ export function SettingsPage() {
     <>
       <PageHeader title="Settings" description="Instance, appearance, and account configuration." />
 
-      <Card className="mb-3">
+      <SettingsNav
+        variant="mobile"
+        active={activeSection}
+        onSelect={selectSection}
+        updateAvailable={updateAvailable}
+      />
+
+      <div className="flex items-start gap-5">
+        <SettingsNav
+          variant="desktop"
+          active={activeSection}
+          onSelect={selectSection}
+          updateAvailable={updateAvailable}
+        />
+
+        <div className="min-w-0 flex-1">
+          <div className="space-y-3">
+      <section id="appearance" className="scroll-mt-4">
+      <Card>
         <CardHeader>
           <CardTitle>Appearance</CardTitle>
           <span className="text-[11px] text-faint">Stored per browser</span>
@@ -168,8 +310,9 @@ export function SettingsPage() {
           </div>
         </CardContent>
       </Card>
+      </section>
 
-      <div className="grid gap-3 lg:grid-cols-2">
+      <section id="account" className="scroll-mt-4">
         <Card>
           <CardHeader>
             <CardTitle>Account</CardTitle>
@@ -190,6 +333,9 @@ export function SettingsPage() {
           </CardContent>
         </Card>
 
+      </section>
+
+      <section id="panel" className="scroll-mt-4">
         <Card>
           <CardHeader>
             <CardTitle>Panel</CardTitle>
@@ -214,7 +360,13 @@ export function SettingsPage() {
           </CardContent>
         </Card>
 
+      </section>
+
+      <section id="update" className="scroll-mt-4">
         <UpdateCard currentVersion={version} canUpdate={user?.role === "admin"} />
+      </section>
+
+      <section id="security" className="scroll-mt-4 space-y-3">
 
         <Card>
           <CardHeader>
@@ -358,6 +510,9 @@ export function SettingsPage() {
           </CardContent>
         </Card>
 
+      </section>
+
+      <section id="api" className="scroll-mt-4">
         <Card>
           <CardHeader>
             <CardTitle>API access</CardTitle>
@@ -388,6 +543,9 @@ export function SettingsPage() {
             )}
           </CardContent>
         </Card>
+      </section>
+          </div>
+        </div>
       </div>
     </>
   );
