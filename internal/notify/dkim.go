@@ -8,9 +8,11 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // DKIMRecord describes the DNS record an operator must publish for a
@@ -76,6 +78,19 @@ func DKIMDNSValue(publicPEM string) string {
 		return ""
 	}
 	return "v=DKIM1; k=rsa; p=" + base64.StdEncoding.EncodeToString(block.Bytes)
+}
+
+// messageID builds a unique RFC 5322 Message-ID for the sending domain.
+// Receivers (notably Gmail MX) reject mail without one: 550 5.7.1
+// "Messages missing a valid Message-ID header".
+func messageID(domain string) string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		domain = "localhost"
+	}
+	return fmt.Sprintf("<%d.%s@%s>", time.Now().Unix(), hex.EncodeToString(b[:]), domain)
 }
 
 func parseDKIMPrivateKey(pemText string) (*rsa.PrivateKey, error) {

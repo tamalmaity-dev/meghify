@@ -91,10 +91,13 @@ func SendSMTP(ctx context.Context, cfg Config, msg Message) error {
 	if name := strings.TrimSpace(cfg.FromName); name != "" {
 		fromHeader = fmt.Sprintf("%s <%s>", name, from.Address)
 	}
+	senderDomain := from.Address[strings.LastIndex(from.Address, "@")+1:]
 	headers := strings.Join([]string{
 		"From: " + fromHeader,
 		"To: " + strings.Join(cfg.Recipients, ", "),
 		"Subject: " + msg.Subject,
+		"Date: " + time.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 +0000"),
+		"Message-ID: " + messageID(senderDomain),
 		"MIME-Version: 1.0",
 		"Content-Type: text/plain; charset=UTF-8",
 		"",

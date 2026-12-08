@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.26.3](0.26.3.md) | 2026-12-09 | Fix: direct email to Gmail rejected for missing Message-ID header (550 5.7.1) — outgoing mail now always carries a unique RFC 5322 `<timestamp.random@domain>` Message-ID (DKIM-signed in direct mode, also added to provider mail) |
 | [0.26.2](0.26.2.md) | 2026-12-09 | Fix: direct email delivery failed against STARTTLS-advertising receivers (Gmail MX) — the sender now sends the `STARTTLS` command and reads its `220` reply before handshaking, and falls back to plaintext only when the upgrade itself fails before anything was sent |
 | [0.26.1](0.26.1.md) | 2026-12-09 | Fix: Settings → Email save failed with `json: unknown field "recipientsText"` — frontend now maps the recipients textarea to the API's `recipients` list, and the API tolerates the legacy field from cached pages |
 | [0.26.0](0.26.0.md) | 2026-12-09 | Email notifications (Settings → Email): provider SMTP mode with Gmail/Outlook presets and sealed passwords, plus a built-in direct sender (MX delivery on port 25, generated DKIM key + publishable SPF/DKIM records, durable retry queue) for deployment, resource-guard and malware events |

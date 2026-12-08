@@ -232,7 +232,7 @@ func TestSendSMTPPlainWithLoginAuth(t *testing.T) {
 	}
 	data := srv.data.String()
 	if !strings.Contains(data, "Subject: Deploy failed") || !strings.Contains(data, "From: Meghify <panel@example.com>") ||
-		!strings.Contains(data, "boom") {
+		!strings.Contains(data, "boom") || !strings.Contains(data, "Message-ID: <") {
 		t.Fatalf("data = %q", data)
 	}
 }

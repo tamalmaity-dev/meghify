@@ -92,6 +92,7 @@ func buildDirectMessage(cfg Config, to string, msg Message) (string, error) {
 		{"To", to},
 		{"Subject", sanitizeHeaderValue(msg.Subject)},
 		{"Date", time.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 +0000")},
+		{"Message-ID", messageID(domain)},
 		{"MIME-Version", "1.0"},
 		{"Content-Type", "text/plain; charset=UTF-8"},
 	}

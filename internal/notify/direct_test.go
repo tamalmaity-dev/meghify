@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -117,6 +118,9 @@ func TestDKIMSignAndVerify(t *testing.T) {
 	raw, err := buildDirectMessage(cfg, "ops@dest.example", msg)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !regexp.MustCompile(`(?m)^Message-ID: <\d+\.[0-9a-f]{32}@sender\.example>\r?$`).MatchString(raw) {
+		t.Fatalf("message is missing a valid Message-ID header:\n%s", raw)
 	}
 	verifyDKIM(t, &key.PublicKey, raw)
 }
