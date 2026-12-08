@@ -94,23 +94,27 @@ func (s *Server) emailSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 type emailSettingsRequest struct {
-	Enabled                 bool     `json:"enabled"`
-	Mode                    string   `json:"mode"`
-	DirectDomain            string   `json:"directDomain"`
-	DKIMSelector            string   `json:"dkimSelector"`
-	Host                    string   `json:"host"`
-	Port                    int      `json:"port"`
-	Encryption              string   `json:"encryption"`
-	Username                string   `json:"username"`
-	Password                string   `json:"password"`
-	ClearPassword           bool     `json:"clearPassword"`
-	FromAddress             string   `json:"fromAddress"`
-	FromName                string   `json:"fromName"`
-	Recipients              []string `json:"recipients"`
-	NotifyDeploymentSuccess bool     `json:"notifyDeploymentSuccess"`
-	NotifyDeploymentFailure bool     `json:"notifyDeploymentFailure"`
-	NotifyResourceGuard     bool     `json:"notifyResourceGuard"`
-	NotifyMalwareFindings   bool     `json:"notifyMalwareFindings"`
+	Enabled       bool     `json:"enabled"`
+	Mode          string   `json:"mode"`
+	DirectDomain  string   `json:"directDomain"`
+	DKIMSelector  string   `json:"dkimSelector"`
+	Host          string   `json:"host"`
+	Port          int      `json:"port"`
+	Encryption    string   `json:"encryption"`
+	Username      string   `json:"username"`
+	Password      string   `json:"password"`
+	ClearPassword bool     `json:"clearPassword"`
+	FromAddress   string   `json:"fromAddress"`
+	FromName      string   `json:"fromName"`
+	Recipients    []string `json:"recipients"`
+	// RecipientsText is a tolerated alias for recipients (a single
+	// comma/newline-separated string), kept so a cached older settings
+	// page that still posts its textarea field keeps working.
+	RecipientsText          string `json:"recipientsText"`
+	NotifyDeploymentSuccess bool   `json:"notifyDeploymentSuccess"`
+	NotifyDeploymentFailure bool   `json:"notifyDeploymentFailure"`
+	NotifyResourceGuard     bool   `json:"notifyResourceGuard"`
+	NotifyMalwareFindings   bool   `json:"notifyMalwareFindings"`
 }
 
 func (s *Server) updateEmailSettings(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +156,11 @@ func (s *Server) updateEmailSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	recipients, err := normalizeRecipients(body.Recipients)
+	recipientInputs := body.Recipients
+	if len(recipientInputs) == 0 && strings.TrimSpace(body.RecipientsText) != "" {
+		recipientInputs = []string{body.RecipientsText}
+	}
+	recipients, err := normalizeRecipients(recipientInputs)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return

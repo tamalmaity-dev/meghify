@@ -72,6 +72,22 @@ func TestEmailSettingsSaveLoadAndPassword(t *testing.T) {
 		t.Fatalf("saved = %+v", got)
 	}
 
+	// Legacy payload shape (recipientsText instead of recipients) from a
+	// cached older settings page is accepted and split.
+	recorder = httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, "/settings/email",
+		strings.NewReader(`{"enabled":true,"host":"smtp.example.com","port":587,"encryption":"starttls","fromAddress":"panel@example.com","recipientsText":"ops@example.com\ndev@example.com"}`)))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("recipientsText payload: %d %s, want 200", recorder.Code, recorder.Body.String())
+	}
+	var legacy emailSettingsResponse
+	if err := json.Unmarshal(recorder.Body.Bytes(), &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy.Recipients) != 2 {
+		t.Fatalf("legacy recipients = %+v, want 2 parsed", legacy.Recipients)
+	}
+
 	// Invalid recipient rejected.
 	recorder = httptest.NewRecorder()
 	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPut, "/settings/email",

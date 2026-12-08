@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.26.1](0.26.1.md) | 2026-12-09 | Fix: Settings → Email save failed with `json: unknown field "recipientsText"` — frontend now maps the recipients textarea to the API's `recipients` list, and the API tolerates the legacy field from cached pages |
 | [0.26.0](0.26.0.md) | 2026-12-09 | Email notifications (Settings → Email): provider SMTP mode with Gmail/Outlook presets and sealed passwords, plus a built-in direct sender (MX delivery on port 25, generated DKIM key + publishable SPF/DKIM records, durable retry queue) for deployment, resource-guard and malware events |
 | [0.25.1](0.25.1.md) | 2026-12-09 | Fix: update progress banner no longer reload-loops on /settings/update (completion = version equals target, manual refresh, dismissible success/failure states); one-time toast when a new version is detected; longer updater health-check deadlines |
 | [0.25.0](0.25.0.md) | 2026-12-09 | Application page upgrades: timestamps toggle for runtime and deployment logs (Docker + stored build-log prefixes, API-compatible), Coolify-style persistent storage (volume / file / host-file / directory mounts with per-kind forms), and per-container CPU/memory Metrics charts with retained history |

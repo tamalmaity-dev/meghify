@@ -141,7 +141,31 @@ function EmailPage() {
   );
 
   const save = useMutation({
-    mutationFn: (body: EmailForm) => api.put<EmailSettings>("/settings/email", body),
+    // Map the form onto the API shape: the textarea holds recipientsText,
+    // the API expects a recipients array.
+    mutationFn: (body: EmailForm) =>
+      api.put<EmailSettings>("/settings/email", {
+        enabled: body.enabled,
+        mode: body.mode,
+        directDomain: body.directDomain,
+        dkimSelector: body.dkimSelector,
+        host: body.host,
+        port: body.port,
+        encryption: body.encryption,
+        username: body.username,
+        password: body.password,
+        clearPassword: body.clearPassword,
+        fromAddress: body.fromAddress,
+        fromName: body.fromName,
+        recipients: body.recipientsText
+          .split(/[\n,;]+/)
+          .map((part) => part.trim())
+          .filter(Boolean),
+        notifyDeploymentSuccess: body.notifyDeploymentSuccess,
+        notifyDeploymentFailure: body.notifyDeploymentFailure,
+        notifyResourceGuard: body.notifyResourceGuard,
+        notifyMalwareFindings: body.notifyMalwareFindings,
+      }),
     onSuccess: async (saved) => {
       setForm(formFromSettings(saved));
       await queryClient.invalidateQueries({ queryKey: ["email-settings"] });
