@@ -23,6 +23,7 @@ import (
 	"github.com/tamalmaity-dev/meghify/internal/jobs"
 	"github.com/tamalmaity-dev/meghify/internal/malwarescan"
 	"github.com/tamalmaity-dev/meghify/internal/node"
+	"github.com/tamalmaity-dev/meghify/internal/notify"
 	"github.com/tamalmaity-dev/meghify/internal/realtime"
 	"github.com/tamalmaity-dev/meghify/internal/version"
 )
@@ -49,6 +50,10 @@ type Server struct {
 	spa      *SPAHandler
 	logger   *slog.Logger
 	started  time.Time
+	// notifier sends email notifications (nil = disabled). Set from main;
+	// handlers that need it outside the server lifecycle build an ephemeral
+	// one from store+auth (see emailService).
+	notifier *notify.Service
 
 	// Docker's disk-usage endpoint walks every image, volume and build-cache
 	// record in the engine; on a small VPS that is a visible CPU spike. The
@@ -83,6 +88,8 @@ type Options struct {
 	Guard    ResourceGuardResetter
 	SPA      *SPAHandler
 	Logger   *slog.Logger
+	// Notifier is the email notification service (optional).
+	Notifier *notify.Service
 }
 
 // NewServer builds the HTTP server.
@@ -103,6 +110,7 @@ func NewServer(opts Options) *Server {
 		guard:    opts.Guard,
 		spa:      opts.SPA,
 		logger:   opts.Logger,
+		notifier: opts.Notifier,
 		started:  time.Now(),
 	}
 }
@@ -323,6 +331,10 @@ func (s *Server) Router() http.Handler {
 			r.Get("/general", s.instanceSettings)
 			r.Put("/general", s.updateInstanceSettings)
 			r.Post("/network/detect", s.detectNetworkAddresses)
+			r.Get("/email", s.emailSettings)
+			r.Put("/email", s.updateEmailSettings)
+			r.Post("/email/test", s.testEmailSettings)
+			r.Post("/email/dkim", s.generateDKIM)
 		})
 
 		// Host malware scans and removal: sweeps with a durable report

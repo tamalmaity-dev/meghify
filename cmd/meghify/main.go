@@ -28,6 +28,7 @@ import (
 	"github.com/tamalmaity-dev/meghify/internal/github"
 	"github.com/tamalmaity-dev/meghify/internal/jobs"
 	"github.com/tamalmaity-dev/meghify/internal/node"
+	"github.com/tamalmaity-dev/meghify/internal/notify"
 	"github.com/tamalmaity-dev/meghify/internal/patching"
 	"github.com/tamalmaity-dev/meghify/internal/realtime"
 	"github.com/tamalmaity-dev/meghify/internal/resourceguard"
@@ -149,6 +150,10 @@ func run() error {
 		return nodeRegistry.ClientFor(ctx, n)
 	}
 
+	// Email notifications (Settings → Email). One service shared by the
+	// deploy pipeline, the resource guard and the API (malware scans).
+	notifier := notify.New(store, box.Decrypt, box.Encrypt, logger)
+
 	resourceGuard := resourceguard.New(resourceguard.Options{
 		Store: store,
 		Resolve: func(ctx context.Context, nodeID string) (resourceguard.Engine, error) {
@@ -156,6 +161,22 @@ func run() error {
 		},
 		Hub:    hub,
 		Logger: logger,
+		OnAction: func(event *db.ResourceGuardEvent) {
+			if event.Action != db.GuardActionStop {
+				return
+			}
+			body := fmt.Sprintf("The resource guard stopped a workload.\n\nWorkload: %s (%s)\nMetric: %s\nObserved: %.1f%% (threshold %d%%)\n\n%s\n",
+				event.ApplicationName, event.WorkloadKind, event.Metric,
+				event.ObservedPercent, event.ThresholdPercent, event.Message)
+			if event.Error != "" {
+				body += fmt.Sprintf("\nError: %s\n", event.Error)
+			}
+			notifier.Notify(context.Background(), notify.Event{
+				Kind:    notify.EventResourceGuard,
+				Subject: fmt.Sprintf("Meghify resource guard stopped %s", event.ApplicationName),
+				Body:    body,
+			})
+		},
 	})
 
 	pipeline := deploy.NewPipeline(deploy.Options{
@@ -187,6 +208,27 @@ func run() error {
 		ImageKeep:          cfg.ImageKeep,
 		BuildCacheKeep:     cfg.BuildCacheKeepBytes(),
 		DefaultNodeVersion: cfg.BuildDefaultNodeVersion,
+		OnDeploymentFinished: func(app *db.Application, deployment *db.Deployment, success bool, message string, elapsed time.Duration) {
+			kind := notify.EventDeploymentSuccess
+			verb := "succeeded"
+			if !success {
+				kind = notify.EventDeploymentFailure
+				verb = "failed"
+			}
+			body := fmt.Sprintf("Deployment %s for %s.\n\nApplication: %s\nDeployment: %s\nDuration: %s\n",
+				verb, app.Name, app.Name, deployment.ID, elapsed)
+			if deployment.CommitSHA != "" {
+				body += fmt.Sprintf("Commit: %s\n", deployment.CommitSHA)
+			}
+			if message != "" {
+				body += fmt.Sprintf("\nError: %s\n", message)
+			}
+			notifier.Notify(context.Background(), notify.Event{
+				Kind:    kind,
+				Subject: fmt.Sprintf("Deployment %s: %s", verb, app.Name),
+				Body:    body,
+			})
+		},
 	})
 
 	runner := jobs.NewRunner(jobs.Options{
@@ -232,6 +274,7 @@ func run() error {
 		Guard:    resourceGuard,
 		SPA:      spa,
 		Logger:   logger,
+		Notifier: notifier,
 	})
 	// Scheduled malware scans (daily/weekly) are evaluated every minute;
 	// the check is a cheap no-op unless a scan is due.
@@ -290,6 +333,10 @@ func run() error {
 	sandboxDone()
 
 	runner.Start(ctx)
+
+	// Direct-mode email delivery worker (queued retries). In provider mode
+	// the queue stays empty and this loop is a cheap no-op tick.
+	go notifier.Start(ctx)
 
 	// Domain routing lives in the proxy's dynamic configuration files. Rewrite
 	// them from the database at boot so a panel upgrade (new proxy generation)

@@ -1,0 +1,307 @@
+package notify
+
+import (
+	"bufio"
+	"context"
+	"crypto"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha256"
+	"crypto/x509"
+	"database/sql"
+	"encoding/base64"
+	"encoding/pem"
+	"fmt"
+	"log/slog"
+	"net"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tamalmaity-dev/meghify/internal/db"
+)
+
+func generateKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+// verifyDKIM checks a captured message's DKIM-Signature against the public
+// key, recomputing both hashes from the wire format independently.
+func verifyDKIM(t *testing.T, pub *rsa.PublicKey, raw string) {
+	t.Helper()
+	head, body, found := strings.Cut(raw, "\r\n\r\n")
+	if !found {
+		t.Fatalf("message has no header/body separator:\n%s", raw)
+	}
+	lines := strings.Split(head, "\r\n")
+	var dkimValue string
+	var signedHeaders [][2]string
+	for _, line := range lines {
+		name, value, _ := strings.Cut(line, ":")
+		if strings.EqualFold(name, "DKIM-Signature") {
+			dkimValue = strings.TrimSpace(value)
+			continue
+		}
+		signedHeaders = append(signedHeaders, [2]string{name, strings.TrimSpace(value)})
+	}
+	if dkimValue == "" {
+		t.Fatal("no DKIM-Signature header")
+	}
+	fields := map[string]string{}
+	for _, part := range strings.Split(dkimValue, ";") {
+		k, v, _ := strings.Cut(strings.TrimSpace(part), "=")
+		fields[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	// Body hash.
+	bodyHash := sha256.Sum256([]byte(canonicalBody(body)))
+	if fields["bh"] != base64.StdEncoding.EncodeToString(bodyHash[:]) {
+		t.Fatalf("bh mismatch: got %s want %s (body %q)", fields["bh"], base64.StdEncoding.EncodeToString(bodyHash[:]), body)
+	}
+	// Signature over canonicalized headers + DKIM header with empty b=.
+	var input strings.Builder
+	for _, h := range signedHeaders {
+		input.WriteString(canonicalHeader(h[0], h[1]) + "\r\n")
+	}
+	emptyB := fields["v"] // placeholder to keep compiler honest about unused guard below
+	_ = emptyB
+	dkimCanon := "dkim-signature:" + canonicalDKIMValue(fields)
+	input.WriteString(dkimCanon)
+	sig, err := base64.StdEncoding.DecodeString(fields["b"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(input.String()))
+	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig); err != nil {
+		t.Fatalf("DKIM signature does not verify: %v\nsigning input:\n%s", err, input.String())
+	}
+}
+
+// canonicalDKIMValue rebuilds the DKIM-Signature value with an empty b= in
+// canonical (relaxed) form from parsed fields.
+func canonicalDKIMValue(fields map[string]string) string {
+	parts := []string{
+		"v=" + fields["v"],
+		"a=" + fields["a"],
+		"c=" + fields["c"],
+		"d=" + fields["d"],
+		"s=" + fields["s"],
+		"h=" + fields["h"],
+		"bh=" + fields["bh"],
+		"b=",
+	}
+	return canonicalHeaderValue(strings.Join(parts, "; "))
+}
+
+func canonicalHeaderValue(v string) string {
+	return strings.Join(strings.Fields(v), " ")
+}
+
+func TestDKIMSignAndVerify(t *testing.T) {
+	key := generateKey(t)
+	cfg := Config{
+		Mode: ModeDirect, DirectDomain: "sender.example", DKIMSelector: "meghify",
+		FromAddress: "panel@sender.example", FromName: "Meghify",
+	}
+	cfg.DKIMPrivatePEM = pemEncodePrivate(t, key)
+	msg := Message{Subject: "Deploy failed", Body: "line one\nline two  \n\n"}
+	raw, err := buildDirectMessage(cfg, "ops@dest.example", msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifyDKIM(t, &key.PublicKey, raw)
+}
+
+func pemEncodePrivate(t *testing.T, key *rsa.PrivateKey) string {
+	t.Helper()
+	return string(pem.EncodeToMemory(&pem.Block{
+		Type:  "RSA PRIVATE KEY",
+		Bytes: x509.MarshalPKCS1PrivateKey(key),
+	}))
+}
+
+type fakeMX struct {
+	addr string
+	port string
+	data strings.Builder
+	ehlo string
+	from string
+	rcpt string
+}
+
+func startFakeMX(t *testing.T) *fakeMX {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	mx := &fakeMX{addr: ln.Addr().String(), port: port}
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		rw := bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn))
+		write := func(line string) { fmt.Fprintf(rw, "%s\r\n", line); _ = rw.Flush() }
+		write("220 mx.example ESMTP ready")
+		for {
+			line, err := rw.ReadString('\n')
+			if err != nil {
+				return
+			}
+			line = strings.TrimRight(line, "\r\n")
+			switch {
+			case strings.HasPrefix(line, "EHLO"):
+				mx.ehlo = line
+				write("250-localhost")
+				write("250 HELP")
+			case strings.HasPrefix(line, "MAIL FROM:"):
+				mx.from = line
+				write("250 OK")
+			case strings.HasPrefix(line, "RCPT TO:"):
+				mx.rcpt = line
+				write("250 OK")
+			case line == "DATA":
+				write("354 go ahead")
+				for {
+					dataLine, err := rw.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if strings.TrimRight(dataLine, "\r\n") == "." {
+						break
+					}
+					mx.data.WriteString(strings.TrimPrefix(dataLine, "."))
+				}
+				write("250 accepted")
+			case line == "QUIT":
+				write("221 bye")
+				return
+			default:
+				write("250 OK")
+			}
+		}
+	}()
+	return mx
+}
+
+func TestSendDirectToFakeMX(t *testing.T) {
+	store := testStore(t)
+	svc := New(store, fakeOpen, fakeSeal, slog.Default())
+	ctx := context.Background()
+	key := generateKey(t)
+	cfg := Config{
+		Enabled: true, Mode: ModeDirect, DirectDomain: "sender.example", DKIMSelector: "meghify",
+		FromAddress: "panel@sender.example", FromName: "Meghify",
+		Recipients: []string{"ops@dest.example"},
+	}
+	cfg.DKIMPrivatePEM = pemEncodePrivate(t, key)
+	if err := svc.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+	// SaveConfig doesn't persist the key (GenerateDKIM owns that), so seed
+	// the loaded config directly for the delivery call.
+	loaded, err := svc.LoadConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded.DKIMPrivatePEM = cfg.DKIMPrivatePEM
+
+	mx := startFakeMX(t)
+	oldLookup, oldPort := lookupMXFn, directPort
+	lookupMXFn = func(_ context.Context, _ string) ([]*net.MX, error) {
+		return []*net.MX{{Host: "127.0.0.1"}}, nil
+	}
+	directPort = mx.port
+	defer func() { lookupMXFn, directPort = oldLookup, oldPort }()
+
+	if err := sendDirect(ctx, loaded, "ops@dest.example", Message{Subject: "Deploy failed", Body: "boom\n"}); err != nil {
+		t.Fatalf("sendDirect: %v", err)
+	}
+	if mx.ehlo != "EHLO sender.example" {
+		t.Fatalf("ehlo = %q, want EHLO sender.example", mx.ehlo)
+	}
+	if mx.from != "MAIL FROM:<panel@sender.example>" || mx.rcpt != "RCPT TO:<ops@dest.example>" {
+		t.Fatalf("envelope from=%q rcpt=%q", mx.from, mx.rcpt)
+	}
+	verifyDKIM(t, &key.PublicKey, mx.data.String())
+}
+
+func TestQueueRetryThenSent(t *testing.T) {
+	store := testStore(t)
+	svc := New(store, fakeOpen, fakeSeal, slog.Default())
+	ctx := context.Background()
+
+	cfg := Config{
+		Enabled: true, Mode: ModeDirect, DirectDomain: "sender.example",
+		FromAddress:             "panel@sender.example",
+		Recipients:              []string{"ops@dest.example"},
+		NotifyDeploymentFailure: true,
+	}
+	if err := svc.SaveConfig(ctx, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	svc.DeliverFunc = func(_ context.Context, _ Config, _ *db.EmailQueueRow) error {
+		calls++
+		if calls == 1 {
+			return fmt.Errorf("temporary MX failure")
+		}
+		return nil
+	}
+
+	svc.Notify(ctx, Event{Kind: EventDeploymentFailure, Subject: "failed", Body: "boom"})
+	svc.processDue(ctx)
+	if calls != 1 {
+		t.Fatalf("deliver calls = %d, want 1", calls)
+	}
+	row := claimOnlyForTest(t, store)
+	if row.Status != db.EmailQueued || row.Attempts != 1 {
+		t.Fatalf("after failure: status=%s attempts=%d, want queued/1", row.Status, row.Attempts)
+	}
+
+	// Force the retry due and deliver successfully.
+	if _, err := store.Handle().ExecContext(ctx,
+		`UPDATE email_queue SET next_attempt_at = ? WHERE id = ?`,
+		db.Text(time.Now().UTC().Add(-time.Minute)), row.ID); err != nil {
+		t.Fatal(err)
+	}
+	svc.processDue(ctx)
+	if calls != 2 {
+		t.Fatalf("deliver calls = %d, want 2", calls)
+	}
+	row = claimOnlyForTest(t, store)
+	if row.Status != db.EmailSent {
+		t.Fatalf("after retry: status=%s, want sent", row.Status)
+	}
+}
+
+func claimOnlyForTest(t *testing.T, store *db.Store) *db.EmailQueueRow {
+	t.Helper()
+	row := &db.EmailQueueRow{}
+	var nextAttempt, created, updated string
+	var sentAt sql.NullString
+	err := store.Handle().QueryRowContext(context.Background(),
+		`SELECT id, recipient, from_address, from_name, subject, body, status, attempts, next_attempt_at, last_error, created_at, updated_at, sent_at FROM email_queue LIMIT 1`).
+		Scan(&row.ID, &row.Recipient, &row.FromAddress, &row.FromName, &row.Subject, &row.Body,
+			&row.Status, &row.Attempts, &nextAttempt, &row.LastError, &created, &updated, &sentAt)
+	if err != nil {
+		t.Fatalf("read queue row: %v", err)
+	}
+	row.NextAttemptAt = db.Parse(nextAttempt)
+	row.CreatedAt = db.Parse(created)
+	row.UpdatedAt = db.Parse(updated)
+	if sentAt.Valid && sentAt.String != "" {
+		sent := db.Parse(sentAt.String)
+		row.SentAt = &sent
+	}
+	return row
+}

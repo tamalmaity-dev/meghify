@@ -2,6 +2,7 @@ import {
   ArrowUpCircle,
   ChevronLeft,
   KeyRound,
+  Mail,
   Palette,
   Server,
   ShieldCheck,
@@ -24,6 +25,7 @@ const SETTINGS_SECTIONS = [
   { to: "/settings/account", label: "Account", icon: User },
   { to: "/settings/security", label: "Security", icon: ShieldCheck },
   { to: "/settings/update", label: "Updates", icon: ArrowUpCircle },
+  { to: "/settings/email", label: "Email", icon: Mail },
   { to: "/settings/api", label: "API access", icon: KeyRound },
 ] as const;
 

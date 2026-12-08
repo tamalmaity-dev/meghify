@@ -52,6 +52,30 @@ export interface InstanceSettings {
   publicIpv6?: string;
 }
 
+/** Email notification settings (Settings → Email). Password never returned. */
+export interface EmailSettings {
+  enabled: boolean;
+  /** provider (SMTP account) | direct (built-in sender to recipient MX) */
+  mode: string;
+  host: string;
+  port: number;
+  encryption: string;
+  username: string;
+  passwordSet: boolean;
+  fromAddress: string;
+  fromName: string;
+  recipients: string[];
+  directDomain: string;
+  dkimSelector: string;
+  hasDkimKey: boolean;
+  dkimDnsName?: string;
+  dkimDnsValue?: string;
+  notifyDeploymentSuccess: boolean;
+  notifyDeploymentFailure: boolean;
+  notifyResourceGuard: boolean;
+  notifyMalwareFindings: boolean;
+}
+
 /** Progress snapshot written by the `meghify update` CLI (see /update/status). */
 export interface UpdateProgress {
   status:

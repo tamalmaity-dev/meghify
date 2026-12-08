@@ -239,6 +239,7 @@ Full details live in the docs folder:
 | [docs/deployments.md](docs/deployments.md) | the build pipeline, the isolated build sandbox, build packs, deployment history and logs |
 | [docs/malware-removal.md](docs/malware-removal.md) | host malware scan, quarantine-first removal, the automatic-removal policy and its safety guards |
 | [docs/resource-guard.md](docs/resource-guard.md) | resource protection: sustained detection windows, throttle→stop escalation, leak projection, host emergencies and workload coverage |
+| [docs/email-notifications.md](docs/email-notifications.md) | email notifications via your own SMTP server: provider presets (Gmail/Outlook/custom), events and setup guides |
 | [docs/update-versions/](docs/update-versions/) | release-by-release update logs — what changed and how to upgrade |
 
 ---

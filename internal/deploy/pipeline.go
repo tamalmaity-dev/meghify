@@ -87,6 +87,9 @@ type Options struct {
 	// DefaultNodeVersion is passed to nixpacks when the application does not
 	// set NIXPACKS_NODE_VERSION itself.
 	DefaultNodeVersion string
+	// OnDeploymentFinished, when set, is called after a deployment reaches a
+	// terminal success/failure state (for notifications). Optional.
+	OnDeploymentFinished func(app *db.Application, deployment *db.Deployment, success bool, message string, elapsed time.Duration)
 }
 
 // Payload is the job body carried by a deploy job.
@@ -137,6 +140,8 @@ type Pipeline struct {
 	buildCacheKeep int64
 	// defaultNodeVersion keeps nixpacks off its end-of-life Node 18 fallback.
 	defaultNodeVersion string
+	// onFinished notifies after a deployment reaches success/failure.
+	onFinished func(app *db.Application, deployment *db.Deployment, success bool, message string, elapsed time.Duration)
 
 	// mu is a pointer because a per-node pipeline shares the queues, helpers
 	// and cancellation state of its parent. Copying a sync.Mutex would make
@@ -184,6 +189,7 @@ func NewPipeline(opts Options) *Pipeline {
 		imageKeep:          opts.ImageKeep,
 		buildCacheKeep:     opts.BuildCacheKeep,
 		defaultNodeVersion: opts.DefaultNodeVersion,
+		onFinished:         opts.OnDeploymentFinished,
 		mu:                 &sync.Mutex{},
 		running:            map[string]struct{}{},
 		cancel:             map[string]context.CancelFunc{},
@@ -425,6 +431,7 @@ func (p *Pipeline) Run(ctx context.Context, payload Payload) error {
 		p.store.Deployments.FinishDeployment(finalCtx, deployment.ID, db.DeployFailed, message)
 		p.store.Applications.PatchApplicationStatus(finalCtx, app.ID, db.StatusError)
 		p.emit(app.ID, deployment.ID, "failed", message)
+		p.notifyFinished(app, deployment, false, message, elapsed)
 		runPipeline.cleanupTempContainers(finalCtx, app)
 		return errors.New(message)
 	}
@@ -440,7 +447,17 @@ func (p *Pipeline) Run(ctx context.Context, payload Payload) error {
 	p.store.Deployments.FinishDeployment(finalCtx, deployment.ID, db.DeploySuccess, "")
 	p.store.Applications.PatchApplicationStatus(finalCtx, app.ID, db.StatusRunning)
 	p.emit(app.ID, deployment.ID, "success", "")
+	p.notifyFinished(app, deployment, true, "", elapsed)
 	return nil
+}
+
+// notifyFinished invokes the optional finish hook (email notifications).
+// It runs synchronously; hooks must be quick and side-effect-safe — the
+// notifier bounds its own SMTP work with a short timeout.
+func (p *Pipeline) notifyFinished(app *db.Application, deployment *db.Deployment, success bool, message string, elapsed time.Duration) {
+	if p.onFinished != nil {
+		p.onFinished(app, deployment, success, message, elapsed)
+	}
 }
 
 // isPendingStatus reports whether a deployment still has work to do.

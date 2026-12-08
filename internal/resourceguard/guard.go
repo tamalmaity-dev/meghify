@@ -101,16 +101,20 @@ type Options struct {
 	Hub     *realtime.Hub
 	Logger  *slog.Logger
 	Now     func() time.Time
+	// OnAction, when set, is called after each recorded guard event
+	// (for notifications). Optional.
+	OnAction func(event *db.ResourceGuardEvent)
 }
 
 // Guard samples managed workloads and applies the saved policy. It keeps
 // only in-memory windows; the durable record is the event history.
 type Guard struct {
-	store   *db.Store
-	resolve ClientResolver
-	hub     *realtime.Hub
-	logger  *slog.Logger
-	now     func() time.Time
+	store    *db.Store
+	resolve  ClientResolver
+	hub      *realtime.Hub
+	logger   *slog.Logger
+	now      func() time.Time
+	onAction func(event *db.ResourceGuardEvent)
 
 	mu        sync.Mutex
 	running   bool
@@ -169,6 +173,7 @@ func New(opts Options) *Guard {
 		hub:       opts.Hub,
 		logger:    logger,
 		now:       now,
+		onAction:  opts.OnAction,
 		apps:      map[string]*appState{},
 		cooldowns: map[string]*actionTimes{},
 		nodes:     map[string]*nodeState{},
@@ -1039,6 +1044,9 @@ func (g *Guard) act(
 
 	if err := g.store.ResourceGuard.AddEvent(ctx, event); err != nil {
 		g.logger.Warn("resource guard: could not record event", "workload", t.workloadKey(), "error", err)
+	}
+	if g.onAction != nil {
+		g.onAction(event)
 	}
 	level := slog.LevelInfo
 	if event.Status == db.GuardStatusFailed {
