@@ -21,6 +21,13 @@ var lookupMXFn = func(ctx context.Context, domain string) ([]*net.MX, error) {
 // so tests can point delivery at a fake MX on an ephemeral port).
 var directPort = "25"
 
+// directTLSConfig builds the client TLS config for a STARTTLS upgrade. A
+// variable so tests can trust a self-signed fake-MX certificate; production
+// always uses system roots with full verification.
+var directTLSConfig = func(host string) *tls.Config {
+	return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
+}
+
 // sendDirect delivers one message straight to the recipient domain's MX
 // server on port 25 (opportunistic STARTTLS), DKIM-signed. This is the
 // built-in sender: no external SMTP account involved. Deliverability
@@ -160,10 +167,33 @@ func (c *smtpDialogue) expect(want int, format string, args ...any) error {
 	return nil
 }
 
+// deliverToMX tries one MX host with STARTTLS when advertised; if the TLS
+// upgrade itself fails (before anything was sent), it retries the same
+// host in plaintext — opportunistic TLS must not become a hard failure
+// when a receiver's certificate is broken.
 func deliverToMX(ctx context.Context, cfg Config, mxHost, to string, msg Message) error {
+	upgradeFailed, err := deliverToMXOnce(ctx, cfg, mxHost, to, msg, true)
+	if err == nil {
+		return nil
+	}
+	if !upgradeFailed {
+		return err
+	}
+	_, err2 := deliverToMXOnce(ctx, cfg, mxHost, to, msg, false)
+	if err2 == nil {
+		return nil
+	}
+	return err
+}
+
+// deliverToMXOnce performs one full delivery attempt. The returned
+// upgradeFailed is true only when the failure happened during the
+// STARTTLS upgrade, before MAIL FROM — the only phase where a plaintext
+// retry cannot double-deliver.
+func deliverToMXOnce(ctx context.Context, cfg Config, mxHost, to string, msg Message, allowTLS bool) (bool, error) {
 	from, err := parseAddress(cfg.FromAddress)
 	if err != nil {
-		return fmt.Errorf("sender address: %w", err)
+		return false, fmt.Errorf("sender address: %w", err)
 	}
 	ehloDomain := strings.ToLower(strings.TrimSpace(cfg.DirectDomain))
 	if ehloDomain == "" {
@@ -171,23 +201,23 @@ func deliverToMX(ctx context.Context, cfg Config, mxHost, to string, msg Message
 	}
 	full, err := buildDirectMessage(cfg, to, msg)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	host := strings.TrimSuffix(mxHost, ".")
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, directPort))
 	if err != nil {
-		return fmt.Errorf("connect %s:25: %w", host, err)
+		return false, fmt.Errorf("connect %s:%s: %w", host, directPort, err)
 	}
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
 	dlg := &smtpDialogue{conn: conn, r: bufio.NewReader(conn), w: bufio.NewWriter(conn)}
 
 	if code, greeting, err := dlg.readResponse(); err != nil {
-		return fmt.Errorf("%s: %w", host, err)
+		return false, fmt.Errorf("%s: %w", host, err)
 	} else if code != 220 {
-		return fmt.Errorf("%s: unexpected greeting %d %s", host, code, greeting)
+		return false, fmt.Errorf("%s: unexpected greeting %d %s", host, code, greeting)
 	}
 
 	ehlo := func() (string, error) {
@@ -202,30 +232,37 @@ func deliverToMX(ctx context.Context, cfg Config, mxHost, to string, msg Message
 	}
 	extensions, err := ehlo()
 	if err != nil {
-		return fmt.Errorf("%s: %w", host, err)
+		return false, fmt.Errorf("%s: %w", host, err)
 	}
-	if strings.Contains(strings.ToUpper(extensions), "STARTTLS") {
-		tlsConf := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
-		tlsConn := tls.Client(conn, tlsConf)
+	if allowTLS && strings.Contains(strings.ToUpper(extensions), "STARTTLS") {
+		// The STARTTLS command comes first: the server answers 220, and
+		// only then does the TLS handshake begin. Handshaking without
+		// asking first feeds the plaintext 220 (or a command error) to
+		// the TLS stack — "first record does not look like a TLS
+		// handshake".
+		if err := dlg.expect(220, "STARTTLS"); err != nil {
+			return true, fmt.Errorf("%s: starttls command: %w", host, err)
+		}
+		tlsConn := tls.Client(conn, directTLSConfig(host))
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
-			return fmt.Errorf("%s: starttls handshake: %w", host, err)
+			return true, fmt.Errorf("%s: starttls handshake: %w", host, err)
 		}
 		_ = tlsConn.SetDeadline(time.Now().Add(30 * time.Second))
 		dlg = &smtpDialogue{conn: tlsConn, r: bufio.NewReader(tlsConn), w: bufio.NewWriter(tlsConn)}
 		defer func() { _ = tlsConn.Close() }()
 		if _, err := ehlo(); err != nil {
-			return fmt.Errorf("%s: post-tls ehlo: %w", host, err)
+			return true, fmt.Errorf("%s: post-tls ehlo: %w", host, err)
 		}
 	}
 
 	if err := dlg.expect(250, "MAIL FROM:<%s>", from.Address); err != nil {
-		return fmt.Errorf("%s: %w", host, err)
+		return false, fmt.Errorf("%s: %w", host, err)
 	}
 	if err := dlg.expect(250, "RCPT TO:<%s>", to); err != nil {
-		return fmt.Errorf("%s: %w", host, err)
+		return false, fmt.Errorf("%s: %w", host, err)
 	}
 	if err := dlg.expect(354, "DATA"); err != nil {
-		return fmt.Errorf("%s: %w", host, err)
+		return false, fmt.Errorf("%s: %w", host, err)
 	}
 	// Dot-stuff lines starting with '.' and terminate with a lone dot.
 	for _, line := range strings.SplitAfter(full, "\r\n") {
@@ -236,20 +273,20 @@ func deliverToMX(ctx context.Context, cfg Config, mxHost, to string, msg Message
 			line = "." + line
 		}
 		if _, err := dlg.w.WriteString(line); err != nil {
-			return fmt.Errorf("%s: write data: %w", host, err)
+			return false, fmt.Errorf("%s: write data: %w", host, err)
 		}
 	}
 	if _, err := dlg.w.WriteString(".\r\n"); err != nil {
-		return fmt.Errorf("%s: write terminator: %w", host, err)
+		return false, fmt.Errorf("%s: write terminator: %w", host, err)
 	}
 	if err := dlg.w.Flush(); err != nil {
-		return fmt.Errorf("%s: flush data: %w", host, err)
+		return false, fmt.Errorf("%s: flush data: %w", host, err)
 	}
 	if code, text, err := dlg.readResponse(); err != nil {
-		return fmt.Errorf("%s: %w", host, err)
+		return false, fmt.Errorf("%s: %w", host, err)
 	} else if code != 250 {
-		return fmt.Errorf("%s: message rejected: %d %s", host, code, text)
+		return false, fmt.Errorf("%s: message rejected: %d %s", host, code, text)
 	}
 	_, _, _ = dlg.cmd("QUIT")
-	return nil
+	return false, nil
 }
