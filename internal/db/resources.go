@@ -72,6 +72,27 @@ func (r *ResourceRepo) ServicesByEnvironment(ctx context.Context, envID string) 
 	return out, rows.Err()
 }
 
+// ListServices returns every service (settings/resource guard sweeps).
+func (r *ResourceRepo) ListServices(ctx context.Context) ([]*Service, error) {
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT id, environment_id, node_id, name, kind, compose, status, created_at, updated_at
+		   FROM services ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("list services: %w", err)
+	}
+	defer rows.Close()
+
+	var out []*Service
+	for rows.Next() {
+		s, err := scanService(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
 // UpdateService writes a service's compose definition and status.
 func (r *ResourceRepo) UpdateService(ctx context.Context, s *Service) error {
 	res, err := r.db.ExecContext(ctx,

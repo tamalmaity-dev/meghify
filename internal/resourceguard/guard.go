@@ -1,10 +1,25 @@
-// Package resourceguard protects a host from runaway application containers.
+// Package resourceguard protects a host from runaway containers.
 //
 // The guard is deliberately a backstop, not a replacement for cgroup limits:
-// every application can carry its own CPU and memory ceiling, and those are
-// enforced by Docker continuously. The guard adds sustained-usage detection for
-// unconstrained (or badly constrained) applications and a host-memory emergency
-// stop when the whole machine is under pressure.
+// every workload can carry its own CPU and memory ceiling, and those are
+// enforced by Docker continuously. The guard adds three layers on top:
+//
+//   - Sustained-usage detection per workload — applications, databases and
+//     compose services. A window only counts as abusive when the metric
+//     stayed over threshold for most of the window (or averaged over it):
+//     a single dip no longer forgives ten minutes of pegged CPU, and a
+//     short spike never fires.
+//   - Progressive response. CPU pressure throttles first and stops only if
+//     usage stays high through another full window; a throttled workload
+//     that calms down gets its saved limit back. Memory pressure stops
+//     directly, and a leak detector projects steady growth to the limit
+//     and acts before the threshold is crossed.
+//   - Host emergencies. Sustained host-memory, host-CPU or host-disk
+//     saturation stops the largest offending workload on that server —
+//     including the build sandbox, which is otherwise only emergency-
+//     eligible — protecting the panel and every other project on the
+//     machine. A fast path (98% for 30s) bypasses the slow windows when
+//     the host is about to die.
 package resourceguard
 
 import (
@@ -13,6 +28,7 @@ import (
 	"log/slog"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,14 +48,43 @@ const (
 	// must not fire the moment the engine reconnects.
 	metricStaleAfter = 2 * time.Minute
 
+	// A sampling gap longer than this discards a window: the guard cannot
+	// claim usage was sustained across a silence it did not observe.
+	windowStaleGap = 2 * time.Minute
+
 	// Stop gracefully so applications can flush work before the cgroup dies.
 	stopTimeout = 20 * time.Second
+
+	// Memory-leak detection: steady growth is judged over at least this
+	// long, from at least half the limit, and only when the current growth
+	// rate projects reaching the limit within leakProjectHorizon.
+	leakMinWindow        = 2 * time.Minute
+	leakProjectHorizon   = 10 * time.Minute
+	leakStartShare       = 0.5
+	leakMinGrowthShare   = 0.05
+	hostCPUMinShare      = 20.0 // %-points of host CPU a host-CPU candidate must hold
+	sustainedDutyCeiling = 0.75
+
+	// Fast emergency path: at this host saturation the slow windows are a
+	// luxury — act after half a minute instead of minutes.
+	fastHostPercent = 98.0
+	fastHostWindow  = 30 * time.Second
+
+	// A disk-emergency candidate must be writing at at least this rate;
+	// below it the full disk is somebody else's problem (images, cache).
+	minDiskWriteRate = 1 << 20 // 1 MiB/s
+
+	// The build sandbox's engine-side identity (see deploy's sandboxName).
+	sandboxLogicalName = "buildd"
+	sandboxWorkloadID  = "build-sandbox"
+	sandboxDisplayName = "build sandbox"
 )
 
 // Engine is the subset of the Docker client the guard needs. Keeping it an
 // interface makes the action flow testable without a Docker daemon.
 type Engine interface {
 	ListContainers(ctx context.Context, labelKey, labelValue string) ([]*docker.ContainerInfo, error)
+	ListAllContainers(ctx context.Context) ([]*docker.ContainerInfo, error)
 	ContainerUsage(ctx context.Context, id string) (*docker.ContainerUsage, error)
 	UpdateContainerResources(ctx context.Context, id string, cpuLimit float64, memoryLimit int64) error
 	StopContainer(ctx context.Context, id string, timeout time.Duration) error
@@ -58,8 +103,8 @@ type Options struct {
 	Now     func() time.Time
 }
 
-// Guard samples managed application containers and applies the saved policy.
-// It keeps only in-memory streaks; the durable record is the event history.
+// Guard samples managed workloads and applies the saved policy. It keeps
+// only in-memory windows; the durable record is the event history.
 type Guard struct {
 	store   *db.Store
 	resolve ClientResolver
@@ -67,24 +112,44 @@ type Guard struct {
 	logger  *slog.Logger
 	now     func() time.Time
 
-	mu      sync.Mutex
-	running bool
-	apps    map[string]*appState
-	nodes   map[string]*nodeState
+	mu        sync.Mutex
+	running   bool
+	apps      map[string]*appState // keyed by workload kind/id/container
+	cooldowns map[string]*actionTimes
+	nodes     map[string]*nodeState
+}
+
+type actionTimes struct {
+	cpu    time.Time
+	memory time.Time
+	disk   time.Time
 }
 
 type appState struct {
 	ContainerID string
-	CPU         thresholdStreak
-	Memory      thresholdStreak
-	Throttled   bool
-	LastAction  time.Time
-	LastSeen    time.Time
+	CPU         sustainedWindow
+	Memory      sustainedWindow
+	Leak        leakTracker
+	// Throttled records that the live container carries a guard-applied CPU
+	// cap below the workload's saved limit. It clears on restore, on stop,
+	// and when the container is replaced (a fresh container starts from the
+	// saved spec).
+	Throttled      bool
+	ThrottleCores  float64
+	LastWriteBytes uint64
+	LastWriteTime  time.Time
+	LastSeen       time.Time
 }
 
 type nodeState struct {
-	Host       thresholdStreak
-	LastAction time.Time
+	Memory         sustainedWindow
+	CPU            sustainedWindow
+	Disk           sustainedWindow
+	FastMemory     sustainedWindow
+	FastCPU        sustainedWindow
+	LastActionMem  time.Time
+	LastActionCPU  time.Time
+	LastActionDisk time.Time
 }
 
 // New builds a guard. A nil logger is replaced with slog.Default; a nil clock
@@ -99,13 +164,14 @@ func New(opts Options) *Guard {
 		now = time.Now
 	}
 	return &Guard{
-		store:   opts.Store,
-		resolve: opts.Resolve,
-		hub:     opts.Hub,
-		logger:  logger,
-		now:     now,
-		apps:    map[string]*appState{},
-		nodes:   map[string]*nodeState{},
+		store:     opts.Store,
+		resolve:   opts.Resolve,
+		hub:       opts.Hub,
+		logger:    logger,
+		now:       now,
+		apps:      map[string]*appState{},
+		cooldowns: map[string]*actionTimes{},
+		nodes:     map[string]*nodeState{},
 	}
 }
 
@@ -146,6 +212,7 @@ func (g *Guard) Run(ctx context.Context) error {
 	if !settings.Enabled {
 		g.mu.Lock()
 		g.apps = map[string]*appState{}
+		g.cooldowns = map[string]*actionTimes{}
 		g.nodes = map[string]*nodeState{}
 		g.mu.Unlock()
 		return nil
@@ -154,6 +221,14 @@ func (g *Guard) Run(ctx context.Context) error {
 	apps, err := g.store.Applications.ListApplications(ctx)
 	if err != nil {
 		return fmt.Errorf("list applications for resource guard: %w", err)
+	}
+	databases, err := g.store.Resources.ListDatabases(ctx)
+	if err != nil {
+		return fmt.Errorf("list databases for resource guard: %w", err)
+	}
+	services, err := g.store.Resources.ListServices(ctx)
+	if err != nil {
+		return fmt.Errorf("list services for resource guard: %w", err)
 	}
 	nodes, err := g.store.Nodes.ListNodes(ctx)
 	if err != nil {
@@ -166,25 +241,49 @@ func (g *Guard) Run(ctx context.Context) error {
 	now := g.now().UTC()
 	appsByNode := make(map[string][]*db.Application)
 	for _, app := range apps {
-		if app == nil {
-			continue
+		if app != nil {
+			appsByNode[normalizeNodeID(app.NodeID)] = append(appsByNode[normalizeNodeID(app.NodeID)], app)
 		}
-		appsByNode[normalizeNodeID(app.NodeID)] = append(appsByNode[normalizeNodeID(app.NodeID)], app)
+	}
+	databasesByNode := make(map[string][]*db.Database)
+	for _, database := range databases {
+		if database != nil {
+			databasesByNode[normalizeNodeID(database.NodeID)] = append(databasesByNode[normalizeNodeID(database.NodeID)], database)
+		}
+	}
+	servicesByNode := make(map[string][]*db.Service)
+	for _, service := range services {
+		if service != nil {
+			servicesByNode[normalizeNodeID(service.NodeID)] = append(servicesByNode[normalizeNodeID(service.NodeID)], service)
+		}
+	}
+	needsAllContainers := func(nodeID string) bool {
+		if len(servicesByNode[nodeID]) > 0 {
+			return true
+		}
+		for _, app := range appsByNode[nodeID] {
+			if app != nil && app.BuildPack == db.BuildCompose {
+				return true
+			}
+		}
+		return false
 	}
 
-	targets := make([]*target, 0, len(apps))
+	targets := make([]*target, 0, len(apps)+len(databases)+len(services))
 	nodeMetrics := make(map[string]*db.NodeMetrics, len(nodes))
-	seenApps := make(map[string]bool, len(apps))
-	nodesWithTargets := make(map[string]bool, len(nodes))
+	seenStates := map[string]bool{}
+	nodesWithTargets := map[string]bool{}
 
 	for _, node := range nodes {
 		if node == nil {
 			continue
 		}
 		nodeID := normalizeNodeID(node.ID)
-		if len(appsByNode[nodeID]) == 0 {
-			continue
-		}
+		nodeApps := appsByNode[nodeID]
+		nodeDatabases := databasesByNode[nodeID]
+		nodeServices := servicesByNode[nodeID]
+		// No early continue for workload-free nodes: the build sandbox may
+		// still be running (and eating the host) on an otherwise idle node.
 		client, err := g.resolve(ctx, nodeID)
 		if err != nil || client == nil {
 			g.logger.Debug("resource guard: engine unavailable", "node", nodeID, "error", err)
@@ -208,13 +307,81 @@ func (g *Guard) Run(ctx context.Context) error {
 				byName[container.Name] = container
 			}
 		}
-
 		nodeMemory := node.MemoryBytes
 		if metric != nil && metric.MemTotal > 0 {
 			nodeMemory = metric.MemTotal
 		}
-		for _, app := range appsByNode[nodeID] {
-			if app == nil || !app.ResourceGuardEnabled {
+		base := target{
+			node: node, nodeID: nodeID, nodeMemory: nodeMemory, client: client,
+		}
+		addTarget := func(t *target) {
+			targets = append(targets, t)
+			seenStates[t.stateKey()] = true
+			nodesWithTargets[nodeID] = true
+		}
+
+		// Compose stacks (services and compose applications) are created by
+		// docker compose, so their containers do not carry the panel's
+		// managed label. Fetch the full list only on nodes that have any.
+		var allContainers []*docker.ContainerInfo
+		if needsAllContainers(nodeID) {
+			if all, err := client.ListAllContainers(ctx); err == nil {
+				allContainers = all
+			} else {
+				g.logger.Debug("resource guard: could not list all containers", "node", nodeID, "error", err)
+			}
+		}
+		composeContainers := func(project string) []*docker.ContainerInfo {
+			var out []*docker.ContainerInfo
+			for _, c := range allContainers {
+				if c != nil && c.State == "running" && c.Labels["com.docker.compose.project"] == project {
+					out = append(out, c)
+				}
+			}
+			return out
+		}
+
+		for _, app := range nodeApps {
+			if app == nil {
+				continue
+			}
+			cpuPercent := app.ResourceGuardCPUPercent
+			if cpuPercent <= 0 {
+				cpuPercent = settings.CPUPercent
+			}
+			memPercent := app.ResourceGuardMemoryPercent
+			if memPercent <= 0 {
+				memPercent = settings.MemoryPercent
+			}
+			cpuAction := effectiveAction(app.ResourceGuardCPUAction, settings.CPUAction)
+			memAction := effectiveAction(app.ResourceGuardMemoryAction, settings.MemoryAction)
+			if memAction == db.GuardActionThrottle {
+				memAction = db.GuardActionNotify
+			}
+			if memAction == "" {
+				memAction = db.GuardActionStop
+			}
+			policy := policy{
+				guardEnabled: app.ResourceGuardEnabled,
+				cpuPercent:   cpuPercent, cpuAction: cpuAction,
+				memPercent: memPercent, memAction: memAction,
+				cpuLimit: app.CPULimit, memoryLimit: app.MemoryLimit,
+				deploying: app.Status == db.StatusDeploying,
+			}
+			appID := app.ID
+			onStopped := func(ctx context.Context) error {
+				return g.store.Applications.PatchApplicationStatus(ctx, appID, db.StatusStopped)
+			}
+
+			if app.BuildPack == db.BuildCompose {
+				stack := composeContainers(deploy.ComposeProjectName(app))
+				for _, container := range stack {
+					t := base
+					t.kind, t.id, t.name = db.GuardWorkloadApplication, app.ID, app.Name
+					t.container, t.siblings = container, siblingsOf(stack, container)
+					t.policy, t.onStopped = policy, onStopped
+					addTarget(&t)
+				}
 				continue
 			}
 			finalName := docker.ManagedName(deploy.ContainerNameByID(app.ID))
@@ -222,32 +389,103 @@ func (g *Guard) Run(ctx context.Context) error {
 			if container == nil {
 				continue
 			}
-			seenApps[app.ID] = true
-			nodesWithTargets[nodeID] = true
-			targets = append(targets, &target{
-				app:        app,
-				node:       node,
-				nodeID:     nodeID,
-				nodeMemory: nodeMemory,
-				client:     client,
-				container:  container,
-			})
+			t := base
+			t.kind, t.id, t.name = db.GuardWorkloadApplication, app.ID, app.Name
+			t.container = container
+			t.policy, t.onStopped = policy, onStopped
+			addTarget(&t)
+		}
+
+		for _, database := range nodeDatabases {
+			if database == nil {
+				continue
+			}
+			var container *docker.ContainerInfo
+			for _, candidate := range containers {
+				if candidate != nil && candidate.State == "running" &&
+					candidate.Labels["meghify.database"] == database.ID {
+					container = candidate
+					break
+				}
+			}
+			if container == nil {
+				container = byName[docker.ManagedName("db-"+database.ID)]
+			}
+			if container == nil {
+				continue
+			}
+			dbID := database.ID
+			t := base
+			t.kind, t.id, t.name = db.GuardWorkloadDatabase, database.ID, database.Name
+			t.container = container
+			t.policy = panelPolicy(settings, database.Status == db.StatusDeploying)
+			t.onStopped = func(ctx context.Context) error {
+				return g.store.Resources.PatchDatabaseStatus(ctx, dbID, db.StatusStopped)
+			}
+			addTarget(&t)
+		}
+
+		for _, service := range nodeServices {
+			if service == nil {
+				continue
+			}
+			stack := composeContainers(deploy.ComposeServiceProject(service))
+			svcID := service.ID
+			for _, container := range stack {
+				t := base
+				t.kind, t.id, t.name = db.GuardWorkloadService, service.ID, service.Name
+				t.container, t.siblings = container, siblingsOf(stack, container)
+				t.policy = panelPolicy(settings, service.Status == db.StatusDeploying)
+				t.onStopped = func(ctx context.Context) error {
+					return g.store.Resources.PatchServiceStatus(ctx, svcID, db.StatusStopped)
+				}
+				addTarget(&t)
+			}
+		}
+
+		// The build sandbox: emergency-eligible only. Builds legitimately
+		// peg CPU, so it never joins sustained detection; when the host is
+		// dying it is disposable (an in-flight build fails and can retry).
+		var sandbox *docker.ContainerInfo
+		for _, candidate := range containers {
+			if candidate != nil && candidate.State == "running" &&
+				candidate.Labels["meghify.role"] == "build-sandbox" {
+				sandbox = candidate
+				break
+			}
+		}
+		if sandbox == nil {
+			sandbox = byName[docker.ManagedName(sandboxLogicalName)]
+		}
+		if sandbox != nil {
+			t := base
+			t.kind, t.id, t.name = db.GuardWorkloadSandbox, sandboxWorkloadID, sandboxDisplayName
+			t.container = sandbox
+			t.policy = policy{memPercent: settings.MemoryPercent, memAction: db.GuardActionStop}
+			addTarget(&t)
 		}
 	}
 
 	g.sample(ctx, targets)
+	for _, t := range targets {
+		if t.usage != nil {
+			t.writeRate = g.stateFor(t).observeWrite(now, t.usage.WriteBytes)
+		}
+	}
 
 	targetsByNode := make(map[string][]*target)
 	for _, t := range targets {
 		targetsByNode[t.nodeID] = append(targetsByNode[t.nodeID], t)
 		g.evaluateApp(ctx, settings, t, now)
 	}
-	g.evaluateHosts(ctx, settings, targetsByNode, nodeMetrics, now)
+	g.evaluateHostMemory(ctx, settings, targetsByNode, nodeMetrics, now)
+	g.evaluateHostCPU(ctx, settings, targetsByNode, nodeMetrics, now)
+	g.evaluateHostDisk(ctx, settings, targetsByNode, nodeMetrics, now)
 
 	g.mu.Lock()
-	for id, state := range g.apps {
-		if !seenApps[id] && now.Sub(state.LastSeen) > time.Hour {
-			delete(g.apps, id)
+	for key, state := range g.apps {
+		if !seenStates[key] && now.Sub(state.LastSeen) > time.Hour {
+			delete(g.apps, key)
 		}
 	}
 	for id := range g.nodes {
@@ -259,17 +497,80 @@ func (g *Guard) Run(ctx context.Context) error {
 	return nil
 }
 
-// target is one running application container plus its engine and node facts.
+// policy is the resolved guard configuration for one workload.
+type policy struct {
+	guardEnabled bool
+	cpuPercent   int
+	cpuAction    string
+	memPercent   int
+	memAction    string
+	cpuLimit     float64
+	memoryLimit  int64
+	deploying    bool
+}
+
+// panelPolicy is the panel-wide policy applied to workloads without their
+// own overrides (databases and services).
+func panelPolicy(settings *db.ResourceGuardSettings, deploying bool) policy {
+	memAction := effectiveAction("", settings.MemoryAction)
+	if memAction == db.GuardActionThrottle {
+		memAction = db.GuardActionNotify
+	}
+	if memAction == "" {
+		memAction = db.GuardActionStop
+	}
+	return policy{
+		guardEnabled: true,
+		cpuPercent:   settings.CPUPercent, cpuAction: effectiveAction("", settings.CPUAction),
+		memPercent: settings.MemoryPercent, memAction: memAction,
+		deploying: deploying,
+	}
+}
+
+// target is one running workload container plus its engine and node facts.
+// Compose stacks produce one target per container; siblings are the other
+// containers of the same stack, stopped together with this one.
 type target struct {
-	app        *db.Application
-	node       *db.Node
+	kind       string
+	id         string
+	name       string
 	nodeID     string
+	node       *db.Node
 	nodeMemory int64
 	client     Engine
 	container  *docker.ContainerInfo
-	usage      *docker.ContainerUsage
-	err        error
-	stopped    bool
+	siblings   []*docker.ContainerInfo
+	policy
+	onStopped func(ctx context.Context) error
+
+	usage     *docker.ContainerUsage
+	err       error
+	stopped   bool
+	writeRate float64 // bytes/sec, from consecutive blkio samples
+}
+
+func (t *target) workloadKey() string { return t.kind + "/" + t.id }
+func (t *target) stateKey() string    { return t.workloadKey() + "/" + t.container.ID }
+
+// emergencyEligible: host emergencies may stop any guarded workload plus
+// the sandbox (which is disposable). A workload whose operator disabled
+// the guard is respected even in an emergency; sustained detection
+// additionally requires guardEnabled, which the sandbox never sets.
+func (t *target) emergencyEligible() bool {
+	if t.kind == db.GuardWorkloadSandbox {
+		return true
+	}
+	return t.guardEnabled
+}
+
+func siblingsOf(stack []*docker.ContainerInfo, self *docker.ContainerInfo) []*docker.ContainerInfo {
+	var out []*docker.ContainerInfo
+	for _, c := range stack {
+		if c != nil && c != self {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func (g *Guard) sample(ctx context.Context, targets []*target) {
@@ -294,92 +595,140 @@ func (g *Guard) sample(ctx context.Context, targets []*target) {
 func (g *Guard) evaluateApp(ctx context.Context, settings *db.ResourceGuardSettings, t *target, now time.Time) {
 	state := g.stateFor(t)
 	state.LastSeen = now
-	if !t.app.ResourceGuardEnabled {
+	if t.kind != db.GuardWorkloadSandbox && !t.guardEnabled {
 		state.reset()
 		return
 	}
-	if t.app.Status == db.StatusDeploying || inGrace(t.container, now, settings.GraceSeconds) {
+	if t.deploying || inGrace(t.container, now, settings.GraceSeconds) {
 		state.reset()
 		return
 	}
 	if t.err != nil || t.usage == nil {
+		// A failed sample pauses the windows instead of forgiving them: on a
+		// saturated host stats are exactly the calls most likely to time
+		// out, and resetting here would let the worst offender off the hook.
+		// A window still expires on its own after windowStaleGap of silence.
 		if t.err != nil {
 			g.logger.Debug("resource guard: container stats failed",
-				"application", t.app.ID, "container", t.container.ID, "error", t.err)
+				"workload", t.workloadKey(), "container", t.container.ID, "error", t.err)
 		}
-		state.reset()
+		return
+	}
+
+	if t.kind == db.GuardWorkloadSandbox {
+		g.evaluateSandboxMemory(ctx, settings, t, state, now)
 		return
 	}
 
 	if settings.CPUEnabled {
-		threshold := t.app.ResourceGuardCPUPercent
-		if threshold <= 0 {
-			threshold = settings.CPUPercent
-		}
-		action := effectiveAction(t.app.ResourceGuardCPUAction, settings.CPUAction)
+		threshold := t.cpuPercent
+		action := t.cpuAction
 		if action == "" {
 			action = db.GuardActionNotify
 		}
-		over := float64(threshold) > 0 && t.usage.CPUPercent >= float64(threshold)
-		if state.CPU.observe(now, over, time.Duration(settings.CPUDurationSeconds)*time.Second) {
-			if g.inCooldown(state.LastAction, now, settings.CooldownSeconds) {
-				// Do not consume the streak while the cooldown is active. The
-				// next sustained window can act once the cooldown expires.
-				state.CPU.set(false)
-			} else {
-				throttlePercent := settings.CPUThrottlePercent
-				if threshold > 0 && throttlePercent >= threshold {
-					// A per-app threshold can be lower than the panel's default
-					// throttle level. In that case cap at half the threshold so
-					// the action actually relieves the pressure it detected.
-					throttlePercent = threshold / 2
-					if throttlePercent < 1 {
-						throttlePercent = 1
-					}
-				}
-				cores := throttleCores(t.node.CPUs, throttlePercent, t.app.CPULimit)
-				g.act(ctx, t, state, db.GuardMetricCPU, action,
+		duration := time.Duration(settings.CPUDurationSeconds) * time.Second
+		verdict := state.CPU.observe(now, t.usage.CPUPercent, float64(threshold), duration)
+		switch {
+		case verdict.Complete && verdict.Over:
+			if g.cpuInCooldown(t, now, settings.CooldownSeconds) {
+				break
+			}
+			if state.Throttled {
+				// The cap did not relieve the pressure across a whole
+				// further window. Escalate: stop the container.
+				g.act(ctx, t, state, db.GuardMetricCPU, db.GuardActionStop,
 					t.usage.CPUPercent, threshold, settings.CPUDurationSeconds,
-					0, 0, cores, now)
+					0, 0, 0, verdict.Peak, verdict.Avg, now)
 				if t.stopped {
 					return
 				}
+				break
 			}
+			throttlePercent := settings.CPUThrottlePercent
+			if threshold > 0 && throttlePercent >= threshold {
+				throttlePercent = threshold / 2
+				if throttlePercent < 1 {
+					throttlePercent = 1
+				}
+			}
+			cores := throttleCores(t.node.CPUs, throttlePercent, t.cpuLimit)
+			g.act(ctx, t, state, db.GuardMetricCPU, action,
+				t.usage.CPUPercent, threshold, settings.CPUDurationSeconds,
+				0, 0, cores, verdict.Peak, verdict.Avg, now)
+			if t.stopped {
+				return
+			}
+		case verdict.Complete && !verdict.Over && state.Throttled:
+			g.act(ctx, t, state, db.GuardMetricCPU, db.GuardActionRestore,
+				t.usage.CPUPercent, threshold, settings.CPUDurationSeconds,
+				0, 0, t.cpuLimit, verdict.Peak, verdict.Avg, now)
 		}
 	}
 
 	if settings.MemoryEnabled {
-		threshold := t.app.ResourceGuardMemoryPercent
-		if threshold <= 0 {
-			threshold = settings.MemoryPercent
-		}
-		limit := t.app.MemoryLimit
+		threshold := t.memPercent
+		limit := t.memoryLimit
 		if limit <= 0 {
 			limit = t.nodeMemory
 		}
 		observed := percentOf(t.usage.MemoryBytes, limit)
-		action := effectiveAction(t.app.ResourceGuardMemoryAction, settings.MemoryAction)
-		if action == db.GuardActionThrottle {
-			// Memory cannot be throttled safely; notify is the useful fallback.
-			action = db.GuardActionNotify
-		}
+		action := t.memAction
 		if action == "" {
 			action = db.GuardActionStop
 		}
-		over := limit > 0 && observed >= float64(threshold)
-		if state.Memory.observe(now, over, time.Duration(settings.MemoryDurationSeconds)*time.Second) {
-			if g.inCooldown(state.LastAction, now, settings.CooldownSeconds) {
-				state.Memory.set(false)
-			} else {
+		duration := time.Duration(settings.MemoryDurationSeconds) * time.Second
+		verdict := state.Memory.observe(now, observed, float64(threshold), duration)
+		acted := false
+		if verdict.Complete && verdict.Over {
+			if !g.memInCooldown(t, now, settings.CooldownSeconds) {
 				g.act(ctx, t, state, db.GuardMetricMemory, action,
 					observed, threshold, settings.MemoryDurationSeconds,
-					t.usage.MemoryBytes, limit, 0, now)
+					t.usage.MemoryBytes, limit, 0, verdict.Peak, verdict.Avg, now)
+				acted = true
+			}
+		}
+		if t.stopped {
+			return
+		}
+		// Leak trend: steady growth projected to reach the limit soon acts
+		// before the percentage threshold is crossed — by the time a slow
+		// leak crosses the threshold and waits out its sustained window,
+		// the kernel OOM killer may already have chosen a victim.
+		if !acted && state.Leak.observe(now, t.usage.MemoryBytes, limit) {
+			state.Leak.reset()
+			if !g.memInCooldown(t, now, settings.CooldownSeconds) {
+				g.act(ctx, t, state, db.GuardMetricMemoryGrowth, action,
+					observed, threshold, settings.MemoryDurationSeconds,
+					t.usage.MemoryBytes, limit, 0, observed, observed, now)
 			}
 		}
 	}
 }
 
-func (g *Guard) evaluateHosts(
+// evaluateSandboxMemory is the sandbox's only sustained check: its memory
+// against its own cgroup limit (builds legitimately peg CPU, and the cgroup
+// already caps both; a sandbox pinned at its memory ceiling for a whole
+// window is wedged, not building).
+func (g *Guard) evaluateSandboxMemory(ctx context.Context, settings *db.ResourceGuardSettings, t *target, state *appState, now time.Time) {
+	if !settings.MemoryEnabled || t.usage.MemoryLimit <= 0 {
+		return
+	}
+	threshold := settings.MemoryPercent
+	if threshold <= 0 {
+		return
+	}
+	limit := t.usage.MemoryLimit
+	observed := percentOf(t.usage.MemoryBytes, limit)
+	duration := time.Duration(settings.MemoryDurationSeconds) * time.Second
+	verdict := state.Memory.observe(now, observed, float64(threshold), duration)
+	if verdict.Complete && verdict.Over && !g.memInCooldown(t, now, settings.CooldownSeconds) {
+		g.act(ctx, t, state, db.GuardMetricMemory, db.GuardActionStop,
+			observed, threshold, settings.MemoryDurationSeconds,
+			t.usage.MemoryBytes, limit, 0, verdict.Peak, verdict.Avg, now)
+	}
+}
+
+func (g *Guard) evaluateHostMemory(
 	ctx context.Context,
 	settings *db.ResourceGuardSettings,
 	targetsByNode map[string][]*target,
@@ -394,40 +743,147 @@ func (g *Guard) evaluateHosts(
 		if metric == nil || metric.MemTotal <= 0 {
 			continue
 		}
+		state := g.nodeStateFor(nodeID)
 		if now.Sub(metric.RecordedAt) > metricStaleAfter {
-			if state := g.nodes[nodeID]; state != nil {
-				state.Host.set(false)
+			state.Memory.reset()
+			state.FastMemory.reset()
+			continue
+		}
+		hostPercent := percentOf(metric.MemUsed, metric.MemTotal)
+		fast := state.FastMemory.observe(now, hostPercent, fastHostPercent, fastHostWindow)
+		duration := time.Duration(settings.HostMemoryDurationSecs) * time.Second
+		slow := state.Memory.observe(now, hostPercent, float64(settings.HostMemoryPercent), duration)
+
+		if fast.Complete && fast.Over {
+			// Imminent host death: bypass node/candidate cooldowns.
+			if candidate := largestMemory(targets, now, settings.GraceSeconds); candidate != nil {
+				g.act(ctx, candidate, g.stateFor(candidate), db.GuardMetricHostMemory,
+					db.GuardActionStop, hostPercent, int(fastHostPercent),
+					int(fastHostWindow.Seconds()), candidate.usage.MemoryBytes, metric.MemTotal,
+					0, fast.Peak, fast.Avg, now)
+				state.LastActionMem = now
 			}
 			continue
 		}
-		state := g.nodeStateFor(nodeID)
-		hostPercent := percentOf(metric.MemUsed, metric.MemTotal)
-		over := hostPercent >= float64(settings.HostMemoryPercent)
-		if !state.Host.observe(now, over, time.Duration(settings.HostMemoryDurationSecs)*time.Second) {
+		if !slow.Complete || !slow.Over {
 			continue
 		}
-		if g.inCooldown(state.LastAction, now, settings.CooldownSeconds) {
-			state.Host.set(false)
+		if g.inCooldown(state.LastActionMem, now, settings.CooldownSeconds) {
 			continue
 		}
-
 		candidate := largestMemory(targets, now, settings.GraceSeconds)
 		if candidate == nil {
-			state.Host.set(false)
 			continue
 		}
-		candidateState := g.stateFor(candidate)
-		if g.inCooldown(candidateState.LastAction, now, settings.CooldownSeconds) {
-			state.Host.set(false)
+		if g.memInCooldown(candidate, now, settings.CooldownSeconds) {
 			continue
 		}
-		g.act(ctx, candidate, candidateState, db.GuardMetricHostMemory,
+		g.act(ctx, candidate, g.stateFor(candidate), db.GuardMetricHostMemory,
 			db.GuardActionStop, hostPercent, settings.HostMemoryPercent,
-			settings.HostMemoryDurationSecs, candidate.usage.MemoryBytes, metric.MemTotal, 0, now)
-		state.LastAction = now
-		// Start a fresh streak: if memory stays critical, the next pass may
-		// need to stop another application, but not on every 30-second tick.
-		state.Host.set(false)
+			settings.HostMemoryDurationSecs, candidate.usage.MemoryBytes, metric.MemTotal,
+			0, slow.Peak, slow.Avg, now)
+		state.LastActionMem = now
+	}
+}
+
+func (g *Guard) evaluateHostCPU(
+	ctx context.Context,
+	settings *db.ResourceGuardSettings,
+	targetsByNode map[string][]*target,
+	nodeMetrics map[string]*db.NodeMetrics,
+	now time.Time,
+) {
+	if !settings.HostCPUEnabled {
+		return
+	}
+	for nodeID, targets := range targetsByNode {
+		metric := nodeMetrics[nodeID]
+		if metric == nil || metric.MemTotal <= 0 {
+			continue
+		}
+		state := g.nodeStateFor(nodeID)
+		if now.Sub(metric.RecordedAt) > metricStaleAfter {
+			state.CPU.reset()
+			state.FastCPU.reset()
+			continue
+		}
+		fast := state.FastCPU.observe(now, metric.CPUPercent, fastHostPercent, fastHostWindow)
+		duration := time.Duration(settings.HostCPUDurationSecs) * time.Second
+		slow := state.CPU.observe(now, metric.CPUPercent, float64(settings.HostCPUPercent), duration)
+
+		if fast.Complete && fast.Over {
+			if candidate := largestCPU(targets, now, settings.GraceSeconds); candidate != nil {
+				g.act(ctx, candidate, g.stateFor(candidate), db.GuardMetricHostCPU,
+					db.GuardActionStop, metric.CPUPercent, int(fastHostPercent),
+					int(fastHostWindow.Seconds()), 0, 0, 0, fast.Peak, fast.Avg, now)
+				state.LastActionCPU = now
+			}
+			continue
+		}
+		if !slow.Complete || !slow.Over {
+			continue
+		}
+		if g.inCooldown(state.LastActionCPU, now, settings.CooldownSeconds) {
+			continue
+		}
+		candidate := largestCPU(targets, now, settings.GraceSeconds)
+		if candidate == nil {
+			// Host CPU is saturated but no single protected workload
+			// dominates it. Stopping an innocent workload would not help.
+			continue
+		}
+		if g.cpuInCooldown(candidate, now, settings.CooldownSeconds) {
+			continue
+		}
+		g.act(ctx, candidate, g.stateFor(candidate), db.GuardMetricHostCPU,
+			db.GuardActionStop, metric.CPUPercent, settings.HostCPUPercent,
+			settings.HostCPUDurationSecs, 0, 0, 0, slow.Peak, slow.Avg, now)
+		state.LastActionCPU = now
+	}
+}
+
+func (g *Guard) evaluateHostDisk(
+	ctx context.Context,
+	settings *db.ResourceGuardSettings,
+	targetsByNode map[string][]*target,
+	nodeMetrics map[string]*db.NodeMetrics,
+	now time.Time,
+) {
+	if !settings.HostDiskEnabled {
+		return
+	}
+	for nodeID, targets := range targetsByNode {
+		metric := nodeMetrics[nodeID]
+		if metric == nil || metric.DiskTotal <= 0 {
+			continue
+		}
+		state := g.nodeStateFor(nodeID)
+		if now.Sub(metric.RecordedAt) > metricStaleAfter {
+			state.Disk.reset()
+			continue
+		}
+		hostPercent := percentOf(metric.DiskUsed, metric.DiskTotal)
+		duration := time.Duration(settings.HostDiskDurationSecs) * time.Second
+		verdict := state.Disk.observe(now, hostPercent, float64(settings.HostDiskPercent), duration)
+		if !verdict.Complete || !verdict.Over {
+			continue
+		}
+		if g.inCooldown(state.LastActionDisk, now, settings.CooldownSeconds) {
+			continue
+		}
+		candidate := largestDiskWriter(targets, now, settings.GraceSeconds)
+		if candidate == nil {
+			// Disk is full but no protected workload is writing hard;
+			// images/cache cleanup is the fix, not a victim stop.
+			continue
+		}
+		if g.diskInCooldown(candidate, now, settings.CooldownSeconds) {
+			continue
+		}
+		g.act(ctx, candidate, g.stateFor(candidate), db.GuardMetricHostDisk,
+			db.GuardActionStop, hostPercent, settings.HostDiskPercent,
+			settings.HostDiskDurationSecs, 0, metric.DiskTotal, 0, verdict.Peak, verdict.Avg, now)
+		state.LastActionDisk = now
 	}
 }
 
@@ -440,13 +896,15 @@ func (g *Guard) act(
 	threshold, durationSeconds int,
 	usageBytes, limitBytes int64,
 	cores float64,
+	peak, avg float64,
 	now time.Time,
 ) {
-	state.LastAction = now
+	g.markAction(t, metric, now)
 	event := &db.ResourceGuardEvent{
 		ID:               db.NewID(),
-		ApplicationID:    t.app.ID,
-		ApplicationName:  t.app.Name,
+		ApplicationID:    t.id,
+		ApplicationName:  t.name,
+		WorkloadKind:     t.kind,
 		NodeID:           t.nodeID,
 		ContainerID:      t.container.ID,
 		ContainerName:    t.container.Name,
@@ -463,7 +921,23 @@ func (g *Guard) act(
 
 	switch action {
 	case db.GuardActionNotify:
-		event.Message = notifyMessage(metric, observed, threshold, durationSeconds, limitBytes)
+		event.Message = notifyMessage(metric, observed, threshold, durationSeconds, limitBytes, peak, avg)
+	case db.GuardActionRestore:
+		if !state.Throttled {
+			return
+		}
+		if err := t.client.UpdateContainerResources(ctx, t.container.ID, t.cpuLimit, t.memoryLimit); err != nil {
+			event.Status = db.GuardStatusFailed
+			event.Error = err.Error()
+			event.Message = fmt.Sprintf("CPU stayed below %d%% for %s; restoring the saved CPU limit failed (still capped at %.2f cores)",
+				threshold, humanDuration(durationSeconds), state.ThrottleCores)
+			break
+		}
+		previous := state.ThrottleCores
+		state.Throttled = false
+		state.ThrottleCores = 0
+		event.Message = fmt.Sprintf("CPU stayed below %d%% of host capacity for %s; restored the saved CPU limit (was capped at %.2f cores)",
+			threshold, humanDuration(durationSeconds), previous)
 	case db.GuardActionThrottle:
 		if state.Throttled {
 			return
@@ -471,64 +945,89 @@ func (g *Guard) act(
 		if cores <= 0 {
 			event.Status = db.GuardStatusFailed
 			event.Error = "calculated throttle limit is zero"
-			event.Message = notifyMessage(metric, observed, threshold, durationSeconds, limitBytes)
-			state.CPU.set(false)
+			event.Message = notifyMessage(metric, observed, threshold, durationSeconds, limitBytes, peak, avg)
 			break
 		}
-		if err := t.client.UpdateContainerResources(ctx, t.container.ID, cores, t.app.MemoryLimit); err != nil {
+		if err := t.client.UpdateContainerResources(ctx, t.container.ID, cores, t.memoryLimit); err != nil {
 			event.Status = db.GuardStatusFailed
 			event.Error = err.Error()
 			event.Message = fmt.Sprintf("CPU stayed above %d%% for %s; throttling failed",
 				threshold, humanDuration(durationSeconds))
-			state.CPU.set(false)
 			break
 		}
 		state.Throttled = true
-		event.Message = fmt.Sprintf("CPU stayed above %d%% of host capacity for %s; capped at %.2f CPU",
-			threshold, humanDuration(durationSeconds), cores)
+		state.ThrottleCores = cores
+		event.Message = fmt.Sprintf("CPU stayed above %d%% of host capacity for %s%s; capped at %.2f CPU",
+			threshold, humanDuration(durationSeconds), windowStatsSuffix(peak, avg), cores)
 	case db.GuardActionStop:
-		if err := t.client.StopContainer(ctx, t.container.ID, stopTimeout); err != nil {
+		wasThrottled := state.Throttled
+		primaryErr := t.client.StopContainer(ctx, t.container.ID, stopTimeout)
+		stoppedAny := primaryErr == nil
+		var stopErrs []string
+		if primaryErr != nil {
+			stopErrs = append(stopErrs, primaryErr.Error())
+		}
+		for _, sibling := range t.siblings {
+			if err := t.client.StopContainer(ctx, sibling.ID, stopTimeout); err == nil {
+				stoppedAny = true
+			} else {
+				stopErrs = append(stopErrs, err.Error())
+			}
+		}
+		if primaryErr == nil {
+			t.stopped = true
+		}
+		state.Throttled = false
+		state.ThrottleCores = 0
+		state.CPU.reset()
+		state.Memory.reset()
+		state.Leak.reset()
+		if stoppedAny {
+			if t.onStopped != nil {
+				if err := t.onStopped(ctx); err != nil {
+					g.logger.Warn("resource guard: workload stopped but status update failed",
+						"workload", t.workloadKey(), "error", err)
+				}
+			}
+		}
+		if !stoppedAny {
 			event.Status = db.GuardStatusFailed
-			event.Error = err.Error()
+			event.Error = strings.Join(stopErrs, "; ")
 			event.Message = fmt.Sprintf("%s threshold exceeded; stopping the container failed",
 				metricLabel(metric))
-			state.CPU.set(false)
-			state.Memory.set(false)
 			break
 		}
-		t.stopped = true
-		// A later manual start is a new incident. The cooldown still prevents
-		// immediate action, but the streaks must not remain latched forever.
-		state.CPU.set(false)
-		state.Memory.set(false)
-		if err := g.store.Applications.PatchApplicationStatus(ctx, t.app.ID, db.StatusStopped); err != nil {
-			g.logger.Warn("resource guard: container stopped but status update failed",
-				"application", t.app.ID, "error", err)
+		if wasThrottled && metric == db.GuardMetricCPU {
+			event.Message = fmt.Sprintf("CPU stayed above %d%% for %s even after throttling%s; container stopped",
+				threshold, humanDuration(durationSeconds), windowStatsSuffix(peak, avg))
+		} else {
+			event.Message = stopMessage(metric, observed, threshold, durationSeconds, t.name, usageBytes, peak, avg, t.writeRate)
 		}
-		t.app.Status = db.StatusStopped
-		event.Message = stopMessage(metric, observed, threshold, durationSeconds, t.app.Name, usageBytes)
+		if primaryErr != nil {
+			event.Message += " (primary container stop failed; stack siblings were stopped)"
+		}
 	default:
 		return
 	}
 
 	if err := g.store.ResourceGuard.AddEvent(ctx, event); err != nil {
-		g.logger.Warn("resource guard: could not record event", "application", t.app.ID, "error", err)
+		g.logger.Warn("resource guard: could not record event", "workload", t.workloadKey(), "error", err)
 	}
 	level := slog.LevelInfo
 	if event.Status == db.GuardStatusFailed {
 		level = slog.LevelWarn
 	}
 	g.logger.Log(ctx, level, "resource guard action",
-		"application", t.app.ID,
+		"workload", t.workloadKey(),
 		"container", t.container.ID,
 		"metric", metric,
 		"action", action,
 		"status", event.Status,
 		"observed", event.ObservedPercent,
 		"error", event.Error)
-	if g.hub != nil {
+	if g.hub != nil && t.kind == db.GuardWorkloadApplication {
 		payload := map[string]any{
-			"applicationId":   t.app.ID,
+			"applicationId":   t.id,
 			"event":           "resource_guard",
 			"metric":          metric,
 			"action":          action,
@@ -540,11 +1039,53 @@ func (g *Guard) act(
 		if action == db.GuardActionStop && event.Status == db.GuardStatusSuccess {
 			payload["applicationStatus"] = db.StatusStopped
 		}
-		g.hub.BroadcastApplication(t.app.ID, payload)
+		g.hub.BroadcastApplication(t.id, payload)
 	}
 }
 
-// ResetApplication clears the in-memory streak and throttle state for one
+// markAction stamps the per-family cooldown clock for the workload. CPU,
+// memory and disk actions cool down independently: a CPU notification must
+// never delay a needed memory stop (or vice versa).
+func (g *Guard) markAction(t *target, metric string, now time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	times := g.cooldowns[t.workloadKey()]
+	if times == nil {
+		times = &actionTimes{}
+		g.cooldowns[t.workloadKey()] = times
+	}
+	switch metric {
+	case db.GuardMetricCPU, db.GuardMetricHostCPU:
+		times.cpu = now
+	case db.GuardMetricMemory, db.GuardMetricMemoryGrowth, db.GuardMetricHostMemory:
+		times.memory = now
+	case db.GuardMetricHostDisk:
+		times.disk = now
+	}
+}
+
+func (g *Guard) cooldownFor(t *target) *actionTimes {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if times := g.cooldowns[t.workloadKey()]; times != nil {
+		return times
+	}
+	return &actionTimes{}
+}
+
+func (g *Guard) cpuInCooldown(t *target, now time.Time, seconds int) bool {
+	return g.inCooldown(g.cooldownFor(t).cpu, now, seconds)
+}
+
+func (g *Guard) memInCooldown(t *target, now time.Time, seconds int) bool {
+	return g.inCooldown(g.cooldownFor(t).memory, now, seconds)
+}
+
+func (g *Guard) diskInCooldown(t *target, now time.Time, seconds int) bool {
+	return g.inCooldown(g.cooldownFor(t).disk, now, seconds)
+}
+
+// ResetApplication clears the in-memory window and throttle state for one
 // application. The API calls this when saved CPU/memory limits are applied or
 // the per-application guard policy changes, so the next pass evaluates the new
 // configuration from a clean slate.
@@ -553,17 +1094,24 @@ func (g *Guard) ResetApplication(appID string) {
 		return
 	}
 	g.mu.Lock()
-	delete(g.apps, appID)
-	g.mu.Unlock()
+	defer g.mu.Unlock()
+	prefix := db.GuardWorkloadApplication + "/" + appID + "/"
+	for key := range g.apps {
+		if strings.HasPrefix(key, prefix) {
+			delete(g.apps, key)
+		}
+	}
+	delete(g.cooldowns, db.GuardWorkloadApplication+"/"+appID)
 }
 
-// ResetAll clears every streak after the panel-wide policy changes.
+// ResetAll clears every window after the panel-wide policy changes.
 func (g *Guard) ResetAll() {
 	if g == nil {
 		return
 	}
 	g.mu.Lock()
 	g.apps = map[string]*appState{}
+	g.cooldowns = map[string]*actionTimes{}
 	g.nodes = map[string]*nodeState{}
 	g.mu.Unlock()
 }
@@ -571,14 +1119,11 @@ func (g *Guard) ResetAll() {
 func (g *Guard) stateFor(t *target) *appState {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	state := g.apps[t.app.ID]
+	key := t.stateKey()
+	state := g.apps[key]
 	if state == nil || state.ContainerID != t.container.ID {
-		previous := time.Time{}
-		if state != nil {
-			previous = state.LastAction
-		}
-		state = &appState{ContainerID: t.container.ID, LastAction: previous}
-		g.apps[t.app.ID] = state
+		state = &appState{ContainerID: t.container.ID}
+		g.apps[key] = state
 	}
 	return state
 }
@@ -595,8 +1140,28 @@ func (g *Guard) nodeStateFor(nodeID string) *nodeState {
 }
 
 func (s *appState) reset() {
-	s.CPU.set(false)
-	s.Memory.set(false)
+	s.CPU.reset()
+	s.Memory.reset()
+	s.Leak.reset()
+}
+
+// observeWrite derives the container's recent disk-write rate (bytes/sec)
+// from consecutive cumulative blkio counters. The first sample (or a counter
+// reset after container recreation) only establishes the baseline.
+func (s *appState) observeWrite(now time.Time, cumulative uint64) float64 {
+	if s.LastWriteTime.IsZero() || cumulative < s.LastWriteBytes {
+		s.LastWriteBytes = cumulative
+		s.LastWriteTime = now
+		return 0
+	}
+	dt := now.Sub(s.LastWriteTime).Seconds()
+	previous := s.LastWriteBytes
+	s.LastWriteBytes = cumulative
+	s.LastWriteTime = now
+	if dt <= 0 || cumulative <= previous {
+		return 0
+	}
+	return float64(cumulative-previous) / dt
 }
 
 func (g *Guard) inCooldown(last, now time.Time, seconds int) bool {
@@ -606,36 +1171,147 @@ func (g *Guard) inCooldown(last, now time.Time, seconds int) bool {
 	return now.Sub(last) < time.Duration(seconds)*time.Second
 }
 
-// thresholdStreak turns consecutive over-threshold samples into a single
-// event after the configured duration. A dip below the threshold resets it.
-type thresholdStreak struct {
-	since time.Time
-	fired bool
+// windowVerdict is the outcome of one completed sustained-usage window.
+type windowVerdict struct {
+	Complete bool
+	Over     bool
+	Peak     float64
+	Avg      float64
+	Duty     float64 // share of window time at/above threshold
 }
 
-func (s *thresholdStreak) observe(now time.Time, over bool, duration time.Duration) bool {
-	if !over {
-		s.set(false)
-		return false
-	}
-	if s.since.IsZero() {
-		s.since = now
-	}
-	if s.fired {
-		return false
-	}
-	if duration <= 0 || now.Sub(s.since) >= duration {
-		s.fired = true
-		return true
-	}
-	return false
+// sustainedWindow judges usage over a rolling fixed-length window. Unlike a
+// consecutive-sample streak, one dip below threshold does not forgive the
+// whole window: the window completes when its duration elapses and counts
+// as over when at least 75% of its time was at/above threshold, or its
+// time-weighted average reached the threshold. A completed window (over or
+// calm) resets immediately, so repeated abuse re-fires window after window
+// (subject to cooldown) — that is what lets a throttle escalate to a stop.
+// Windows also expire after windowStaleGap of missing samples.
+type sustainedWindow struct {
+	since    time.Time
+	last     time.Time
+	prev     float64
+	started  bool
+	samples  int
+	total    time.Duration
+	over     time.Duration
+	peak     float64
+	weighted float64 // sum(value * dtSeconds)
 }
 
-func (s *thresholdStreak) set(over bool) {
-	if !over {
-		s.since = time.Time{}
-		s.fired = false
+func (w *sustainedWindow) reset() { *w = sustainedWindow{} }
+
+func (w *sustainedWindow) start(now time.Time, value float64) {
+	w.since = now
+	w.last = now
+	w.prev = value
+	w.started = true
+	w.samples = 1
+	w.peak = value
+}
+
+func (w *sustainedWindow) observe(now time.Time, value, threshold float64, duration time.Duration) windowVerdict {
+	if !w.started || now.Sub(w.last) > windowStaleGap {
+		w.reset()
+		w.start(now, value)
+		if duration <= 0 {
+			return windowVerdict{Complete: true, Over: value >= threshold, Peak: value, Avg: value}
+		}
+		return windowVerdict{}
 	}
+	dt := now.Sub(w.last)
+	if dt < 0 {
+		dt = 0
+	}
+	w.total += dt
+	if w.prev >= threshold {
+		w.over += dt
+	}
+	w.weighted += w.prev * dt.Seconds()
+	if value > w.peak {
+		w.peak = value
+	}
+	w.samples++
+	w.last = now
+	w.prev = value
+
+	if duration > 0 && (now.Sub(w.since) < duration || w.total < duration*4/5 || w.samples < 2) {
+		return windowVerdict{}
+	}
+	avg := value
+	duty := 0.0
+	if w.total > 0 {
+		avg = w.weighted / w.total.Seconds()
+		duty = float64(w.over) / float64(w.total)
+	} else if value >= threshold {
+		duty = 1
+	}
+	verdict := windowVerdict{
+		Complete: true,
+		Over:     duty >= sustainedDutyCeiling || avg >= threshold,
+		Peak:     w.peak,
+		Avg:      avg,
+		Duty:     duty,
+	}
+	w.reset()
+	w.start(now, value)
+	return verdict
+}
+
+// leakTracker watches for steady memory growth. It keeps a baseline (the
+// lowest reading since the window opened) and the peak; a material drop
+// (e.g. a GC cycle freeing most of the growth) restarts the window.
+type leakTracker struct {
+	start    time.Time
+	baseline int64
+	peak     int64
+	last     int64
+}
+
+func (l *leakTracker) reset() { *l = leakTracker{} }
+
+func (l *leakTracker) observe(now time.Time, bytes, limit int64) bool {
+	if l.start.IsZero() || limit <= 0 {
+		l.start = now
+		l.baseline = bytes
+		l.peak = bytes
+		l.last = bytes
+		return false
+	}
+	l.last = bytes
+	if bytes < l.baseline {
+		l.baseline = bytes
+	}
+	if bytes > l.peak {
+		l.peak = bytes
+	}
+	if l.peak > l.baseline && bytes <= l.baseline+(l.peak-l.baseline)/4 {
+		l.start = now
+		l.baseline = bytes
+		l.peak = bytes
+		return false
+	}
+	elapsed := now.Sub(l.start)
+	if elapsed < leakMinWindow {
+		return false
+	}
+	growth := l.peak - l.baseline
+	if float64(growth) < float64(limit)*leakMinGrowthShare {
+		return false
+	}
+	if float64(l.last) < float64(limit)*leakStartShare {
+		return false
+	}
+	rate := float64(growth) / elapsed.Seconds()
+	if rate <= 0 {
+		return false
+	}
+	remaining := float64(limit - l.peak)
+	if remaining < 0 {
+		remaining = 0
+	}
+	return time.Duration(remaining/rate*float64(time.Second)) <= leakProjectHorizon
 }
 
 func effectiveAction(override, fallback string) string {
@@ -673,13 +1349,17 @@ func throttleCores(hostCPUs, throttlePercent int, appLimit float64) float64 {
 	return math.Round(cores*100) / 100
 }
 
+func eligible(t *target, now time.Time, graceSeconds int) bool {
+	if t == nil || t.stopped || t.deploying || !t.emergencyEligible() || t.usage == nil {
+		return false
+	}
+	return !inGrace(t.container, now, graceSeconds)
+}
+
 func largestMemory(targets []*target, now time.Time, graceSeconds int) *target {
 	candidates := make([]*target, 0, len(targets))
 	for _, t := range targets {
-		if t == nil || t.stopped || !t.app.ResourceGuardEnabled || t.usage == nil || t.usage.MemoryBytes <= 0 {
-			continue
-		}
-		if inGrace(t.container, now, graceSeconds) {
+		if !eligible(t, now, graceSeconds) || t.usage.MemoryBytes <= 0 {
 			continue
 		}
 		candidates = append(candidates, t)
@@ -691,6 +1371,36 @@ func largestMemory(targets []*target, now time.Time, graceSeconds int) *target {
 		return nil
 	}
 	return candidates[0]
+}
+
+// largestCPU picks the protected workload holding the most host CPU. A
+// candidate must hold at least hostCPUMinShare percentage points of the
+// host; below that, host saturation is not this workload's fault alone.
+func largestCPU(targets []*target, now time.Time, graceSeconds int) *target {
+	var best *target
+	for _, t := range targets {
+		if !eligible(t, now, graceSeconds) || t.usage.CPUPercent < hostCPUMinShare {
+			continue
+		}
+		if best == nil || t.usage.CPUPercent > best.usage.CPUPercent {
+			best = t
+		}
+	}
+	return best
+}
+
+// largestDiskWriter picks the workload writing hardest to disk right now.
+func largestDiskWriter(targets []*target, now time.Time, graceSeconds int) *target {
+	var best *target
+	for _, t := range targets {
+		if !eligible(t, now, graceSeconds) || t.writeRate < minDiskWriteRate {
+			continue
+		}
+		if best == nil || t.writeRate > best.writeRate {
+			best = t
+		}
+	}
+	return best
 }
 
 func inGrace(container *docker.ContainerInfo, now time.Time, graceSeconds int) bool {
@@ -725,37 +1435,67 @@ func metricLabel(metric string) string {
 		return "CPU"
 	case db.GuardMetricHostMemory:
 		return "Host memory"
+	case db.GuardMetricHostCPU:
+		return "Host CPU"
+	case db.GuardMetricHostDisk:
+		return "Host disk"
+	case db.GuardMetricMemoryGrowth:
+		return "Memory growth"
 	default:
 		return "Memory"
 	}
 }
 
-func notifyMessage(metric string, observed float64, threshold, durationSeconds int, limitBytes int64) string {
+func windowStatsSuffix(peak, avg float64) string {
+	if peak <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (peak %.1f%%, average %.1f%%)", peak, avg)
+}
+
+func notifyMessage(metric string, observed float64, threshold, durationSeconds int, limitBytes int64, peak, avg float64) string {
+	suffix := windowStatsSuffix(peak, avg)
 	switch metric {
 	case db.GuardMetricCPU:
-		return fmt.Sprintf("CPU stayed above %d%% of host capacity for %s (observed %.1f%%)",
-			threshold, humanDuration(durationSeconds), observed)
+		return fmt.Sprintf("CPU stayed above %d%% of host capacity for %s (observed %.1f%%)%s",
+			threshold, humanDuration(durationSeconds), observed, suffix)
 	case db.GuardMetricHostMemory:
-		return fmt.Sprintf("Host memory stayed above %d%% for %s (observed %.1f%%)",
-			threshold, humanDuration(durationSeconds), observed)
+		return fmt.Sprintf("Host memory stayed above %d%% for %s (observed %.1f%%)%s",
+			threshold, humanDuration(durationSeconds), observed, suffix)
+	case db.GuardMetricHostCPU:
+		return fmt.Sprintf("Host CPU stayed above %d%% for %s (observed %.1f%%)%s",
+			threshold, humanDuration(durationSeconds), observed, suffix)
+	case db.GuardMetricMemoryGrowth:
+		return fmt.Sprintf("Memory is growing steadily toward its limit (%s limit); acted before the %d%% threshold (observed %.1f%%)%s",
+			formatBytes(limitBytes), threshold, observed, suffix)
 	default:
 		if limitBytes > 0 {
-			return fmt.Sprintf("Memory stayed above %d%% of the %s limit for %s (observed %.1f%%)",
-				threshold, formatBytes(limitBytes), humanDuration(durationSeconds), observed)
+			return fmt.Sprintf("Memory stayed above %d%% of the %s limit for %s (observed %.1f%%)%s",
+				threshold, formatBytes(limitBytes), humanDuration(durationSeconds), observed, suffix)
 		}
-		return fmt.Sprintf("Memory stayed above %d%% for %s (observed %.1f%%)",
-			threshold, humanDuration(durationSeconds), observed)
+		return fmt.Sprintf("Memory stayed above %d%% for %s (observed %.1f%%)%s",
+			threshold, humanDuration(durationSeconds), observed, suffix)
 	}
 }
 
-func stopMessage(metric string, observed float64, threshold, durationSeconds int, appName string, usageBytes int64) string {
+func stopMessage(metric string, observed float64, threshold, durationSeconds int, name string, usageBytes int64, peak, avg float64, writeRate float64) string {
+	suffix := windowStatsSuffix(peak, avg)
 	switch metric {
 	case db.GuardMetricHostMemory:
-		return fmt.Sprintf("Host memory stayed above %d%% for %s; stopped %s (using %s)",
-			threshold, humanDuration(durationSeconds), appName, formatBytes(usageBytes))
+		return fmt.Sprintf("Host memory stayed above %d%% for %s%s; stopped %s (using %s)",
+			threshold, humanDuration(durationSeconds), suffix, name, formatBytes(usageBytes))
+	case db.GuardMetricHostCPU:
+		return fmt.Sprintf("Host CPU stayed above %d%% for %s%s; stopped %s (using %.1f%% of host CPU)",
+			threshold, humanDuration(durationSeconds), suffix, name, observed)
+	case db.GuardMetricHostDisk:
+		return fmt.Sprintf("Host disk stayed above %d%% full for %s%s; stopped %s (writing %.1f MB/s)",
+			threshold, humanDuration(durationSeconds), suffix, name, writeRate/float64(1<<20))
+	case db.GuardMetricMemoryGrowth:
+		return fmt.Sprintf("Memory was growing steadily toward its limit and projected to fill it soon (observed %.1f%%); container stopped",
+			observed)
 	default:
-		return fmt.Sprintf("%s stayed above %d%% for %s (observed %.1f%%); container stopped",
-			metricLabel(metric), threshold, humanDuration(durationSeconds), observed)
+		return fmt.Sprintf("%s stayed above %d%% for %s (observed %.1f%%)%s; container stopped",
+			metricLabel(metric), threshold, humanDuration(durationSeconds), observed, suffix)
 	}
 }
 

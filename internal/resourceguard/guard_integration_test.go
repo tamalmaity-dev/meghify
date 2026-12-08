@@ -2,6 +2,8 @@ package resourceguard
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,19 +13,42 @@ import (
 )
 
 type fakeEngine struct {
-	containers []*docker.ContainerInfo
-	usage      *docker.ContainerUsage
-	stopped    bool
-	updated    bool
-	cpu        float64
-	memory     int64
+	containers    []*docker.ContainerInfo
+	allContainers []*docker.ContainerInfo
+	usage         *docker.ContainerUsage
+	usageByID     map[string]*docker.ContainerUsage
+	usageErr      error
+	stopped       bool
+	stoppedIDs    []string
+	updated       bool
+	cpu           float64
+	memory        int64
+	updates       []struct {
+		cpu    float64
+		memory int64
+	}
 }
 
 func (f *fakeEngine) ListContainers(context.Context, string, string) ([]*docker.ContainerInfo, error) {
 	return f.containers, nil
 }
 
-func (f *fakeEngine) ContainerUsage(context.Context, string) (*docker.ContainerUsage, error) {
+func (f *fakeEngine) ListAllContainers(context.Context) ([]*docker.ContainerInfo, error) {
+	if f.allContainers != nil {
+		return f.allContainers, nil
+	}
+	return f.containers, nil
+}
+
+func (f *fakeEngine) ContainerUsage(_ context.Context, id string) (*docker.ContainerUsage, error) {
+	if f.usageErr != nil {
+		return nil, f.usageErr
+	}
+	if f.usageByID != nil {
+		if usage, ok := f.usageByID[id]; ok {
+			return usage, nil
+		}
+	}
 	return f.usage, nil
 }
 
@@ -31,11 +56,16 @@ func (f *fakeEngine) UpdateContainerResources(_ context.Context, _ string, cpuLi
 	f.updated = true
 	f.cpu = cpuLimit
 	f.memory = memoryLimit
+	f.updates = append(f.updates, struct {
+		cpu    float64
+		memory int64
+	}{cpuLimit, memoryLimit})
 	return nil
 }
 
-func (f *fakeEngine) StopContainer(context.Context, string, time.Duration) error {
+func (f *fakeEngine) StopContainer(_ context.Context, id string, _ time.Duration) error {
 	f.stopped = true
+	f.stoppedIDs = append(f.stoppedIDs, id)
 	return nil
 }
 
@@ -328,5 +358,639 @@ func TestGuardDefaultCatchesOneCoreOnTwoCoreVPS(t *testing.T) {
 	}
 	if engine.cpu != 0.5 {
 		t.Fatalf("throttle CPU = %v, want 0.5 cores (25%% of 2 CPUs)", engine.cpu)
+	}
+}
+
+// throttleTestGuard builds a guard with a 60s CPU window and throttle action
+// so escalation/restore can be driven by advancing the injected clock.
+func throttleTestGuard(t *testing.T, store *db.Store, engine *fakeEngine, now *time.Time) *Guard {
+	t.Helper()
+	ctx := context.Background()
+	settings, err := store.ResourceGuard.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Enabled = true
+	settings.CPUEnabled = true
+	settings.CPUPercent = 40
+	settings.CPUDurationSeconds = 60
+	settings.CPUAction = db.GuardActionThrottle
+	settings.CPUThrottlePercent = 25
+	settings.MemoryEnabled = false
+	settings.HostMemoryEnabled = false
+	settings.HostCPUEnabled = false
+	settings.GraceSeconds = 0
+	settings.CooldownSeconds = 0
+	if err := store.ResourceGuard.SaveSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	return New(Options{
+		Store: store,
+		Resolve: func(context.Context, string) (Engine, error) {
+			return engine, nil
+		},
+		Now: func() time.Time { return *now },
+	})
+}
+
+func passAt(t *testing.T, guard *Guard) {
+	t.Helper()
+	if err := guard.Run(context.Background()); err != nil {
+		t.Fatalf("guard pass: %v", err)
+	}
+}
+
+func TestGuardEscalatesThrottleToStop(t *testing.T) {
+	store := guardTestStore(t)
+	app := guardTestApp(t, store, 0)
+	now := time.Now().UTC()
+	engine := &fakeEngine{
+		containers: []*docker.ContainerInfo{{
+			ID:      "container-1",
+			Name:    docker.ManagedName(deploy.ContainerNameByID(app.ID)),
+			State:   "running",
+			Created: now.Add(-time.Hour).Unix(),
+		}},
+		usage: &docker.ContainerUsage{CPUPercent: 55},
+	}
+	guard := throttleTestGuard(t, store, engine, &now)
+
+	passAt(t, guard) // window opens
+	now = now.Add(61 * time.Second)
+	passAt(t, guard) // window 1 over -> throttle
+	if !engine.updated || engine.stopped {
+		t.Fatalf("after window 1: updated=%v stopped=%v, want throttled only", engine.updated, engine.stopped)
+	}
+	now = now.Add(61 * time.Second)
+	passAt(t, guard) // window 2 still over -> escalate to stop
+	if !engine.stopped {
+		t.Fatal("sustained CPU after throttling did not escalate to stop")
+	}
+	events, err := store.ResourceGuard.Events(context.Background(), app.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 {
+		t.Fatalf("events = %+v, want throttle then stop", events)
+	}
+	// Events are newest first.
+	if events[0].Action != db.GuardActionStop || !strings.Contains(events[0].Message, "even after throttling") {
+		t.Fatalf("stop event = %+v", events[0])
+	}
+	if events[1].Action != db.GuardActionThrottle {
+		t.Fatalf("throttle event = %+v", events[1])
+	}
+}
+
+func TestGuardRestoresLimitAfterCalmWindow(t *testing.T) {
+	store := guardTestStore(t)
+	app := guardTestApp(t, store, 0)
+	now := time.Now().UTC()
+	engine := &fakeEngine{
+		containers: []*docker.ContainerInfo{{
+			ID:      "container-1",
+			Name:    docker.ManagedName(deploy.ContainerNameByID(app.ID)),
+			State:   "running",
+			Created: now.Add(-time.Hour).Unix(),
+		}},
+		usage: &docker.ContainerUsage{CPUPercent: 55},
+	}
+	guard := throttleTestGuard(t, store, engine, &now)
+
+	passAt(t, guard)
+	now = now.Add(61 * time.Second)
+	passAt(t, guard) // throttled
+	if !engine.updated || len(engine.updates) != 1 {
+		t.Fatalf("updates after throttle = %+v", engine.updates)
+	}
+	engine.usage = &docker.ContainerUsage{CPUPercent: 5}
+	now = now.Add(9 * time.Second)
+	passAt(t, guard) // first calm sample in the new window
+	now = now.Add(61 * time.Second)
+	passAt(t, guard) // calm window completes -> restore saved limit (0 cores)
+
+	if engine.stopped {
+		t.Fatal("calm application was stopped")
+	}
+	if len(engine.updates) != 2 || engine.updates[1].cpu != 0 {
+		t.Fatalf("updates = %+v, want throttle then restore to saved 0 (unlimited)", engine.updates)
+	}
+	events, err := store.ResourceGuard.Events(context.Background(), app.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 2 || events[0].Action != db.GuardActionRestore {
+		t.Fatalf("events = %+v, want restore newest", events)
+	}
+}
+
+func TestGuardHostCPUStopsLargestConsumer(t *testing.T) {
+	store := guardTestStore(t)
+	app := guardTestApp(t, store, 0)
+	now := time.Now().UTC()
+	engine := &fakeEngine{
+		containers: []*docker.ContainerInfo{{
+			ID:      "container-1",
+			Name:    docker.ManagedName(deploy.ContainerNameByID(app.ID)),
+			State:   "running",
+			Created: now.Add(-time.Hour).Unix(),
+		}},
+		usage: &docker.ContainerUsage{CPUPercent: 65},
+	}
+	if err := store.Nodes.InsertMetric(context.Background(), &db.NodeMetrics{
+		ID:         db.NewID(),
+		NodeID:     db.LocalNodeID,
+		CPUPercent: 97,
+		MemUsed:    1 << 30,
+		MemTotal:   8 << 30,
+		RecordedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := store.ResourceGuard.Settings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Enabled = true
+	settings.CPUEnabled = false
+	settings.MemoryEnabled = false
+	settings.HostMemoryEnabled = false
+	settings.HostCPUEnabled = true
+	settings.HostCPUPercent = 95
+	settings.HostCPUDurationSecs = 1
+	settings.GraceSeconds = 0
+	settings.CooldownSeconds = 0
+	if err := store.ResourceGuard.SaveSettings(context.Background(), settings); err != nil {
+		t.Fatal(err)
+	}
+	guard := New(Options{
+		Store: store,
+		Resolve: func(context.Context, string) (Engine, error) {
+			return engine, nil
+		},
+		Now: func() time.Time { return now },
+	})
+	runGuardTwice(t, guard, &now)
+	if !engine.stopped {
+		t.Fatal("host CPU emergency did not stop the largest consumer")
+	}
+	events, err := store.ResourceGuard.Events(context.Background(), app.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Metric != db.GuardMetricHostCPU || events[0].Action != db.GuardActionStop {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestGuardStopsOnProjectedMemoryLeak(t *testing.T) {
+	store := guardTestStore(t)
+	app := guardTestApp(t, store, 1000)
+	now := time.Now().UTC()
+	engine := &fakeEngine{
+		containers: []*docker.ContainerInfo{{
+			ID:      "container-1",
+			Name:    docker.ManagedName(deploy.ContainerNameByID(app.ID)),
+			State:   "running",
+			Created: now.Add(-time.Hour).Unix(),
+		}},
+		usage: &docker.ContainerUsage{MemoryBytes: 500, MemoryLimit: 1000},
+	}
+	settings, err := store.ResourceGuard.Settings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Enabled = true
+	settings.CPUEnabled = false
+	settings.MemoryEnabled = true
+	settings.MemoryPercent = 90
+	settings.MemoryDurationSeconds = 3600 // threshold window must not be what fires
+	settings.MemoryAction = db.GuardActionStop
+	settings.HostMemoryEnabled = false
+	settings.HostCPUEnabled = false
+	settings.GraceSeconds = 0
+	settings.CooldownSeconds = 0
+	if err := store.ResourceGuard.SaveSettings(context.Background(), settings); err != nil {
+		t.Fatal(err)
+	}
+	guard := New(Options{
+		Store: store,
+		Resolve: func(context.Context, string) (Engine, error) {
+			return engine, nil
+		},
+		Now: func() time.Time { return now },
+	})
+	passAt(t, guard)
+	engine.usage = &docker.ContainerUsage{MemoryBytes: 700, MemoryLimit: 1000}
+	now = now.Add(3 * time.Minute)
+	passAt(t, guard)
+	if !engine.stopped {
+		t.Fatal("projected memory leak did not stop the container before the threshold")
+	}
+	events, err := store.ResourceGuard.Events(context.Background(), app.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Metric != db.GuardMetricMemoryGrowth {
+		t.Fatalf("events = %+v, want one memory_growth stop", events)
+	}
+}
+
+func TestGuardStatsErrorDoesNotResetWindow(t *testing.T) {
+	store := guardTestStore(t)
+	app := guardTestApp(t, store, 1000)
+	now := time.Now().UTC()
+	engine := &fakeEngine{
+		containers: []*docker.ContainerInfo{{
+			ID:      "container-1",
+			Name:    docker.ManagedName(deploy.ContainerNameByID(app.ID)),
+			State:   "running",
+			Created: now.Add(-time.Hour).Unix(),
+		}},
+		usage: &docker.ContainerUsage{MemoryBytes: 950, MemoryLimit: 1000},
+	}
+	settings, err := store.ResourceGuard.Settings(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Enabled = true
+	settings.CPUEnabled = false
+	settings.MemoryEnabled = true
+	settings.MemoryPercent = 90
+	settings.MemoryDurationSeconds = 10
+	settings.MemoryAction = db.GuardActionStop
+	settings.HostMemoryEnabled = false
+	settings.HostCPUEnabled = false
+	settings.GraceSeconds = 0
+	settings.CooldownSeconds = 0
+	if err := store.ResourceGuard.SaveSettings(context.Background(), settings); err != nil {
+		t.Fatal(err)
+	}
+	guard := New(Options{
+		Store: store,
+		Resolve: func(context.Context, string) (Engine, error) {
+			return engine, nil
+		},
+		Now: func() time.Time { return now },
+	})
+	passAt(t, guard) // window opens at 95%
+	engine.usageErr = errors.New("stats timeout")
+	now = now.Add(5 * time.Second)
+	passAt(t, guard) // failed sample: window pauses, must not reset
+	engine.usageErr = nil
+	now = now.Add(6 * time.Second)
+	passAt(t, guard) // sustained credit survives the error -> stop
+	if !engine.stopped {
+		t.Fatal("stats error forgave a sustained breach")
+	}
+}
+
+func guardTestEnv(t *testing.T, store *db.Store) string {
+	t.Helper()
+	ctx := context.Background()
+	project := &db.Project{ID: db.NewID(), Name: "guard"}
+	if err := store.Projects.CreateProject(ctx, project); err != nil {
+		t.Fatalf("project: %v", err)
+	}
+	env := &db.Environment{ID: db.NewID(), ProjectID: project.ID, Name: "production"}
+	if err := store.Projects.CreateEnvironment(ctx, env); err != nil {
+		t.Fatalf("environment: %v", err)
+	}
+	return env.ID
+}
+
+func saveGuardSettings(t *testing.T, store *db.Store, mutate func(*db.ResourceGuardSettings)) {
+	t.Helper()
+	ctx := context.Background()
+	settings, err := store.ResourceGuard.Settings(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings.Enabled = true
+	settings.CPUEnabled = false
+	settings.MemoryEnabled = false
+	settings.HostMemoryEnabled = false
+	settings.HostCPUEnabled = false
+	settings.HostDiskEnabled = false
+	settings.GraceSeconds = 0
+	settings.CooldownSeconds = 0
+	mutate(settings)
+	if err := store.ResourceGuard.SaveSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGuardStopsDatabaseOnSustainedMemory(t *testing.T) {
+	store := guardTestStore(t)
+	envID := guardTestEnv(t, store)
+	ctx := context.Background()
+	database := &db.Database{
+		ID: db.NewID(), EnvironmentID: envID, Name: "cache", Kind: "redis",
+		Status: db.StatusRunning,
+	}
+	if err := store.Resources.CreateDatabase(ctx, database); err != nil {
+		t.Fatalf("database: %v", err)
+	}
+	now := time.Now().UTC()
+	engine := &fakeEngine{
+		containers: []*docker.ContainerInfo{{
+			ID:      "db-container-1",
+			Name:    docker.ManagedName("db-" + database.ID),
+			State:   "running",
+			Created: now.Add(-time.Hour).Unix(),
+			Labels:  map[string]string{"meghify.database": database.ID},
+		}},
+		usage: &docker.ContainerUsage{MemoryBytes: 5 << 30},
+	}
+	saveGuardSettings(t, store, func(s *db.ResourceGuardSettings) {
+		s.MemoryEnabled = true
+		s.MemoryPercent = 50
+		s.MemoryDurationSeconds = 1
+		s.MemoryAction = db.GuardActionStop
+	})
+	guard := New(Options{
+		Store: store,
+		Resolve: func(context.Context, string) (Engine, error) {
+			return engine, nil
+		},
+		Now: func() time.Time { return now },
+	})
+	runGuardTwice(t, guard, &now)
+	if !engine.stopped {
+		t.Fatal("guard did not stop the runaway database container")
+	}
+	loaded, err := store.Resources.DatabaseByID(ctx, database.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != db.StatusStopped {
+		t.Fatalf("database status = %q, want stopped", loaded.Status)
+	}
+	events, err := store.ResourceGuard.Events(ctx, database.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].WorkloadKind != db.GuardWorkloadDatabase ||
+		events[0].Metric != db.GuardMetricMemory {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestGuardStopsWholeServiceStack(t *testing.T) {
+	store := guardTestStore(t)
+	envID := guardTestEnv(t, store)
+	ctx := context.Background()
+	service := &db.Service{
+		ID: db.NewID(), EnvironmentID: envID, Name: "stack", Kind: "compose",
+		Status: db.StatusRunning,
+	}
+	if err := store.Resources.CreateService(ctx, service); err != nil {
+		t.Fatalf("service: %v", err)
+	}
+	now := time.Now().UTC()
+	project := deploy.ComposeServiceProject(service)
+	web := &docker.ContainerInfo{
+		ID: "svc-web", Name: project + "-web-1", State: "running",
+		Created: now.Add(-time.Hour).Unix(),
+		Labels:  map[string]string{"com.docker.compose.project": project},
+	}
+	worker := &docker.ContainerInfo{
+		ID: "svc-worker", Name: project + "-worker-1", State: "running",
+		Created: now.Add(-time.Hour).Unix(),
+		Labels:  map[string]string{"com.docker.compose.project": project},
+	}
+	engine := &fakeEngine{
+		allContainers: []*docker.ContainerInfo{web, worker},
+		usageByID: map[string]*docker.ContainerUsage{
+			"svc-worker": {MemoryBytes: 7 << 30},
+		},
+	}
+	saveGuardSettings(t, store, func(s *db.ResourceGuardSettings) {
+		s.MemoryEnabled = true
+		s.MemoryPercent = 50
+		s.MemoryDurationSeconds = 1
+		s.MemoryAction = db.GuardActionStop
+	})
+	guard := New(Options{
+		Store: store,
+		Resolve: func(context.Context, string) (Engine, error) {
+			return engine, nil
+		},
+		Now: func() time.Time { return now },
+	})
+	runGuardTwice(t, guard, &now)
+	if len(engine.stoppedIDs) != 2 {
+		t.Fatalf("stopped containers = %v, want the whole stack (web+worker)", engine.stoppedIDs)
+	}
+	loaded, err := store.Resources.ServiceByID(ctx, service.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Status != db.StatusStopped {
+		t.Fatalf("service status = %q, want stopped", loaded.Status)
+	}
+	events, err := store.ResourceGuard.Events(ctx, service.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].WorkloadKind != db.GuardWorkloadService {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestGuardHostEmergencyStopsSandboxInsteadOfApp(t *testing.T) {
+	store := guardTestStore(t)
+	app := guardTestApp(t, store, 0)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	appContainer := &docker.ContainerInfo{
+		ID:      "app-container",
+		Name:    docker.ManagedName(deploy.ContainerNameByID(app.ID)),
+		State:   "running",
+		Created: now.Add(-time.Hour).Unix(),
+	}
+	sandbox := &docker.ContainerInfo{
+		ID:      "sandbox-1",
+		Name:    docker.ManagedName("buildd"),
+		State:   "running",
+		Created: now.Add(-time.Hour).Unix(),
+		Labels:  map[string]string{"meghify.role": "build-sandbox"},
+	}
+	engine := &fakeEngine{
+		containers: []*docker.ContainerInfo{appContainer, sandbox},
+		usageByID: map[string]*docker.ContainerUsage{
+			"app-container": {MemoryBytes: 100 << 20},
+			"sandbox-1":     {MemoryBytes: 7 << 30},
+		},
+	}
+	if err := store.Nodes.InsertMetric(ctx, &db.NodeMetrics{
+		ID:         db.NewID(),
+		NodeID:     db.LocalNodeID,
+		MemUsed:    (7 << 30) + (800 << 20),
+		MemTotal:   8 << 30,
+		RecordedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saveGuardSettings(t, store, func(s *db.ResourceGuardSettings) {
+		s.HostMemoryEnabled = true
+		s.HostMemoryPercent = 95
+		s.HostMemoryDurationSecs = 1
+	})
+	guard := New(Options{
+		Store: store,
+		Resolve: func(context.Context, string) (Engine, error) {
+			return engine, nil
+		},
+		Now: func() time.Time { return now },
+	})
+	runGuardTwice(t, guard, &now)
+	if len(engine.stoppedIDs) != 1 || engine.stoppedIDs[0] != "sandbox-1" {
+		t.Fatalf("stopped = %v, want only the sandbox", engine.stoppedIDs)
+	}
+	events, err := store.ResourceGuard.Events(ctx, sandboxWorkloadID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].WorkloadKind != db.GuardWorkloadSandbox {
+		t.Fatalf("events = %+v", events)
+	}
+}
+
+func TestGuardSandboxSustainedCPUNotStopped(t *testing.T) {
+	store := guardTestStore(t)
+	now := time.Now().UTC()
+	sandbox := &docker.ContainerInfo{
+		ID:      "sandbox-1",
+		Name:    docker.ManagedName("buildd"),
+		State:   "running",
+		Created: now.Add(-time.Hour).Unix(),
+		Labels:  map[string]string{"meghify.role": "build-sandbox"},
+	}
+	engine := &fakeEngine{
+		containers: []*docker.ContainerInfo{sandbox},
+		usage:      &docker.ContainerUsage{CPUPercent: 90, MemoryBytes: 100 << 20, MemoryLimit: 4 << 30},
+	}
+	saveGuardSettings(t, store, func(s *db.ResourceGuardSettings) {
+		s.CPUEnabled = true
+		s.CPUPercent = 10
+		s.CPUDurationSeconds = 1
+		s.CPUAction = db.GuardActionStop
+	})
+	guard := New(Options{
+		Store: store,
+		Resolve: func(context.Context, string) (Engine, error) {
+			return engine, nil
+		},
+		Now: func() time.Time { return now },
+	})
+	// No applications exist in this store, so the node loop has no targets
+	// to build; the sandbox alone must not be stopped by sustained CPU.
+	runGuardTwice(t, guard, &now)
+	if engine.stopped {
+		t.Fatal("sandbox was stopped by sustained CPU detection")
+	}
+}
+
+func TestGuardFastHostMemoryPathBypassesSlowWindow(t *testing.T) {
+	store := guardTestStore(t)
+	app := guardTestApp(t, store, 0)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	engine := &fakeEngine{
+		containers: []*docker.ContainerInfo{{
+			ID:      "container-1",
+			Name:    docker.ManagedName(deploy.ContainerNameByID(app.ID)),
+			State:   "running",
+			Created: now.Add(-time.Hour).Unix(),
+		}},
+		usage: &docker.ContainerUsage{MemoryBytes: 100 << 20},
+	}
+	if err := store.Nodes.InsertMetric(ctx, &db.NodeMetrics{
+		ID:         db.NewID(),
+		NodeID:     db.LocalNodeID,
+		MemUsed:    (8 << 30) - (50 << 20), // ~99.4% of 8 GiB
+		MemTotal:   8 << 30,
+		RecordedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saveGuardSettings(t, store, func(s *db.ResourceGuardSettings) {
+		s.HostMemoryEnabled = true
+		s.HostMemoryPercent = 90
+		s.HostMemoryDurationSecs = 120 // slow window cannot fire in this test
+	})
+	guard := New(Options{
+		Store: store,
+		Resolve: func(context.Context, string) (Engine, error) {
+			return engine, nil
+		},
+		Now: func() time.Time { return now },
+	})
+	passAt(t, guard)
+	now = now.Add(31 * time.Second)
+	passAt(t, guard)
+	if !engine.stopped {
+		t.Fatal("fast host-memory path did not stop the largest workload at 99% host memory")
+	}
+	events, err := store.ResourceGuard.Events(ctx, app.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].ThresholdPercent != 98 || events[0].DurationSeconds != 30 {
+		t.Fatalf("events = %+v, want the 98%%/30s fast-path stop", events)
+	}
+}
+
+func TestGuardHostDiskStopsLargestWriter(t *testing.T) {
+	store := guardTestStore(t)
+	app := guardTestApp(t, store, 0)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	engine := &fakeEngine{
+		containers: []*docker.ContainerInfo{{
+			ID:      "container-1",
+			Name:    docker.ManagedName(deploy.ContainerNameByID(app.ID)),
+			State:   "running",
+			Created: now.Add(-time.Hour).Unix(),
+		}},
+		usage: &docker.ContainerUsage{WriteBytes: 0},
+	}
+	if err := store.Nodes.InsertMetric(ctx, &db.NodeMetrics{
+		ID:         db.NewID(),
+		NodeID:     db.LocalNodeID,
+		MemUsed:    1 << 30,
+		MemTotal:   8 << 30,
+		DiskUsed:   970,
+		DiskTotal:  1000,
+		RecordedAt: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	saveGuardSettings(t, store, func(s *db.ResourceGuardSettings) {
+		s.HostDiskEnabled = true
+		s.HostDiskPercent = 95
+		s.HostDiskDurationSecs = 1
+	})
+	guard := New(Options{
+		Store: store,
+		Resolve: func(context.Context, string) (Engine, error) {
+			return engine, nil
+		},
+		Now: func() time.Time { return now },
+	})
+	passAt(t, guard) // establishes the blkio baseline
+	engine.usage = &docker.ContainerUsage{WriteBytes: 10 << 20}
+	now = now.Add(2 * time.Second)
+	passAt(t, guard) // 5 MiB/s writer with the disk at 97%
+	if !engine.stopped {
+		t.Fatal("host disk guard did not stop the largest writer")
+	}
+	events, err := store.ResourceGuard.Events(ctx, app.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 || events[0].Metric != db.GuardMetricHostDisk {
+		t.Fatalf("events = %+v", events)
 	}
 }

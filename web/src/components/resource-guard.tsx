@@ -31,6 +31,12 @@ function metricLabel(metric: ResourceGuardEvent["metric"]): string {
       return "CPU";
     case "host_memory":
       return "Host memory";
+    case "host_cpu":
+      return "Host CPU";
+    case "host_disk":
+      return "Host disk";
+    case "memory_growth":
+      return "Memory growth";
     default:
       return "Memory";
   }
@@ -42,6 +48,8 @@ function actionLabel(action: ResourceGuardAction): string {
       return "Throttled";
     case "stop":
       return "Stopped";
+    case "restore":
+      return "Limit restored";
     default:
       return "Notified";
   }
@@ -67,6 +75,11 @@ function EventRow({ event }: { event: ResourceGuardEvent }) {
           <span className="text-[12px] font-medium text-ink">
             {event.applicationName || "application"}
           </span>
+          {event.workloadKind && event.workloadKind !== "application" && (
+            <span className="rounded-full border border-line/60 bg-subtle/70 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted">
+              {event.workloadKind}
+            </span>
+          )}
           <span className="rounded-full border border-line/60 bg-subtle/70 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-muted">
             {metricLabel(event.metric)}
           </span>
@@ -165,6 +178,12 @@ export function ResourceGuardPanel() {
         form.hostMemoryEnabled !== original.hostMemoryEnabled ||
         form.hostMemoryPercent !== original.hostMemoryPercent ||
         form.hostMemoryDurationSeconds !== original.hostMemoryDurationSeconds ||
+        form.hostCpuEnabled !== original.hostCpuEnabled ||
+        form.hostCpuPercent !== original.hostCpuPercent ||
+        form.hostCpuDurationSeconds !== original.hostCpuDurationSeconds ||
+        form.hostDiskEnabled !== original.hostDiskEnabled ||
+        form.hostDiskPercent !== original.hostDiskPercent ||
+        form.hostDiskDurationSeconds !== original.hostDiskDurationSeconds ||
         form.graceSeconds !== original.graceSeconds ||
         form.cooldownSeconds !== original.cooldownSeconds),
   );
@@ -252,7 +271,8 @@ export function ResourceGuardPanel() {
           <div>
             <CardTitle>Container thresholds</CardTitle>
             <p className="mt-0.5 text-[11px] text-muted">
-              A condition must persist for the whole duration before the guard acts. Short spikes are ignored.
+              Usage is judged over the whole duration window — it must stay high for most of the
+              window (or average over the threshold) before the guard acts. Short spikes are ignored.
             </p>
           </div>
           <Switch
@@ -326,7 +346,9 @@ export function ResourceGuardPanel() {
                 onChange={(event) => update("cpuThrottlePercent", Number(event.target.value) || 1)}
               />
               <p className="mt-1 text-[10.5px] text-faint">
-                The container keeps running with a temporary CPU cap until its next deployment.
+                The container keeps running with a temporary CPU cap. If usage stays above the
+                threshold for another full window the container is stopped; if it calms down, the
+                saved CPU limit is restored automatically.
               </p>
             </div>
           )}
@@ -432,6 +454,94 @@ export function ResourceGuardPanel() {
 
       <Card>
         <CardHeader>
+          <div>
+            <CardTitle>Host CPU emergency</CardTitle>
+            <p className="mt-0.5 text-[11px] text-muted">
+              When the whole machine's CPU stays saturated, stop the largest protected CPU consumer
+              on that server. Only fires when one application clearly dominates the host CPU.
+            </p>
+          </div>
+          <Switch
+            checked={form.hostCpuEnabled}
+            aria-label="Enable host CPU emergency protection"
+            onChange={() => update("hostCpuEnabled", !form.hostCpuEnabled)}
+          />
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="guard-host-cpu-percent">Host CPU threshold (%)</Label>
+            <Input
+              id="guard-host-cpu-percent"
+              type="number"
+              min={1}
+              max={100}
+              value={form.hostCpuPercent}
+              disabled={!form.hostCpuEnabled}
+              onChange={(event) => update("hostCpuPercent", Number(event.target.value) || 1)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="guard-host-cpu-duration">Sustained for (minutes)</Label>
+            <Input
+              id="guard-host-cpu-duration"
+              type="number"
+              min={1}
+              value={minutes(form.hostCpuDurationSeconds)}
+              disabled={!form.hostCpuEnabled}
+              onChange={(event) =>
+                update("hostCpuDurationSeconds", Math.max(1, Number(event.target.value) || 1) * 60)
+              }
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Host disk emergency</CardTitle>
+            <p className="mt-0.5 text-[11px] text-muted">
+              When the disk stays nearly full, stop the workload writing to it hardest (measured
+              from block-I/O rates). Covers applications, databases, services and the build sandbox.
+            </p>
+          </div>
+          <Switch
+            checked={form.hostDiskEnabled}
+            aria-label="Enable host disk emergency protection"
+            onChange={() => update("hostDiskEnabled", !form.hostDiskEnabled)}
+          />
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="guard-host-disk-percent">Host disk threshold (% full)</Label>
+            <Input
+              id="guard-host-disk-percent"
+              type="number"
+              min={1}
+              max={100}
+              value={form.hostDiskPercent}
+              disabled={!form.hostDiskEnabled}
+              onChange={(event) => update("hostDiskPercent", Number(event.target.value) || 1)}
+            />
+          </div>
+          <div>
+            <Label htmlFor="guard-host-disk-duration">Sustained for (minutes)</Label>
+            <Input
+              id="guard-host-disk-duration"
+              type="number"
+              min={1}
+              value={minutes(form.hostDiskDurationSeconds)}
+              disabled={!form.hostDiskEnabled}
+              onChange={(event) =>
+                update("hostDiskDurationSeconds", Math.max(1, Number(event.target.value) || 1) * 60)
+              }
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
           <CardTitle>Safety windows</CardTitle>
         </CardHeader>
         <CardContent className="grid gap-3 sm:grid-cols-2">
@@ -470,8 +580,13 @@ export function ResourceGuardPanel() {
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-[10.5px] text-faint">
-          The guard samples every 30 seconds. It never targets the panel, proxy, build sandbox, databases or services.
-          Compose stacks are managed as a stack and are not individually guarded yet.
+          The guard samples every 10 seconds and judges whole windows: usage must stay high for most
+          of the window (or average over the threshold) before it acts, so brief spikes are ignored
+          but a project burning CPU/memory for a long stretch is caught even if it oscillates.
+          Steady memory growth heading for the limit is stopped early, and at 98% host CPU/memory
+          it acts within 30 seconds. Applications, databases and compose services (whole stacks)
+          get sustained CPU/memory protection; the build sandbox joins host emergencies and its own
+          memory ceiling. It never targets the panel or the proxy.
         </p>
         <div className="flex items-center gap-2">
           {dirty && <span className="text-[11px] font-medium text-warn">Unsaved changes</span>}

@@ -36,8 +36,12 @@ Meghify (Go + SQLite)       ~16 MB           ~0%             1
   Terminal page, with a keepalive connection, reconnect, themes and font
   controls (admins).
 - **Protect the host** with per-application CPU and memory limits plus a
-  resource guard that throttles or stops application containers after sustained
-  pressure (admins).
+  resource guard that watches applications, databases, compose services and
+  the build sandbox on every server: sustained-window detection with
+  throttle→stop escalation and automatic limit restore, memory-leak
+  projection, and host memory/CPU/disk emergencies — including a 98%/30s
+  fast path — that stop the single worst offender before it can take the
+  VPS or other projects down (admins).
 - **Scan for and remove malware on the host** — a signature/heuristic sweep
   (miners, reverse shells, persistence, rogue accounts, suspicious files)
   whose conclusive findings can be removed from the panel: processes killed,
@@ -234,6 +238,7 @@ Full details live in the docs folder:
 | [docs/github-apps.md](docs/github-apps.md) | connecting GitHub: creating the app from the panel, installations, repository pickers, push-to-deploy webhooks |
 | [docs/deployments.md](docs/deployments.md) | the build pipeline, the isolated build sandbox, build packs, deployment history and logs |
 | [docs/malware-removal.md](docs/malware-removal.md) | host malware scan, quarantine-first removal, the automatic-removal policy and its safety guards |
+| [docs/resource-guard.md](docs/resource-guard.md) | resource protection: sustained detection windows, throttle→stop escalation, leak projection, host emergencies and workload coverage |
 | [docs/update-versions/](docs/update-versions/) | release-by-release update logs — what changed and how to upgrade |
 
 ---
@@ -266,7 +271,7 @@ on `:5173` and proxies `/api` and the SSE stream to the Go panel on `:8080`.
 | `GET` `/api/nodes/{id}/containers/{containerId}/terminal` | Container shell (WebSocket, admin) |
 | `GET/PUT` `/api/docker/cleanup` | Docker cleanup schedule and options (admin) |
 | `GET` `/api/docker/cleanup/history` | Recent cleanup executions (admin) |
-| `GET/PUT` `/api/resource-guard/settings` | Panel-wide CPU/memory protection policy (admin) |
+| `GET/PUT` `/api/resource-guard/settings` | Panel-wide resource protection policy incl. host emergencies (admin) |
 | `GET` `/api/resource-guard/events` | Resource-guard action history (admin) |
 | `POST` `/api/malware/scans` | Start a host malware scan (admin) |
 | `POST` `/api/malware/scans/{id}/remediate` | Remove malware from a scan (`all`/`selected`/`auto`, optional `dryRun`) (admin) |

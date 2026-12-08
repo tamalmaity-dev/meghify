@@ -178,11 +178,14 @@ type ContainerInfo struct {
 // ContainerUsage is one resource sample for a container. CPUPercent is a
 // percentage of total host CPU capacity (0-100), so it is directly comparable
 // to a host threshold. MemoryBytes is the working set with reclaimable page
-// cache removed where the kernel exposes it.
+// cache removed where the kernel exposes it. WriteBytes is the container's
+// cumulative block-IO write total since it started; rates are derived from
+// consecutive samples.
 type ContainerUsage struct {
 	CPUPercent  float64
 	MemoryBytes int64
 	MemoryLimit int64
+	WriteBytes  uint64
 }
 
 // CreateContainer creates a container without starting it.
@@ -391,6 +394,12 @@ func usageFromStats(stats *container.StatsResponse) *ContainerUsage {
 	}
 	if usage.MemoryBytes < 0 {
 		usage.MemoryBytes = 0
+	}
+
+	for _, entry := range stats.BlkioStats.IoServiceBytesRecursive {
+		if entry.Op == "Write" {
+			usage.WriteBytes += entry.Value
+		}
 	}
 
 	var cpuDelta, systemDelta uint64

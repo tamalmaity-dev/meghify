@@ -21,6 +21,12 @@ func TestResourceGuardSettingsRoundTrip(t *testing.T) {
 		settings.CPUThrottlePercent != 25 || settings.GraceSeconds != 60 {
 		t.Fatalf("unexpected defaults: %+v", settings)
 	}
+	if !settings.HostCPUEnabled || settings.HostCPUPercent != 90 || settings.HostCPUDurationSecs != 120 {
+		t.Fatalf("unexpected host CPU defaults: %+v", settings)
+	}
+	if !settings.HostDiskEnabled || settings.HostDiskPercent != 95 || settings.HostDiskDurationSecs != 60 {
+		t.Fatalf("unexpected host disk defaults: %+v", settings)
+	}
 
 	settings.Enabled = false
 	settings.CPUAction = db.GuardActionStop
@@ -28,6 +34,10 @@ func TestResourceGuardSettingsRoundTrip(t *testing.T) {
 	settings.CPUThrottlePercent = 40
 	settings.MemoryPercent = 80
 	settings.HostMemoryPercent = 92
+	settings.HostCPUPercent = 88
+	settings.HostCPUDurationSecs = 180
+	settings.HostDiskPercent = 93
+	settings.HostDiskDurationSecs = 45
 	settings.GraceSeconds = 120
 	settings.CooldownSeconds = 60
 	if err := store.ResourceGuard.SaveSettings(ctx, settings); err != nil {
@@ -41,6 +51,8 @@ func TestResourceGuardSettingsRoundTrip(t *testing.T) {
 	if loaded.Enabled || loaded.CPUAction != db.GuardActionStop ||
 		loaded.CPUPercent != 75 || loaded.CPUThrottlePercent != 40 ||
 		loaded.MemoryPercent != 80 || loaded.HostMemoryPercent != 92 ||
+		loaded.HostCPUPercent != 88 || loaded.HostCPUDurationSecs != 180 ||
+		loaded.HostDiskPercent != 93 || loaded.HostDiskDurationSecs != 45 ||
 		loaded.GraceSeconds != 120 || loaded.CooldownSeconds != 60 {
 		t.Fatalf("round trip mismatch: %+v", loaded)
 	}

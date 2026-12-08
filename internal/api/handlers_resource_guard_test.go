@@ -25,6 +25,10 @@ func TestValidateResourceGuardSettings(t *testing.T) {
 		{"zero cpu duration", func(s *db.ResourceGuardSettings) { s.CPUDurationSeconds = 1 }},
 		{"memory throttle unsupported", func(s *db.ResourceGuardSettings) { s.MemoryAction = db.GuardActionThrottle }},
 		{"memory threshold out of range", func(s *db.ResourceGuardSettings) { s.MemoryPercent = 101 }},
+		{"host cpu threshold out of range", func(s *db.ResourceGuardSettings) { s.HostCPUPercent = 101 }},
+		{"host cpu duration out of range", func(s *db.ResourceGuardSettings) { s.HostCPUDurationSecs = 90000 }},
+		{"host disk threshold out of range", func(s *db.ResourceGuardSettings) { s.HostDiskPercent = 101 }},
+		{"host disk duration out of range", func(s *db.ResourceGuardSettings) { s.HostDiskDurationSecs = 90000 }},
 		{"negative grace", func(s *db.ResourceGuardSettings) { s.GraceSeconds = -1 }},
 	}
 	for _, tc := range cases {

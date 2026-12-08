@@ -77,6 +77,18 @@ func validateResourceGuardSettings(settings *db.ResourceGuardSettings) error {
 	if settings.HostMemoryDurationSecs == 0 {
 		settings.HostMemoryDurationSecs = defaults.HostMemoryDurationSecs
 	}
+	if settings.HostCPUPercent == 0 {
+		settings.HostCPUPercent = defaults.HostCPUPercent
+	}
+	if settings.HostCPUDurationSecs == 0 {
+		settings.HostCPUDurationSecs = defaults.HostCPUDurationSecs
+	}
+	if settings.HostDiskPercent == 0 {
+		settings.HostDiskPercent = defaults.HostDiskPercent
+	}
+	if settings.HostDiskDurationSecs == 0 {
+		settings.HostDiskDurationSecs = defaults.HostDiskDurationSecs
+	}
 
 	if settings.CPUPercent < 1 || settings.CPUPercent > 100 {
 		return fmt.Errorf("CPU threshold must be between 1 and 100 percent")
@@ -112,6 +124,18 @@ func validateResourceGuardSettings(settings *db.ResourceGuardSettings) error {
 	}
 	if settings.HostMemoryDurationSecs < 10 || settings.HostMemoryDurationSecs > 86400 {
 		return fmt.Errorf("host memory duration must be between 10 seconds and 24 hours")
+	}
+	if settings.HostCPUPercent < 1 || settings.HostCPUPercent > 100 {
+		return fmt.Errorf("host CPU threshold must be between 1 and 100 percent")
+	}
+	if settings.HostCPUDurationSecs < 10 || settings.HostCPUDurationSecs > 86400 {
+		return fmt.Errorf("host CPU duration must be between 10 seconds and 24 hours")
+	}
+	if settings.HostDiskPercent < 1 || settings.HostDiskPercent > 100 {
+		return fmt.Errorf("host disk threshold must be between 1 and 100 percent")
+	}
+	if settings.HostDiskDurationSecs < 10 || settings.HostDiskDurationSecs > 86400 {
+		return fmt.Errorf("host disk duration must be between 10 seconds and 24 hours")
 	}
 	if settings.GraceSeconds < 0 || settings.GraceSeconds > 86400 {
 		return fmt.Errorf("start grace period must be between 0 and 24 hours")

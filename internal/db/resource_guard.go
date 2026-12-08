@@ -15,10 +15,25 @@ const (
 	GuardActionNotify   = "notify"
 	GuardActionThrottle = "throttle"
 	GuardActionStop     = "stop"
+	// GuardActionRestore is recorded when a throttled container calms down
+	// and its saved CPU limit is put back.
+	GuardActionRestore = "restore"
 
 	GuardMetricCPU        = "cpu"
 	GuardMetricMemory     = "memory"
 	GuardMetricHostMemory = "host_memory"
+	GuardMetricHostCPU    = "host_cpu"
+	GuardMetricHostDisk   = "host_disk"
+
+	// Workload kinds recorded on events.
+	GuardWorkloadApplication = "application"
+	GuardWorkloadDatabase    = "database"
+	GuardWorkloadService     = "service"
+	GuardWorkloadSandbox     = "sandbox"
+	// GuardMetricMemoryGrowth is a leak-trend detection: steady memory
+	// growth projected to reach the limit soon, acted on before the
+	// percentage threshold itself is crossed.
+	GuardMetricMemoryGrowth = "memory_growth"
 
 	GuardStatusSuccess = "success"
 	GuardStatusFailed  = "failed"
@@ -41,6 +56,12 @@ type ResourceGuardSettings struct {
 	HostMemoryEnabled      bool      `json:"hostMemoryEnabled"`
 	HostMemoryPercent      int       `json:"hostMemoryPercent"`
 	HostMemoryDurationSecs int       `json:"hostMemoryDurationSeconds"`
+	HostCPUEnabled         bool      `json:"hostCpuEnabled"`
+	HostCPUPercent         int       `json:"hostCpuPercent"`
+	HostCPUDurationSecs    int       `json:"hostCpuDurationSeconds"`
+	HostDiskEnabled        bool      `json:"hostDiskEnabled"`
+	HostDiskPercent        int       `json:"hostDiskPercent"`
+	HostDiskDurationSecs   int       `json:"hostDiskDurationSeconds"`
 	GraceSeconds           int       `json:"graceSeconds"`
 	CooldownSeconds        int       `json:"cooldownSeconds"`
 	UpdatedAt              time.Time `json:"updatedAt"`
@@ -72,6 +93,12 @@ func DefaultResourceGuardSettings() ResourceGuardSettings {
 		HostMemoryEnabled:      true,
 		HostMemoryPercent:      90,
 		HostMemoryDurationSecs: 120,
+		HostCPUEnabled:         true,
+		HostCPUPercent:         90,
+		HostCPUDurationSecs:    120,
+		HostDiskEnabled:        true,
+		HostDiskPercent:        95,
+		HostDiskDurationSecs:   60,
 		// Act soon after a container (re)starts instead of waiting five minutes.
 		GraceSeconds:    60,
 		CooldownSeconds: 900,
@@ -81,23 +108,26 @@ func DefaultResourceGuardSettings() ResourceGuardSettings {
 // ResourceGuardEvent is one decision or attempted action, shown in the server
 // page and application runtime card.
 type ResourceGuardEvent struct {
-	ID               string    `json:"id"`
-	ApplicationID    string    `json:"applicationId"`
-	ApplicationName  string    `json:"applicationName"`
-	NodeID           string    `json:"nodeId"`
-	ContainerID      string    `json:"containerId"`
-	ContainerName    string    `json:"containerName"`
-	Metric           string    `json:"metric"`
-	Action           string    `json:"action"`
-	Status           string    `json:"status"`
-	ObservedPercent  float64   `json:"observedPercent"`
-	ThresholdPercent int       `json:"thresholdPercent"`
-	DurationSeconds  int       `json:"durationSeconds"`
-	UsageBytes       int64     `json:"usageBytes,omitempty"`
-	LimitBytes       int64     `json:"limitBytes,omitempty"`
-	Message          string    `json:"message"`
-	Error            string    `json:"error,omitempty"`
-	CreatedAt        time.Time `json:"createdAt"`
+	ID               string  `json:"id"`
+	ApplicationID    string  `json:"applicationId"`
+	ApplicationName  string  `json:"applicationName"`
+	NodeID           string  `json:"nodeId"`
+	ContainerID      string  `json:"containerId"`
+	ContainerName    string  `json:"containerName"`
+	Metric           string  `json:"metric"`
+	Action           string  `json:"action"`
+	Status           string  `json:"status"`
+	ObservedPercent  float64 `json:"observedPercent"`
+	ThresholdPercent int     `json:"thresholdPercent"`
+	DurationSeconds  int     `json:"durationSeconds"`
+	UsageBytes       int64   `json:"usageBytes,omitempty"`
+	LimitBytes       int64   `json:"limitBytes,omitempty"`
+	// WorkloadKind is application|database|service|sandbox. ApplicationID
+	// holds the workload record id for every kind.
+	WorkloadKind string    `json:"workloadKind,omitempty"`
+	Message      string    `json:"message"`
+	Error        string    `json:"error,omitempty"`
+	CreatedAt    time.Time `json:"createdAt"`
 }
 
 // ResourceGuardRepo persists the singleton guard policy and its action history.
@@ -115,14 +145,18 @@ func (r *ResourceGuardRepo) Settings(ctx context.Context) (*ResourceGuardSetting
 		    (id, enabled, cpu_enabled, cpu_percent, cpu_duration_seconds, cpu_action,
 		     cpu_throttle_percent, memory_enabled, memory_percent,
 		     memory_duration_seconds, memory_action, host_memory_enabled,
-		     host_memory_percent, host_memory_duration_seconds, grace_seconds,
+		     host_memory_percent, host_memory_duration_seconds, host_cpu_enabled,
+		     host_cpu_percent, host_cpu_duration_seconds, host_disk_enabled,
+		     host_disk_percent, host_disk_duration_seconds, grace_seconds,
 		     cooldown_seconds, updated_at)
-		 VALUES ('panel', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		 VALUES ('panel', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT (id) DO NOTHING`,
 		d.Enabled, d.CPUEnabled, d.CPUPercent, d.CPUDurationSeconds, d.CPUAction,
 		d.CPUThrottlePercent, d.MemoryEnabled, d.MemoryPercent,
 		d.MemoryDurationSeconds, d.MemoryAction, d.HostMemoryEnabled,
-		d.HostMemoryPercent, d.HostMemoryDurationSecs, d.GraceSeconds,
+		d.HostMemoryPercent, d.HostMemoryDurationSecs, d.HostCPUEnabled,
+		d.HostCPUPercent, d.HostCPUDurationSecs, d.HostDiskEnabled,
+		d.HostDiskPercent, d.HostDiskDurationSecs, d.GraceSeconds,
 		d.CooldownSeconds, now); err != nil {
 		return nil, fmt.Errorf("ensure resource guard settings: %w", err)
 	}
@@ -133,13 +167,17 @@ func (r *ResourceGuardRepo) Settings(ctx context.Context) (*ResourceGuardSetting
 		`SELECT enabled, cpu_enabled, cpu_percent, cpu_duration_seconds, cpu_action,
 		        cpu_throttle_percent, memory_enabled, memory_percent,
 		        memory_duration_seconds, memory_action, host_memory_enabled,
-		        host_memory_percent, host_memory_duration_seconds, grace_seconds,
+		        host_memory_percent, host_memory_duration_seconds, host_cpu_enabled,
+		        host_cpu_percent, host_cpu_duration_seconds, host_disk_enabled,
+		        host_disk_percent, host_disk_duration_seconds, grace_seconds,
 		        cooldown_seconds, updated_at
 		   FROM resource_guard_settings WHERE id = 'panel'`).
 		Scan(&s.Enabled, &s.CPUEnabled, &s.CPUPercent, &s.CPUDurationSeconds,
 			&s.CPUAction, &s.CPUThrottlePercent, &s.MemoryEnabled, &s.MemoryPercent,
 			&s.MemoryDurationSeconds, &s.MemoryAction, &s.HostMemoryEnabled,
-			&s.HostMemoryPercent, &s.HostMemoryDurationSecs, &s.GraceSeconds,
+			&s.HostMemoryPercent, &s.HostMemoryDurationSecs, &s.HostCPUEnabled,
+			&s.HostCPUPercent, &s.HostCPUDurationSecs, &s.HostDiskEnabled,
+			&s.HostDiskPercent, &s.HostDiskDurationSecs, &s.GraceSeconds,
 			&s.CooldownSeconds, &updated)
 	if err != nil {
 		return nil, fmt.Errorf("read resource guard settings: %w", err)
@@ -165,13 +203,18 @@ func (r *ResourceGuardRepo) SaveSettings(ctx context.Context, s *ResourceGuardSe
 		        cpu_action = ?, cpu_throttle_percent = ?, memory_enabled = ?,
 		        memory_percent = ?, memory_duration_seconds = ?, memory_action = ?,
 		        host_memory_enabled = ?, host_memory_percent = ?,
-		        host_memory_duration_seconds = ?, grace_seconds = ?,
-		        cooldown_seconds = ?, updated_at = ?
+		        host_memory_duration_seconds = ?, host_cpu_enabled = ?,
+		        host_cpu_percent = ?, host_cpu_duration_seconds = ?,
+		        host_disk_enabled = ?, host_disk_percent = ?,
+		        host_disk_duration_seconds = ?,
+		        grace_seconds = ?, cooldown_seconds = ?, updated_at = ?
 		  WHERE id = 'panel'`,
 		s.Enabled, s.CPUEnabled, s.CPUPercent, s.CPUDurationSeconds, s.CPUAction,
 		s.CPUThrottlePercent, s.MemoryEnabled, s.MemoryPercent,
 		s.MemoryDurationSeconds, s.MemoryAction, s.HostMemoryEnabled,
-		s.HostMemoryPercent, s.HostMemoryDurationSecs, s.GraceSeconds,
+		s.HostMemoryPercent, s.HostMemoryDurationSecs, s.HostCPUEnabled,
+		s.HostCPUPercent, s.HostCPUDurationSecs, s.HostDiskEnabled,
+		s.HostDiskPercent, s.HostDiskDurationSecs, s.GraceSeconds,
 		s.CooldownSeconds, now)
 	if err != nil {
 		return fmt.Errorf("save resource guard settings: %w", err)
@@ -188,18 +231,21 @@ func (r *ResourceGuardRepo) AddEvent(ctx context.Context, event *ResourceGuardEv
 	if event == nil {
 		return errors.New("resource guard event is required")
 	}
+	if event.WorkloadKind == "" {
+		event.WorkloadKind = GuardWorkloadApplication
+	}
 	_, err := r.db.ExecContext(ctx,
 		`INSERT INTO resource_guard_events
 		    (id, application_id, application_name, node_id, container_id,
 		     container_name, metric, action, status, observed_percent,
 		     threshold_percent, duration_seconds, usage_bytes, limit_bytes,
-		     message, error, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		     workload_kind, message, error, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		event.ID, event.ApplicationID, event.ApplicationName, event.NodeID,
 		event.ContainerID, event.ContainerName, event.Metric, event.Action,
 		event.Status, event.ObservedPercent, event.ThresholdPercent,
 		event.DurationSeconds, event.UsageBytes, event.LimitBytes,
-		event.Message, event.Error, Text(event.CreatedAt))
+		event.WorkloadKind, event.Message, event.Error, Text(event.CreatedAt))
 	if err != nil {
 		return fmt.Errorf("insert resource guard event: %w", err)
 	}
@@ -214,7 +260,7 @@ func (r *ResourceGuardRepo) Events(ctx context.Context, appID string, limit int)
 	query := `SELECT id, application_id, application_name, node_id, container_id,
 	                 container_name, metric, action, status, observed_percent,
 	                 threshold_percent, duration_seconds, usage_bytes, limit_bytes,
-	                 message, error, created_at
+	                 workload_kind, message, error, created_at
 	            FROM resource_guard_events`
 	args := make([]any, 0, 2)
 	if strings.TrimSpace(appID) != "" {
@@ -238,7 +284,8 @@ func (r *ResourceGuardRepo) Events(ctx context.Context, appID string, limit int)
 			&event.NodeID, &event.ContainerID, &event.ContainerName, &event.Metric,
 			&event.Action, &event.Status, &event.ObservedPercent,
 			&event.ThresholdPercent, &event.DurationSeconds, &event.UsageBytes,
-			&event.LimitBytes, &event.Message, &event.Error, &created); err != nil {
+			&event.LimitBytes, &event.WorkloadKind, &event.Message,
+			&event.Error, &created); err != nil {
 			return nil, err
 		}
 		event.CreatedAt = Parse(created)

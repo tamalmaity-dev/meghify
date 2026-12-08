@@ -551,8 +551,8 @@ export interface DockerCleanupRun {
   error?: string;
 }
 
-export type ResourceGuardAction = "notify" | "throttle" | "stop";
-export type ResourceGuardMetric = "cpu" | "memory" | "host_memory";
+export type ResourceGuardAction = "notify" | "throttle" | "stop" | "restore";
+export type ResourceGuardMetric = "cpu" | "memory" | "memory_growth" | "host_memory" | "host_cpu" | "host_disk";
 
 /** Panel-wide protection policy; per-app overrides live on Application. */
 export interface ResourceGuardSettings {
@@ -569,6 +569,12 @@ export interface ResourceGuardSettings {
   hostMemoryEnabled: boolean;
   hostMemoryPercent: number;
   hostMemoryDurationSeconds: number;
+  hostCpuEnabled: boolean;
+  hostCpuPercent: number;
+  hostCpuDurationSeconds: number;
+  hostDiskEnabled: boolean;
+  hostDiskPercent: number;
+  hostDiskDurationSeconds: number;
   graceSeconds: number;
   cooldownSeconds: number;
   updatedAt: string;
@@ -578,6 +584,7 @@ export interface ResourceGuardEvent {
   id: string;
   applicationId: string;
   applicationName: string;
+  workloadKind?: string;
   nodeId: string;
   containerId: string;
   containerName: string;
