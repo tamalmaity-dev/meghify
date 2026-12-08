@@ -312,14 +312,27 @@ func (s *Server) generateDKIM(w http.ResponseWriter, r *http.Request) {
 		mapError(w, err)
 		return
 	}
-	ipv4 := s.instanceSettingsSnapshot(r.Context()).PublicIPv4
+	snapshot := s.instanceSettingsSnapshot(r.Context())
+	ipv4 := snapshot.PublicIPv4
 	if ipv4 == "" {
 		ipv4 = s.panelIPv4(r.Context())
 	}
-	spf := "v=spf1 -all"
-	if ipv4 != "" {
-		spf = fmt.Sprintf("v=spf1 ip4:%s -all", ipv4)
+	ipv6 := snapshot.PublicIPv6
+	if ipv6 == "" {
+		ipv6 = fetchPublicIP(r.Context(), publicIPv6EchoURLs, true)
 	}
+	// SPF must cover whichever family the server actually connects from —
+	// Go's dialer prefers IPv6 when available, and an ip4-only record
+	// fails SPF for those deliveries at Gmail (550 5.7.26).
+	spfParts := []string{"v=spf1"}
+	if ipv4 != "" {
+		spfParts = append(spfParts, "ip4:"+ipv4)
+	}
+	if ipv6 != "" {
+		spfParts = append(spfParts, "ip6:"+ipv6)
+	}
+	spfParts = append(spfParts, "-all")
+	spf := strings.Join(spfParts, " ")
 	s.audit(r.Context(), r, "email.dkim.generate", "email_settings", "panel", map[string]any{
 		"domain": domain, "selector": selector,
 	})

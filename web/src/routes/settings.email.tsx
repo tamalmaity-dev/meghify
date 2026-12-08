@@ -459,7 +459,7 @@ function EmailPage() {
                   label={`SPF TXT record · ${dkimRecord?.spfName ?? form.directDomain}`}
                   value={
                     dkimRecord?.spfValue ??
-                    `v=spf1 ${instance.data?.publicIpv4 ? `ip4:${instance.data.publicIpv4} ` : ""}-all`
+                    `v=spf1${instance.data?.publicIpv4 ? ` ip4:${instance.data.publicIpv4}` : ""}${instance.data?.publicIpv6 ? ` ip6:${instance.data.publicIpv6}` : ""} -all`
                   }
                 />
                 <p className="text-[11px] text-faint">

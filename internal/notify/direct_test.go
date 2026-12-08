@@ -37,46 +37,75 @@ func generateKey(t *testing.T) *rsa.PrivateKey {
 }
 
 // verifyDKIM checks a captured message's DKIM-Signature against the public
-// key, recomputing both hashes from the wire format independently.
+// key. Canonicalization here is re-implemented from RFC 6376 relaxed mode
+// (not calling the production helpers) so a divergence between signer and
+// a real-world verifier is caught instead of mirrored.
 func verifyDKIM(t *testing.T, pub *rsa.PublicKey, raw string) {
 	t.Helper()
 	head, body, found := strings.Cut(raw, "\r\n\r\n")
 	if !found {
 		t.Fatalf("message has no header/body separator:\n%s", raw)
 	}
+	relaxedValue := func(v string) string {
+		return strings.TrimSpace(regexp.MustCompile(`[ \t]+`).ReplaceAllString(v, " "))
+	}
+	relaxedHeader := func(name, value string) string {
+		return strings.ToLower(strings.TrimSpace(name)) + ":" + relaxedValue(value)
+	}
+	relaxedBody := func(b string) string {
+		b = strings.ReplaceAll(b, "\r\n", "\n")
+		lines := strings.Split(b, "\n")
+		for i, line := range lines {
+			lines[i] = strings.TrimRight(regexp.MustCompile(`[ \t]+`).ReplaceAllString(line, " "), " ")
+		}
+		for len(lines) > 0 && lines[len(lines)-1] == "" {
+			lines = lines[:len(lines)-1]
+		}
+		if len(lines) == 0 {
+			return ""
+		}
+		return strings.Join(lines, "\r\n") + "\r\n"
+	}
+
 	lines := strings.Split(head, "\r\n")
-	var dkimValue string
-	var signedHeaders [][2]string
+	var dkimRawValue string
+	headerByName := map[string]string{}
+	var emittedOrder []string
 	for _, line := range lines {
 		name, value, _ := strings.Cut(line, ":")
-		if strings.EqualFold(name, "DKIM-Signature") {
-			dkimValue = strings.TrimSpace(value)
-			continue
+		key := strings.ToLower(strings.TrimSpace(name))
+		headerByName[key] = strings.TrimSpace(value)
+		emittedOrder = append(emittedOrder, key)
+		if key == "dkim-signature" {
+			dkimRawValue = strings.TrimSpace(value)
 		}
-		signedHeaders = append(signedHeaders, [2]string{name, strings.TrimSpace(value)})
 	}
-	if dkimValue == "" {
+	if dkimRawValue == "" {
 		t.Fatal("no DKIM-Signature header")
 	}
 	fields := map[string]string{}
-	for _, part := range strings.Split(dkimValue, ";") {
+	for _, part := range strings.Split(dkimRawValue, ";") {
 		k, v, _ := strings.Cut(strings.TrimSpace(part), "=")
 		fields[strings.TrimSpace(k)] = strings.TrimSpace(v)
 	}
-	// Body hash.
-	bodyHash := sha256.Sum256([]byte(canonicalBody(body)))
+	bodyHash := sha256.Sum256([]byte(relaxedBody(body)))
 	if fields["bh"] != base64.StdEncoding.EncodeToString(bodyHash[:]) {
 		t.Fatalf("bh mismatch: got %s want %s (body %q)", fields["bh"], base64.StdEncoding.EncodeToString(bodyHash[:]), body)
 	}
-	// Signature over canonicalized headers + DKIM header with empty b=.
 	var input strings.Builder
-	for _, h := range signedHeaders {
-		input.WriteString(canonicalHeader(h[0], h[1]) + "\r\n")
+	for _, name := range strings.Split(fields["h"], ":") {
+		name = strings.ToLower(strings.TrimSpace(name))
+		value, ok := headerByName[name]
+		if !ok {
+			t.Fatalf("signed header %q not present in message", name)
+		}
+		input.WriteString(relaxedHeader(name, value) + "\r\n")
 	}
-	emptyB := fields["v"] // placeholder to keep compiler honest about unused guard below
-	_ = emptyB
-	dkimCanon := "dkim-signature:" + canonicalDKIMValue(fields)
-	input.WriteString(dkimCanon)
+	// DKIM-Signature with empty b=, canonicalized.
+	dkimNoSig := regexp.MustCompile(`b=[^;]*$`).ReplaceAllString(dkimRawValue, "b=")
+	// The emitted value may have no trailing semicolon after b=...; above
+	// covers the emitted form. Also handle "b=<sig>" followed by ";".
+	input.WriteString(relaxedHeader("DKIM-Signature", dkimNoSig))
 	sig, err := base64.StdEncoding.DecodeString(fields["b"])
 	if err != nil {
 		t.Fatal(err)
@@ -85,26 +114,7 @@ func verifyDKIM(t *testing.T, pub *rsa.PublicKey, raw string) {
 	if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, digest[:], sig); err != nil {
 		t.Fatalf("DKIM signature does not verify: %v\nsigning input:\n%s", err, input.String())
 	}
-}
-
-// canonicalDKIMValue rebuilds the DKIM-Signature value with an empty b= in
-// canonical (relaxed) form from parsed fields.
-func canonicalDKIMValue(fields map[string]string) string {
-	parts := []string{
-		"v=" + fields["v"],
-		"a=" + fields["a"],
-		"c=" + fields["c"],
-		"d=" + fields["d"],
-		"s=" + fields["s"],
-		"h=" + fields["h"],
-		"bh=" + fields["bh"],
-		"b=",
-	}
-	return canonicalHeaderValue(strings.Join(parts, "; "))
-}
-
-func canonicalHeaderValue(v string) string {
-	return strings.Join(strings.Fields(v), " ")
+	_ = emittedOrder
 }
 
 func TestDKIMSignAndVerify(t *testing.T) {
@@ -114,7 +124,7 @@ func TestDKIMSignAndVerify(t *testing.T) {
 		FromAddress: "panel@sender.example", FromName: "Meghify",
 	}
 	cfg.DKIMPrivatePEM = pemEncodePrivate(t, key)
-	msg := Message{Subject: "Deploy failed", Body: "line one\nline two  \n\n"}
+	msg := Message{Subject: "Deploy failed", Body: "line  one\n\tindented\tline  \n\n"}
 	raw, err := buildDirectMessage(cfg, "ops@dest.example", msg)
 	if err != nil {
 		t.Fatal(err)

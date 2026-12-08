@@ -112,15 +112,17 @@ func parseDKIMPrivateKey(pemText string) (*rsa.PrivateKey, error) {
 	return key, nil
 }
 
-// canonicalBody applies DKIM relaxed body canonicalization: normalize to
-// CRLF, strip trailing whitespace per line, and collapse trailing empty
-// lines so the body ends with exactly one CRLF (empty body stays empty).
+// canonicalBody applies DKIM relaxed body canonicalization (RFC 6376
+// 3.4.4): normalize to CRLF, reduce every run of WSP within a line to a
+// single space, strip trailing WSP per line, ignore empty lines at the
+// end, and end with exactly one CRLF (empty body stays empty). The wire
+// body is this canonical form, so our bh= matches any verifier's.
 func canonicalBody(body string) string {
 	body = strings.ReplaceAll(body, "\r\n", "\n")
 	body = strings.ReplaceAll(body, "\r", "\n")
 	lines := strings.Split(body, "\n")
 	for i := range lines {
-		lines[i] = strings.TrimRight(lines[i], " \t")
+		lines[i] = collapseWSP(lines[i])
 	}
 	for len(lines) > 0 && lines[len(lines)-1] == "" {
 		lines = lines[:len(lines)-1]
@@ -129,6 +131,25 @@ func canonicalBody(body string) string {
 		return ""
 	}
 	return strings.Join(lines, "\r\n") + "\r\n"
+}
+
+// collapseWSP reduces every run of space/tab to a single space and strips
+// trailing WSP (DKIM relaxed canonicalization for one line).
+func collapseWSP(line string) string {
+	var b strings.Builder
+	inWSP := false
+	for _, r := range line {
+		if r == ' ' || r == '\t' {
+			if !inWSP {
+				b.WriteByte(' ')
+				inWSP = true
+			}
+			continue
+		}
+		inWSP = false
+		b.WriteRune(r)
+	}
+	return strings.TrimRight(b.String(), " ")
 }
 
 func canonicalHeader(name, value string) string {
