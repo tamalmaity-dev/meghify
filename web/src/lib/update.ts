@@ -11,9 +11,13 @@ import type { UpdateProgress, UpdateStatus } from "@/lib/types";
  * request per tab per interval — React Query dedupes them into one.
  *
  * An update *session* (started from the panel) is persisted in
- * localStorage so the progress view survives navigation and the panel's
- * own restart reload. CLI-started updates (`meghify update` in a shell)
- * are picked up from the progress snapshot instead.
+ * localStorage so the progress view survives navigation. Completion is
+ * detected by the running version *equalling the target version* — never
+ * by "version changed" — and the UI never auto-reloads: a finished update
+ * shows a dismissible success banner with a manual Refresh button. (The
+ * previous auto-reload-on-any-version-change looped forever while the CLI
+ * progress file still said "healthcheck": every reload re-derived the
+ * session from the active progress snapshot and reloaded again.)
  */
 
 export function useUpdateCheck() {
@@ -34,7 +38,12 @@ export async function refreshUpdateCheck(client: QueryClient) {
   return status;
 }
 
+export function normVersion(v: string | undefined | null): string {
+  return (v ?? "").trim().replace(/^v/i, "");
+}
+
 const SESSION_KEY = "meghify.update-session";
+const COMPLETED_KEY = "meghify.update-completed";
 const SESSION_EVENT = "meghify-update-session";
 const SESSION_TTL_MS = 15 * 60_000;
 
@@ -56,6 +65,10 @@ export function readUpdateSession(): UpdateSession | null {
   }
 }
 
+function dispatchSessionChanged() {
+  window.dispatchEvent(new Event(SESSION_EVENT));
+}
+
 export function beginUpdateSession(to: string, from: string) {
   try {
     window.localStorage.setItem(
@@ -65,7 +78,7 @@ export function beginUpdateSession(to: string, from: string) {
   } catch {
     // Private mode etc.: the in-page state still updates via the event.
   }
-  window.dispatchEvent(new Event(SESSION_EVENT));
+  dispatchSessionChanged();
 }
 
 export function clearUpdateSession() {
@@ -74,7 +87,33 @@ export function clearUpdateSession() {
   } catch {
     // ignore
   }
-  window.dispatchEvent(new Event(SESSION_EVENT));
+  dispatchSessionChanged();
+}
+
+export function readCompletedMarker(): string | null {
+  try {
+    return window.localStorage.getItem(COMPLETED_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setCompletedMarker(version: string) {
+  try {
+    window.localStorage.setItem(COMPLETED_KEY, version);
+  } catch {
+    // ignore
+  }
+  dispatchSessionChanged();
+}
+
+export function clearCompletedMarker() {
+  try {
+    window.localStorage.removeItem(COMPLETED_KEY);
+  } catch {
+    // ignore
+  }
+  dispatchSessionChanged();
 }
 
 export function useUpdateSession(): UpdateSession | null {
@@ -89,6 +128,20 @@ export function useUpdateSession(): UpdateSession | null {
     };
   }, []);
   return session;
+}
+
+function useCompletedMarker(): string | null {
+  const [marker, setMarker] = useState<string | null>(() => readCompletedMarker());
+  useEffect(() => {
+    const sync = () => setMarker(readCompletedMarker());
+    window.addEventListener("storage", sync);
+    window.addEventListener(SESSION_EVENT, sync);
+    return () => {
+      window.removeEventListener("storage", sync);
+      window.removeEventListener(SESSION_EVENT, sync);
+    };
+  }, []);
+  return marker;
 }
 
 /** The four phases shown while `meghify update` runs. */
@@ -147,8 +200,13 @@ export interface UpdateState {
   progress: UpdateProgress | null;
   /** A panel-started update is in flight but the panel isn't answering. */
   unreachable: boolean;
+  /** Target version while an update is genuinely in flight; null once done/failed. */
   updatingTo: string | null;
   updatingFrom: string | null;
+  /** The version the panel is now running after a completed update. */
+  completedTo: string | null;
+  /** Terminal failure snapshot while it's fresh. */
+  failed: UpdateProgress | null;
   stepIndex: number;
   /** 0-100, or -1 when unknown. */
   percent: number;
@@ -156,6 +214,7 @@ export interface UpdateState {
 
 export function useUpdateState(): UpdateState {
   const session = useUpdateSession();
+  const marker = useCompletedMarker();
   const progressQuery = useUpdateProgress(session !== null);
   const raw = progressQuery.data;
   const progress = raw && !raw.stale ? raw : null;
@@ -166,15 +225,40 @@ export function useUpdateState(): UpdateState {
     session && (cliActive || Date.now() - session.startedAt <= SESSION_TTL_MS)
       ? session
       : null;
-  const updatingTo = validSession?.to ?? (cliActive ? progress?.toVersion ?? null : null);
-  const updatingFrom = validSession?.from ?? progress?.fromVersion ?? null;
-  const unreachable = progressQuery.isError && validSession !== null;
+  const candidateTo = validSession?.to ?? (cliActive ? progress?.toVersion ?? null : null);
+  const candidateFrom = validSession?.from ?? progress?.fromVersion ?? null;
+
+  // Poll the running version while an update is in flight (or while a
+  // completion marker is showing) so completion is detected by equality
+  // with the target — this is the signal that terminates the state.
+  const versionQuery = useQuery({
+    queryKey: ["panel-version", candidateTo ?? marker],
+    queryFn: () => api.get<{ version: string }>("/version"),
+    enabled: candidateTo !== null || marker !== null,
+    refetchInterval: 3_000,
+    retry: 1,
+  });
+  const polledVersion = versionQuery.data?.version ?? null;
+
+  const completedTo =
+    candidateTo && polledVersion && normVersion(polledVersion) === normVersion(candidateTo)
+      ? candidateTo
+      : marker && (!polledVersion || normVersion(polledVersion) === normVersion(marker))
+        ? marker
+        : null;
+
+  const failed = progress?.status === "failed" ? progress : null;
+  const updatingTo = completedTo || failed ? null : candidateTo;
+  const unreachable = progressQuery.isError && validSession !== null && !completedTo;
+
   return {
     session: validSession,
     progress,
     unreachable,
     updatingTo,
-    updatingFrom,
+    updatingFrom: candidateFrom,
+    completedTo,
+    failed,
     stepIndex: unreachable ? 2 : updateStepIndex(progress?.status),
     percent: progress && progress.percent >= 0 ? progress.percent : -1,
   };

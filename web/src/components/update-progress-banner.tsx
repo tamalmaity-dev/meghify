@@ -1,52 +1,61 @@
-import { useEffect, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Check, Loader2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, CheckCircle2, Loader2, TriangleAlert, X } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "@/lib/api";
+import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import {
+  clearCompletedMarker,
   clearUpdateSession,
+  setCompletedMarker,
   UPDATE_STEPS,
   useUpdateState,
 } from "@/lib/update";
 
+const FAILED_DISMISSED_KEY = "meghify.update-failed-dismissed";
+
 /**
- * Global update-progress bar, mounted in the shell under the header so an
+ * Global update banner, mounted in the shell under the header so an
  * in-flight panel update (download % → install → restart → health check)
- * is visible from every page and survives the panel's own restart reload.
- * Owns the session lifecycle: success reload, failure toast, timeout.
+ * is visible from every page and survives the panel's own restart.
+ *
+ * Completion is detected by the running version equalling the target —
+ * the banner then switches to a dismissible success state with a manual
+ * Refresh button. It never reloads the page itself: the previous
+ * auto-reload on any version change looped forever while the CLI
+ * progress file still reported an in-flight phase, because every reload
+ * re-derived the session from that same progress snapshot.
  */
 export function UpdateProgressBanner() {
-  const { session, progress, unreachable, updatingTo, updatingFrom, stepIndex, percent } =
+  const { session, progress, unreachable, updatingTo, completedTo, failed, stepIndex, percent } =
     useUpdateState();
-  const reloading = useRef(false);
-
-  // Watch /version: when the panel comes back on a different version than
-  // the session started from, the update landed — reload onto it.
-  const versionPoll = useQuery({
-    queryKey: ["panel-version", updatingTo],
-    queryFn: () => api.get<{ version: string }>("/version"),
-    enabled: updatingTo !== null,
-    refetchInterval: 3_000,
-    retry: 1,
+  const settledFor = useRef<string | null>(null);
+  const [failedDismissed, setFailedDismissed] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem(FAILED_DISMISSED_KEY) ?? "";
+    } catch {
+      return "";
+    }
   });
 
+  // Completion transition (once per target version): persist the marker so
+  // the success state survives a manual refresh, and drop the session.
   useEffect(() => {
-    if (!updatingTo || reloading.current) return;
-    const next = versionPoll.data?.version;
-    if (next && updatingFrom && next !== updatingFrom) {
-      reloading.current = true;
-      clearUpdateSession();
-      toast.success(`Updated to ${next}`);
-      window.location.reload();
-    }
-  }, [updatingTo, updatingFrom, versionPoll.data]);
-
-  useEffect(() => {
-    if (!updatingTo || progress?.status !== "failed") return;
-    toast.error(progress.message ?? "The update failed — the previous version is back.");
+    if (!completedTo || settledFor.current === completedTo) return;
+    settledFor.current = completedTo;
+    setCompletedMarker(completedTo);
     clearUpdateSession();
-  }, [updatingTo, progress]);
+  }, [completedTo]);
+
+  // Failure transition (once per failure snapshot): notify, drop session.
+  // The error banner itself stays until dismissed or the snapshot stales.
+  useEffect(() => {
+    if (!failed) return;
+    const key = `failed:${failed.updatedAt ?? ""}`;
+    if (settledFor.current === key) return;
+    settledFor.current = key;
+    toast.error(failed.message ?? "The update failed — the previous version is back.");
+    clearUpdateSession();
+  }, [failed]);
 
   // A session that never completes (panel died mid-update, updater wedged)
   // expires instead of pinning the banner forever.
@@ -55,12 +64,76 @@ export function UpdateProgressBanner() {
     const remaining = 15 * 60_000 - (Date.now() - session.startedAt);
     const timer = window.setTimeout(() => {
       clearUpdateSession();
-      toast.error(
-        "The update did not finish. Check `journalctl -u meghify-update`.",
-      );
+      toast.error("The update did not finish. Check `journalctl -u meghify-update`.");
     }, Math.max(remaining, 0));
     return () => window.clearTimeout(timer);
   }, [session]);
+
+  if (completedTo) {
+    return (
+      <div className="border-b border-ok/30 bg-ok/10 px-4 py-2.5" role="status">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1.5">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-ok" />
+          <span className="text-[12px] font-medium text-ink">
+            Updated to <span className="font-mono">{completedTo}</span>
+            <span className="text-muted"> — refresh the page to load the new interface.</span>
+          </span>
+          <span className="flex-1" />
+          <Button
+            variant="primary"
+            size="sm"
+            onClick={() => {
+              clearCompletedMarker();
+              window.location.reload();
+            }}
+          >
+            Refresh page
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            title="Dismiss"
+            aria-label="Dismiss update completion notice"
+            onClick={() => clearCompletedMarker()}
+            className="h-6 w-6"
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (failed && failedDismissed !== (failed.updatedAt ?? "")) {
+    return (
+      <div className="border-b border-danger/30 bg-danger/10 px-4 py-2.5" role="alert">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1.5">
+          <TriangleAlert className="h-4 w-4 shrink-0 text-danger" />
+          <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
+            {failed.message ?? "The update failed — the previous version is back."}
+          </span>
+          <Button
+            variant="ghost"
+            size="icon"
+            title="Dismiss"
+            aria-label="Dismiss update failure notice"
+            className="h-6 w-6"
+            onClick={() => {
+              const key = failed.updatedAt ?? "";
+              try {
+                window.localStorage.setItem(FAILED_DISMISSED_KEY, key);
+              } catch {
+                // ignore
+              }
+              setFailedDismissed(key);
+            }}
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </div>
+    );
+  }
 
   if (!updatingTo) return null;
 

@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.25.1](0.25.1.md) | 2026-12-09 | Fix: update progress banner no longer reload-loops on /settings/update (completion = version equals target, manual refresh, dismissible success/failure states); one-time toast when a new version is detected; longer updater health-check deadlines |
 | [0.25.0](0.25.0.md) | 2026-12-09 | Application page upgrades: timestamps toggle for runtime and deployment logs (Docker + stored build-log prefixes, API-compatible), Coolify-style persistent storage (volume / file / host-file / directory mounts with per-kind forms), and per-container CPU/memory Metrics charts with retained history |
 | [0.24.0](0.24.0.md) | 2026-12-09 | Settings → General: editable instance domain URL (immediate effect on cookies/webhooks/domains), instance name, and detected/manual public IPv4/IPv6 network addresses; Settings restructured as routed sub-pages (/settings/general, /appearance, /account, /security, /update, /api) with a Coolify-style sidebar |
 | [0.23.0](0.23.0.md) | 2026-12-09 | Update auto-detection (dashboard banner, sidebar dot, Settings badge on one shared cached check), global persisted download→install progress banner across pages and restarts, and a sidebar-organized Settings page with hash deep links |

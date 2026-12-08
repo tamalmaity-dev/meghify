@@ -16,6 +16,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import {
   beginUpdateSession,
+  normVersion,
   refreshUpdateCheck,
   UPDATE_STEPS,
   useUpdateCheck,
@@ -52,12 +53,17 @@ export function UpdateCard({
   // Shared with the shell badge, the dashboard banner and the global
   // progress banner: one cached check, one session, one progress poll.
   const update = useUpdateCheck();
-  const { progress: upd, unreachable, updatingTo, stepIndex, percent } = useUpdateState();
+  const { progress: upd, unreachable, updatingTo, completedTo, stepIndex, percent } =
+    useUpdateState();
 
   const status = update.data;
   const current = status?.current ?? currentVersion ?? "dev";
   const dev = current === "" || current === "dev" || current === "unknown";
-  const available = status?.available === true;
+  // While the completion banner is showing (panel already restarted onto
+  // the target but this tab hasn't refreshed), don't re-prompt to update.
+  const available =
+    status?.available === true &&
+    !(completedTo && status.latest && normVersion(completedTo) === normVersion(status.latest));
   const canApply = canUpdate && status?.canApply === true;
 
   const refresh = async () => {

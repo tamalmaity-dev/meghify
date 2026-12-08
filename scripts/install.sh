@@ -32,7 +32,7 @@ VERBOSE=0
 ASSUME_YES=0
 MODE="install"             # install | uninstall | update | version
 LICENSE_SPDX="Apache-2.0"
-HEALTH_TIMEOUT=120
+HEALTH_TIMEOUT=240
 STAMP="__INSTALLER_STAMP__" # the release workflow bakes this build's commit
 DOCKER_STATE="absent"      # absent | running | broken
 
@@ -1265,7 +1265,7 @@ swap_and_check() { # swap_and_check <tag> — binary swap with rollback (systemd
   upd_status restarting 85 "Restarting the panel…"
   systemctl restart meghify
   upd_status healthcheck 93 "Waiting for the panel to come back…"
-  local deadline=$((SECONDS + 90))
+  local deadline=$((SECONDS + 180))
   until health; do
     if (( SECONDS >= deadline )); then
       if [[ -f "$DIR/meghify.old" ]]; then
@@ -1375,7 +1375,7 @@ case "$cmd" in
       upd_status building 80 "Building the updated stack…"
       dc up -d --build
       upd_status healthcheck 93 "Waiting for the panel to come back…"
-      deadline=$((SECONDS + 120))
+      deadline=$((SECONDS + 300))
       until health; do
         if (( SECONDS >= deadline )); then
           upd_status failed 100 "The rebuilt stack did not become healthy in time"

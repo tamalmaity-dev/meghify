@@ -15,6 +15,7 @@ import {
   TerminalSquare,
   Users,
 } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { UpdateProgressBanner } from "@/components/update-progress-banner";
 import { api } from "@/lib/api";
@@ -138,6 +139,28 @@ export function AppShell() {
   const updateCheck = useUpdateCheck();
   const updateSession = useUpdateSession();
   const updateAvailable = updateCheck.data?.available === true && !updateSession;
+
+  // One notification per available version per tab session: the check
+  // itself is silent (banner + dot), this just makes sure it's noticed.
+  React.useEffect(() => {
+    const latest = updateCheck.data?.latest;
+    if (!latest || updateCheck.data?.available !== true) return;
+    const key = `meghify.update-notified:${latest}`;
+    try {
+      if (window.sessionStorage.getItem(key)) return;
+      window.sessionStorage.setItem(key, "1");
+    } catch {
+      return;
+    }
+    toast.success(`Meghify ${latest} is available`, {
+      description: "Open Settings → Updates to install it.",
+      action: {
+        label: "View update",
+        onClick: () => window.location.assign("/settings/update"),
+      },
+    });
+  }, [updateCheck.data]);
+
   const nav = NAV.filter((item) => !item.adminOnly || user?.role === "admin");
 
   const groups = (["workspace", "infrastructure", "panel"] as const)
