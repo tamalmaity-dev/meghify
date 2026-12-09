@@ -316,11 +316,14 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 	}
 
 	// Step 2: build with the railpack frontend, mirroring buildNixpacks'
-	// script and Coolify's railpack builder lifecycle: a named
+	// script and Coolify's/Dokploy's railpack builder lifecycle: a named
 	// docker-container builder (meghify-railpack, created once and reused
-	// across builds in the long-lived sandbox daemon) with GC-bounded
-	// cache, bootstrapped via inspect, building with --network host --load.
-	// The frontend tag matches the helper's railpack (RAILPACK_VERSION env
+	// across builds in the long-lived sandbox daemon), bootstrapped via
+	// inspect, building with --network host --load. The builder is
+	// health-checked before the build and its logs are dumped on failure,
+	// so a builder that cannot boot is diagnosable from the deployment log
+	// instead of surfacing as an opaque "container is restarting". The
+	// frontend tag matches the helper's railpack (RAILPACK_VERSION env
 	// baked into the helper image; GHCR tags carry the v prefix).
 	secretsHash := sha256.Sum256([]byte(strings.Join(env, "\n")))
 	script := &strings.Builder{}
@@ -337,13 +340,23 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		names = append(names, name)
 		script.WriteString("export " + name + "=" + shellQuote(value) + "\n")
 	}
-	// Clear a leftover builder container from an interrupted earlier build
-	// (e.g. one that died on bad buildkitd flags) so its name cannot
-	// collide with this build's builder. A running builder is left alone.
-	script.WriteString("if [ \"$(docker inspect -f '{{.State.Running}}' buildx_buildkit_meghify-railpack0 2>/dev/null)\" != \"true\" ]; then docker rm -f buildx_buildkit_meghify-railpack0 >/dev/null 2>&1 || true; fi\n")
-	script.WriteString("DOCKER_CONFIG=/root/.docker docker buildx create --name meghify-railpack --driver docker-container " +
-		"--buildkitd-flags '--oci-worker=true --oci-worker-gc=true --oci-worker-gc-keepstorage=20GB' 2>/dev/null || true\n")
-	script.WriteString("DOCKER_CONFIG=/root/.docker docker buildx inspect --bootstrap meghify-railpack >/dev/null 2>&1 || true\n")
+	script.WriteString(railpackBuilderShellFuncs())
+	// Boot the named builder before building: the first attempt carries
+	// GC flags (bare-MB keepstorage — see railpackBuilderShellFuncs); if
+	// buildkitd still refuses to start, dump the builder container's logs
+	// and retry once with a completely plain builder, exactly as Coolify
+	// and Dokploy create theirs.
+	script.WriteString("if ! ensure_railpack_builder gc; then\n")
+	script.WriteString("  echo '[!] railpack builder failed to start with GC flags - dumping builder logs, retrying with a plain builder'\n")
+	script.WriteString("  dump_railpack_builder_logs\n")
+	script.WriteString("  DOCKER_CONFIG=/root/.docker docker buildx rm meghify-railpack >/dev/null 2>&1 || true\n")
+	script.WriteString("  docker rm -f buildx_buildkit_meghify-railpack0 >/dev/null 2>&1 || true\n")
+	script.WriteString("  if ! ensure_railpack_builder plain; then\n")
+	script.WriteString("    dump_railpack_builder_logs\n")
+	script.WriteString("    echo '[!] railpack builder failed to start'\n")
+	script.WriteString("    exit 1\n")
+	script.WriteString("  fi\n")
+	script.WriteString("fi\n")
 	buildCmd := &strings.Builder{}
 	buildCmd.WriteString("DOCKER_CONFIG=/root/.docker DOCKER_BUILDKIT=1 docker buildx build --builder meghify-railpack --network host --progress=plain " +
 		"--build-arg BUILDKIT_SYNTAX=\"$SYNTAX\" " +
@@ -370,24 +383,26 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 	buildCmd.WriteString("-f railpack-plan.json --load -t " + shellQuote(imageRef) + " .")
 	script.WriteString("if " + buildCmd.String() + "; then BUILD_RC=0; else BUILD_RC=$?; fi\n")
 	// The builder intentionally persists in the sandbox daemon for the
-	// next build (Coolify does the same); its cache is GC-bounded by the
-	// keepstorage flag at creation, and the sandbox idle sweep reclaims
-	// the whole daemon when idle.
+	// next build (Coolify does the same), with its buildx metadata kept
+	// in the persisted buildx volume; its cache is GC-bounded when the
+	// builder was created with the GC flags, and the sandbox idle sweep
+	// reclaims the whole daemon when idle.
 	script.WriteString("exit $BUILD_RC\n")
 	if err := build.writeFile(ctx, "/workspace/build.sh", script.String()); err != nil {
 		return err
 	}
 	if err := build.run(ctx, "sh", "/workspace/build.sh"); err != nil {
 		// The frontend path needs a BuildKit-capable builder in the sandbox;
-		// where that is unavailable, the one-step CLI build against the same
-		// builder still produces the image (without panel labels/add-host
-		// for this build).
+		// where that is unavailable, the one-step CLI build against a
+		// freshly booted plain builder still produces the image (without
+		// panel labels/add-host for this build). Dump the builder
+		// container's logs first so a boot failure is visible in the
+		// deployment log rather than an opaque exit code.
 		sink.Write([]byte("[!] railpack frontend build failed (" + err.Error() + ") — falling back to one-step railpack build\n"))
+		_ = build.run(ctx, "sh", "-c", "docker logs --tail 80 buildx_buildkit_meghify-railpack0 2>&1 || true")
 		fallback := &strings.Builder{}
-		fallback.WriteString("DOCKER_CONFIG=/root/.docker docker buildx create --name meghify-railpack --driver docker-container " +
-			"--buildkitd-flags '--oci-worker=true --oci-worker-gc=true --oci-worker-gc-keepstorage=20GB' 2>/dev/null || true\n")
-		fallback.WriteString("DOCKER_CONFIG=/root/.docker docker buildx inspect --bootstrap meghify-railpack >/dev/null 2>&1 || true\n")
-		fallback.WriteString("export BUILDKIT_HOST=docker-container://meghify-railpack\n")
+		fallback.WriteString(railpackBuilderShellFuncs())
+		fallback.WriteString("if ! ensure_railpack_builder plain; then dump_railpack_builder_logs; exit 1; fi\n")
 		for _, kv := range env {
 			name, value, _ := strings.Cut(kv, "=")
 			if !validEnvName(name) {
@@ -395,6 +410,10 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 			}
 			fallback.WriteString("export " + name + "=" + shellQuote(value) + "\n")
 		}
+		// After the build vars: a user-supplied DOCKER_CONFIG must not
+		// redirect buildx metadata away from the persisted volume.
+		fallback.WriteString("export DOCKER_CONFIG=/root/.docker\n")
+		fallback.WriteString("export BUILDKIT_HOST=docker-container://meghify-railpack\n")
 		fallbackArgs := []string{"build", ctxDir, "--name", imageRef, "--cache-key", app.ID}
 		for _, kv := range env {
 			fallbackArgs = append(fallbackArgs, "--env", kv)
@@ -412,6 +431,57 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		return build.transferImage(ctx, imageRef)
 	}
 	return nil
+}
+
+// railpackBuilderShellFuncs returns the shell helpers shared by the
+// railpack frontend build script and its one-step fallback: bootstrapping
+// the named docker-container builder with retries, and dumping the
+// builder container's logs when it refuses to boot.
+//
+// Two buildkitd flag facts drive the shape of this code (verified against
+// the buildkitd v0.35.x source in cmd/buildkitd):
+//   - there is no --oci-worker-gc-keepduration flag;
+//   - --oci-worker-gc-keepstorage parses each comma-separated part with
+//     strconv.ParseInt as bare MB — a unit suffix (20GB) is a fatal
+//     startup error, and the container restart-loops on it.
+//
+// So the GC attempt uses the bare-MB triple 2000,10000,20480 (reserved /
+// min-free / max-used, bounding the builder cache at ~20GB), and any boot
+// failure retries once with no flags at all — the plain
+// `docker buildx create --driver docker-container` that Coolify and
+// Dokploy both ship.
+//
+// ensure_railpack_builder also spends its first step reconciling stale
+// state: a builder container this helper does not know about (fresh
+// metadata volume, or one left by an older ephemeral helper) blocks
+// buildx create by name, and a known builder whose container died must
+// have the corpse removed before bootstrap can recreate it. The state
+// volume (the build cache) is deliberately kept in both cases.
+func railpackBuilderShellFuncs() string {
+	return `ensure_railpack_builder() {
+  if ! DOCKER_CONFIG=/root/.docker docker buildx inspect meghify-railpack >/dev/null 2>&1; then
+    docker rm -f buildx_buildkit_meghify-railpack0 >/dev/null 2>&1 || true
+  elif [ "$(docker inspect -f '{{.State.Running}}' buildx_buildkit_meghify-railpack0 2>/dev/null)" != "true" ]; then
+    docker rm -f buildx_buildkit_meghify-railpack0 >/dev/null 2>&1 || true
+  fi
+  if [ "$1" = "gc" ]; then
+    DOCKER_CONFIG=/root/.docker docker buildx create --name meghify-railpack --driver docker-container --buildkitd-flags '--oci-worker-gc=true --oci-worker-gc-keepstorage=2000,10000,20480' 2>/dev/null || true
+  else
+    DOCKER_CONFIG=/root/.docker docker buildx create --name meghify-railpack --driver docker-container 2>/dev/null || true
+  fi
+  for attempt in 1 2 3; do
+    if DOCKER_CONFIG=/root/.docker docker buildx inspect --bootstrap meghify-railpack >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 3
+  done
+  return 1
+}
+dump_railpack_builder_logs() {
+  echo '[!] railpack builder container logs (last 80 lines):'
+  docker logs --tail 80 buildx_buildkit_meghify-railpack0 2>&1 || true
+}
+`
 }
 
 // buildNixpacks reproduces Coolify's nixpacks invocation: `nixpacks build

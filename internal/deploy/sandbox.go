@@ -26,6 +26,13 @@ const (
 	sandboxNetworkName = "meghify-build"
 	sandboxVolumeName  = "meghify-build-cache"
 	sandboxPort        = 2375
+
+	// buildxVolumeName persists the helper's buildx builder metadata
+	// (/root/.docker/buildx) across deployments, so the named railpack
+	// builder living in the sandbox daemon stays addressable from the next
+	// ephemeral helper. Coolify mounts the host's ~/.docker/buildx into
+	// its helper for the same reason (their PR #10511).
+	buildxVolumeName = "meghify-buildx-config"
 )
 
 // sandboxInfo tells the build helper how to reach the sandbox.

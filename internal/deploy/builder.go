@@ -77,6 +77,13 @@ func (p *Pipeline) newBuilder(ctx context.Context, sink io.Writer, app *db.Appli
 		Labels:      map[string]string{"meghify.role": "build-helper"},
 		MemoryLimit: p.buildMemoryLimit,
 		CPULimit:    p.buildCPULimit,
+		// Persist buildx builder metadata across helper containers: the
+		// railpack docker-container builder lives in the (long-lived)
+		// sandbox daemon, and each deployment's helper is ephemeral, so
+		// without this volume the next helper cannot address the builder
+		// that is already running (Coolify mounts ~/.docker/buildx into
+		// its helper the same way).
+		Volumes: []docker.Mount{{Source: buildxVolumeName, Target: "/root/.docker/buildx"}},
 	}
 	sandboxed := false
 
