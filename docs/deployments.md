@@ -195,7 +195,7 @@ deployment keeps running.
 
 | Pack | What runs |
 |---|---|
-| **Railpack** (default for auto-detect) | Railway's successor to nixpacks: native builders instead of Nix layers, so images are smaller and builds faster. Two-step like nixpacks: `railpack prepare` writes the plan (build vars register as secret names), then the panel runs `docker buildx build --builder meghify-railpack --network host --load` (a named docker-container builder reused across builds in the sandbox, Coolify/Dokploy style) through the version-matched railpack frontend — so labels, build-time `--add-host` entries, `--secret` mounts, the shared cache key, `secrets-hash` invalidation and `--no-cache` all work. The builder is health-checked (`inspect --bootstrap` with retries) before each build and its container logs are dumped into the deployment log when it fails to boot; it is first created with GC flags in bare-MB form (`--oci-worker-gc-keepstorage=2000,10000,20480` — buildkitd parses integers only, a unit suffix is a fatal startup error) and retried plain if that fails, and its buildx metadata persists in the `meghify-buildx-config` volume so the ephemeral helper can address the sandbox builder on the next deploy. Railpack regex-detects Next.js static exports (`output: 'export'` anywhere in `next.config`), so a server app whose config merely mentions the string gets a static Caddy plan that fails at its final copy step; when the plan was static (the deploy command runs Caddy) but the build produced no output directory, Meghify re-plans once with `RAILPACK_NO_SPA=1` and rebuilds as a server deployment — unless the user explicitly forced SPA mode via `RAILPACK_SPA_OUTPUT_DIR`. The Build & deploy card's Install/Build/Start command fields override Railpack's detected commands (passed as `RAILPACK_INSTALL_CMD`/`RAILPACK_BUILD_CMD`/`RAILPACK_START_CMD`; a custom start command also disables SPA detection), reserved Docker client variables (`DOCKER_HOST`, `DOCKER_CONFIG`, `BUILDKIT_HOST`, …) are filtered out of the railpack build env so they cannot redirect the build CLI, and a helper without the buildx plugin fails the deploy up front with a clear message. If the frontend build still fails, it falls back to the one-step `railpack build` CLI against a freshly booted builder (`BUILDKIT_HOST` naming the builder *container*); on arm/v7 (no railpack release) it falls back to nixpacks |
+| **Railpack** (default for auto-detect) | Railway's successor to nixpacks: native (Mise) builders instead of Nix layers — smaller images, faster warm rebuilds. Two-step inside the helper+sandbox like nixpacks (prepare → frontend build on the persistent `meghify-railpack` builder), so labels, `--add-host`, secrets and caching all work; see [How Railpack builds work in Meghify](#how-railpack-builds-work-in-meghify) |
 | **Nixpacks** | `nixpacks build` detects the stack and produces the image; two-step plan + panel-controlled `docker build`, so it additionally supports build-time `--add-host` entries and image labels |
 | **Dockerfile** | `docker build` with the repository's Dockerfile; build args come from `build`-scope environment variables |
 | **Docker Compose** | the compose definition stored on the application is applied with `docker compose up -d` |
@@ -209,6 +209,125 @@ defaults `NIXPACKS_NODE_VERSION` to **22** (`BUILD_DEFAULT_NODE_VERSION`)
 unless the application sets it. Without that default nixpacks falls back to
 the end-of-life Node 18 whenever `package.json` has no `engines` field, which
 breaks current Next.js dependencies.
+
+### How Railpack builds work in Meghify
+
+Railpack is Railway's successor to Nixpacks. Instead of generating a
+Dockerfile around a Nix store, it analyzes the repo, writes a **build
+plan**, and executes that plan as a BuildKit frontend graph: tools are
+installed by Mise as prebuilt binaries (exact versions from your
+lockfiles and `engines`), each step is its own layer, and the solver
+runs independent steps in parallel. Base images land ~38% smaller
+than Nixpacks' for Node, and rebuilds hit far more cache because
+invalidation is per-step. In Meghify the build is **two-step** — like
+nixpacks, the plan is generated first and the panel then owns the
+`docker buildx build` invocation, which is what makes image labels,
+build-time `--add-host` entries, `--secret` mounts, the shared cache
+key and `--no-cache` possible (the one-step `railpack build` CLI
+offers none of those controls). Everything runs inside the build
+helper against the build sandbox (see above); the finished image is
+transferred to the host engine at the end.
+
+The deployment runs these stages, in order:
+
+1. **Preflight.** The railpack binary must exist in the helper (it
+   does not on arm/v7 — there the build falls back to nixpacks with a
+   log line), and `docker buildx version` must answer. A helper
+   without buildx fails here with a clear message instead of a
+   mid-build CLI error.
+2. **Prepare.** `railpack prepare` inspects the base directory and
+   writes `railpack-plan.json` plus `railpack-info.json`. Every
+   build-scope variable is passed with `--env`, which registers its
+   *name* as a secret in the plan; the *value* only reaches the build
+   later, as a BuildKit secret. A `railpack.json` in the base
+   directory is picked up automatically. Exit code 75 (Railpack's
+   "transient") is retried once.
+3. **Builder ensure.** The build runs on a named docker-container
+   builder, `meghify-railpack`, living in the sandbox daemon (Coolify
+   and Dokploy use the same pattern). Before building, stale state is
+   reconciled (a builder container this helper doesn't know, or one
+   whose buildkitd died, is removed — its state volume, i.e. the
+   build cache, is kept), the builder is created/reused, and
+   `docker buildx inspect --bootstrap` must succeed (three attempts)
+   before the build starts. The builder persists across deployments;
+   its buildx metadata lives in the `meghify-buildx-config` volume so
+   each ephemeral helper can address it, and the sandbox idle sweep
+   stops the whole daemon (releasing its RAM) when nothing builds.
+4. **Frontend build.** `docker buildx build --builder meghify-railpack
+   --network host --load` with
+   `BUILDKIT_SYNTAX=ghcr.io/railwayapp/railpack-frontend:v<version>`,
+   `--build-arg cache-key=<application id>`,
+   `--build-arg secrets-hash=<hash of the build vars>` (secret
+   rotation invalidates layers), one `--secret id=<name>,env=<name>`
+   per build variable, panel labels (`meghify.application`,
+   `meghify.environment`), `--add-host` entries for the application
+   network, and `--no-cache` on forced rebuilds. The frontend
+   version always matches the CLI that wrote the plan: the helper
+   image pins `RAILPACK_VERSION` and exports it, and GHCR tags carry
+   the `v` prefix.
+5. **Static-plan recovery.** A plan whose deploy command runs Caddy
+   is a static (SPA) plan. If such a build fails because the app
+   produced no static output directory — Railpack regex-detects
+   Next.js exports (`output: 'export'` anywhere in `next.config`),
+   so conditional configs on server apps mis-detect — and the user
+   did not explicitly force static mode with
+   `RAILPACK_SPA_OUTPUT_DIR`, Meghify re-prepares once with
+   `RAILPACK_NO_SPA=1` and rebuilds as a server deployment.
+6. **One-step fallback.** If the frontend build still fails, the
+   builder container's logs are dumped into the deployment log and
+   the one-step `railpack build` CLI runs against a freshly booted
+   plain builder via
+   `BUILDKIT_HOST=docker-container://buildx_buildkit_meghify-railpack0`
+   (the URI's last component must be the builder *container* name,
+   not the instance name). This path cannot apply panel labels or
+   `--add-host` entries.
+7. **Transfer.** The image is saved out of the sandbox and loaded
+   into the host engine; the sandbox copy is deleted, while the
+   builder and its cache stay for the next deploy.
+
+Two builder details matter operationally. The builder is first
+created with GC flags in the form buildkitd actually accepts —
+`--oci-worker-gc=true --oci-worker-gc-keepstorage=2000,10000,20480`
+(reserved/free/maximum in **bare MB integers**; buildkitd `ParseInt`s
+each part, so a unit suffix like `20GB` is a fatal startup error and
+the container restart-loops, and `--oci-worker-gc-keepduration` does
+not exist in buildkitd v0.35 at all). If that builder still refuses
+to boot, its logs are dumped and it is retried completely plain, the
+way Coolify and Dokploy create theirs. And the builder's cache is
+bounded by the same `BUILD_CACHE_KEEP` ceiling as every other cache:
+sandbox cleanup prunes it through `buildctl` inside the builder
+container after each release and on cleanup runs — the embedded
+`docker builder prune` cannot reach a docker-container builder's
+cache.
+
+Configuration, in precedence order (panel fields beat variables,
+variables beat auto-detection):
+
+| Knob | Where | Effect |
+|---|---|---|
+| Install / Build / Start command | Build & deploy card (Railpack strategy) | Passed to prepare as `RAILPACK_INSTALL_CMD` / `RAILPACK_BUILD_CMD` / `RAILPACK_START_CMD`. A custom start command also disables SPA detection |
+| `RAILPACK_NO_SPA=1` | Build variable | Disable static-site handling for this app (first-pass alternative to the automatic recovery in stage 5) |
+| `RAILPACK_SPA_OUTPUT_DIR=<dir>` | Build variable | Force static mode serving that directory; also-explicit enough that the stage-5 recovery leaves the plan alone |
+| `RAILPACK_PACKAGES`, `RAILPACK_BUILD_APT_PACKAGES`, `RAILPACK_DEPLOY_APT_PACKAGES`, `RAILPACK_DISABLE_CACHES`, `RAILPACK_NODE_VERSION` | Build variables | Extra Mise packages, apt packages for build/final image, cache control, Node version pin |
+| `railpack.json` | Repository root of the base directory | Provider override, packages, custom steps/caches, deploy start command and apt packages — see Railpack's configuration-file reference |
+
+Reserved Docker client variables (`DOCKER_HOST`, `DOCKER_CONFIG`,
+`BUILDKIT_HOST`, `BUILDX_CONFIG`, `DOCKER_CONTEXT`,
+`DOCKER_BUILDKIT`, `DOCKER_CERT_PATH`, `DOCKER_TLS*`,
+`DOCKER_API_VERSION`, `BUILDX_BUILDER`) are filtered out of the
+Railpack build env — exported into the build script they would
+redirect the docker CLI/buildx away from the sandbox daemon — and
+the nixpacks-only `NIXPACKS_NODE_VERSION` default is not passed.
+
+Troubleshooting from the deployment log alone:
+
+| Symptom | Meaning |
+|---|---|
+| `railpack-frontend:<tag>: not found` | Frontend/CLI version mismatch — the helper image is not the one the panel release expects; update/redeploy so the matching helper is pulled |
+| `Container … is restarting, wait until the container is running` | buildkitd is exiting at startup; the builder container's last log lines are dumped directly above the failure |
+| `copy /app/out: not found` | Static-plan mis-detection; stage 5 re-plans as a server automatically (or set `RAILPACK_NO_SPA=1`, or a Start command) |
+| `failed to get buildkit information` in the one-step fallback | `BUILDKIT_HOST` doesn't name a running builder container; Meghify sets the container name — check the dumped builder logs for the underlying boot failure |
+| `railpack is not available in the build helper … falling back to nixpacks` | arm/v7 (no Railpack release); the deployment continues on Nixpacks |
 
 ## Automatic domains
 
