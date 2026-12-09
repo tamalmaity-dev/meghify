@@ -307,6 +307,16 @@ func redactText(text, secret string) string {
 }
 
 // shellQuote wraps a string for safe interpolation into an sh -c command.
+// quotedArgs shell-quotes each argument for safe interpolation into a
+// `sh -c` script string.
+func quotedArgs(args []string) []string {
+	out := make([]string, len(args))
+	for i, arg := range args {
+		out[i] = shellQuote(arg)
+	}
+	return out
+}
+
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

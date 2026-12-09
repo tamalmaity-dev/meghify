@@ -317,14 +317,18 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 
 	// Step 2: build with the railpack frontend, mirroring buildNixpacks'
 	// script: exported build vars feed --secret env= lookups, and the
-	// frontend version matches the binary that wrote the plan.
+	// frontend version matches the binary that wrote the plan (GHCR tags
+	// carry the v prefix, e.g. railpack-frontend:v0.46.0). Like Coolify, the
+	// build runs on a named docker-container builder (meghify-railpack) with
+	// GC limits so the sandbox cache cannot grow without bound; the builder
+	// is removed again when the build finishes (the helper is ephemeral).
 	secretsHash := sha256.Sum256([]byte(strings.Join(env, "\n")))
 	script := &strings.Builder{}
 	script.WriteString("set -e\n")
 	script.WriteString("cd " + shellQuote(ctxDir) + "\n")
 	script.WriteString("RP_VERSION=$(railpack --version 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -n1 || true)\n")
 	script.WriteString("SYNTAX=\"ghcr.io/railwayapp/railpack-frontend\"\n")
-	script.WriteString("if [ -n \"$RP_VERSION\" ]; then SYNTAX=\"ghcr.io/railwayapp/railpack-frontend:$RP_VERSION\"; fi\n")
+	script.WriteString("if [ -n \"$RP_VERSION\" ]; then SYNTAX=\"ghcr.io/railwayapp/railpack-frontend:v$RP_VERSION\"; fi\n")
 	names := make([]string, 0, len(env))
 	for _, kv := range env {
 		name, value, _ := strings.Cut(kv, "=")
@@ -334,37 +338,55 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		names = append(names, name)
 		script.WriteString("export " + name + "=" + shellQuote(value) + "\n")
 	}
-	script.WriteString("DOCKER_BUILDKIT=1 docker buildx build --progress=plain " +
+	script.WriteString("docker buildx create --name meghify-railpack --driver docker-container --driver-opt network=host " +
+		"--buildkitd-flags '--oci-worker=true --oci-worker-gc=true --oci-worker-gc-keepstorage=20GB --oci-worker-gc-keepduration=168h' " +
+		"--use --bootstrap >/dev/null\n")
+	buildCmd := &strings.Builder{}
+	buildCmd.WriteString("DOCKER_BUILDKIT=1 docker buildx build --builder meghify-railpack --progress=plain " +
 		"--build-arg BUILDKIT_SYNTAX=\"$SYNTAX\" " +
 		"--build-arg cache-key=" + shellQuote(app.ID) + " " +
 		"--build-arg secrets-hash=" + hex.EncodeToString(secretsHash[:]) + " ")
 	if build.secret != "" {
-		script.WriteString("--build-arg github-token=" + shellQuote(build.secret) + " ")
+		buildCmd.WriteString("--build-arg github-token=" + shellQuote(build.secret) + " ")
 	}
 	for _, name := range names {
-		script.WriteString("--secret id=" + shellQuote(name) + ",env=" + shellQuote(name) + " ")
+		buildCmd.WriteString("--secret id=" + shellQuote(name) + ",env=" + shellQuote(name) + " ")
 	}
 	for _, flag := range p.addHostFlags(ctx, app) {
-		script.WriteString(flag + " ")
+		buildCmd.WriteString(flag + " ")
 	}
 	for _, label := range sortedLabelFlags(map[string]string{
 		"meghify.application": app.ID,
 		"meghify.environment": app.EnvironmentID,
 	}) {
-		script.WriteString("--label " + label + " ")
+		buildCmd.WriteString("--label " + label + " ")
 	}
 	if payload.NoCache {
-		script.WriteString("--no-cache ")
+		buildCmd.WriteString("--no-cache ")
 	}
-	script.WriteString("-f railpack-plan.json -t " + shellQuote(imageRef) + " .\n")
+	buildCmd.WriteString("-f railpack-plan.json -t " + shellQuote(imageRef) + " .")
+	script.WriteString("if " + buildCmd.String() + "; then BUILD_RC=0; else BUILD_RC=$?; fi\n")
+	script.WriteString("docker buildx rm meghify-railpack >/dev/null 2>&1 || true\n")
+	script.WriteString("exit $BUILD_RC\n")
 	if err := build.writeFile(ctx, "/workspace/build.sh", script.String()); err != nil {
 		return err
 	}
 	if err := build.run(ctx, "sh", "/workspace/build.sh"); err != nil {
-		// The frontend path needs a BuildKit-capable daemon in the sandbox;
-		// where that is unavailable, the one-step CLI build still produces
-		// the image (without panel labels/add-host for this build).
+		// The frontend path needs a BuildKit-capable builder in the sandbox;
+		// where that is unavailable, the one-step CLI build against the same
+		// builder still produces the image (without panel labels/add-host
+		// for this build).
 		sink.Write([]byte("[!] railpack frontend build failed (" + err.Error() + ") — falling back to one-step railpack build\n"))
+		fallback := &strings.Builder{}
+		fallback.WriteString("docker buildx create --name meghify-railpack --driver docker-container --use --bootstrap >/dev/null 2>&1 || true\n")
+		fallback.WriteString("export BUILDKIT_HOST=docker-container://meghify-railpack\n")
+		for _, kv := range env {
+			name, value, _ := strings.Cut(kv, "=")
+			if !validEnvName(name) {
+				continue
+			}
+			fallback.WriteString("export " + name + "=" + shellQuote(value) + "\n")
+		}
 		fallbackArgs := []string{"build", ctxDir, "--name", imageRef, "--cache-key", app.ID}
 		for _, kv := range env {
 			fallbackArgs = append(fallbackArgs, "--env", kv)
@@ -372,7 +394,9 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		if payload.NoCache {
 			fallbackArgs = append(fallbackArgs, "--no-cache")
 		}
-		if ferr := build.run(ctx, append([]string{"railpack"}, fallbackArgs...)...); ferr != nil {
+		fallback.WriteString("railpack " + strings.Join(quotedArgs(fallbackArgs), " ") + "\n")
+		fallback.WriteString("RC=$?; docker buildx rm meghify-railpack >/dev/null 2>&1 || true; exit $RC\n")
+		if ferr := build.run(ctx, "sh", "-c", fallback.String()); ferr != nil {
 			return fmt.Errorf("railpack build: %w", ferr)
 		}
 	}
