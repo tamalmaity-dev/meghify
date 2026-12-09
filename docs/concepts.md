@@ -154,6 +154,47 @@ Details: [The build sandbox](deployments.md#the-build-sandbox),
 
 ---
 
+### Docker-in-Docker (DinD): the `docker:29-dind` image
+
+You may spot a `docker:29-dind` image (~441 MB) on the Cleanup page or the
+dashboard storage card. **That is the sandbox image.** *DinD* means
+**Docker-in-Docker**: a container that runs its own Docker engine inside
+itself. Meghify's build sandbox is exactly that — a privileged container
+started from it, running its own `dockerd`, reachable only on the private
+build network.
+
+```mermaid
+flowchart TD
+    subgraph HOST["Host engine (your server)"]
+        direction TB
+        SBX["Sandbox container<br/>meghify-buildd · from docker:29-dind<br/>its own dockerd inside · CPU/RAM capped"]
+        SBX --> BK["BuildKit builder container<br/>(Railpack: meghify-railpack)"]
+        BK --> BS["Build-step containers<br/>(npm install, next build, …)"]
+    end
+    CT["Your app containers<br/>(production — never touched by builds)"]
+    HOST -.->|"finished image transferred here"| CT
+```
+
+Why nest Docker at all? Builds execute arbitrary repository code with
+arbitrary tooling. Inside the sandbox, a runaway or malicious build can
+only hurt its capped envelope — the host engine that runs your live apps
+is never exposed to it, and the sandbox's CPU/RAM ceilings guarantee the
+panel and production containers keep their share (see
+[Resource usage](resource-usage.md)).
+
+| Question | Answer |
+|---|---|
+| Where does the image come from? | Pulled once from Docker Hub on first use (`BUILD_SANDBOX_IMAGE`, default `docker:29-dind`); change the env var + restart the panel to pin a different version |
+| When is it "Active" on Cleanup? | While the sandbox container runs (during builds) |
+| When is it "Unused"? | Between builds the sandbox container is stopped (idle sweep, default 15 min) — the image sits on disk costing **0 RAM**, badged *Stopped container* |
+| Can I delete it? | The engine refuses while the sandbox container exists, even stopped. If both were removed, the next deploy simply pulls it again (~441 MB) — automatic retention never sweeps it, as it is not a panel-built app image |
+| What if sandbox is off? | With `BUILD_SANDBOX=off` builds run on the host engine directly and the image is never used; deleting it then is harmless but pointless |
+
+Implementation detail (daemon flags, private network, limits formula) lives
+in [The build sandbox](deployments.md#the-build-sandbox).
+
+---
+
 ## How traffic reaches your container
 
 Your domain does not point at the container directly. Meghify's reverse

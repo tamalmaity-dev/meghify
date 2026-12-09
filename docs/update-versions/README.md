@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.32.4](0.32.4.md) | 2026-12-09 | Docs: Docker-in-Docker explainer in concepts.md — what the docker:29-dind sandbox image is, the nested host→sandbox→builder→build-step diagram, pull-once/idle-stop lifecycle (0 RAM when stopped), Active-vs-Unused appearance on Cleanup, deletion behavior and BUILD_SANDBOX_IMAGE. No code changes |
 | [0.32.3](0.32.3.md) | 2026-12-09 | Docs: new docs/concepts.md — projects/environments/applications hierarchy, image-vs-container lifecycle with diagrams, volumes, build-time containers, domain routing, UI map and FAQs. No code changes |
 | [0.32.2](0.32.2.md) | 2026-12-09 | Fix: Cleanup page showed an empty Unused table when every remaining unused image was foreign — the panel-built filter defaulted on and hid them all. It now defaults off (all images shown, panel-built badged) and the empty state reports how many unused rows the filter is hiding |
 | [0.32.1](0.32.1.md) | 2026-12-09 | Fix: Cleanup page showed no images on engines whose image list carries no labels (containerd store) — managed classification keyed solely on the meghify.application label. Repositories under the panel's meghify.local/ namespace now count as panel-stamped in both the inventory and the retention sweep, plus a hidden-by-filter hint on the page |
