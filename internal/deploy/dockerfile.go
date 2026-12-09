@@ -280,6 +280,11 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		sink.Write([]byte("[!] railpack is not available in the build helper for this architecture — falling back to nixpacks\n"))
 		return p.buildNixpacks(ctx, sink, app, build, imageRef, payload, ctxDir)
 	}
+	// Coolify preflights buildx the same way: a helper without the plugin
+	// fails here with that sentence, not as a mid-build CLI error.
+	if err := build.run(ctx, "sh", "-c", "DOCKER_CONFIG=/root/.docker docker buildx version >/dev/null 2>&1"); err != nil {
+		return fmt.Errorf("docker buildx is unavailable in the build helper — pull the latest Meghify helper image and retry: %w", err)
+	}
 	sink.Write([]byte("[2/4] building with railpack\n"))
 
 	env, _ := p.nixpacksEnv(ctx, app)
@@ -290,9 +295,21 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		if strings.HasPrefix(kv, "NIXPACKS_NODE_VERSION=") {
 			continue
 		}
+		// Reserved Docker client variables must not reach the build:
+		// exported into the frontend script they would redirect the
+		// docker CLI/buildx away from the sandbox daemon.
+		if name, _, _ := strings.Cut(kv, "="); isReservedDockerClientEnv(name) {
+			continue
+		}
 		filtered = append(filtered, kv)
 	}
-	env = filtered
+	// Panel command overrides (Build & deploy card) ride the prepare env
+	// as Railpack's own config variables; a non-empty start command also
+	// counts as a custom start command, which disables SPA detection.
+	env = applyRailpackCommandOverrides(filtered, app.InstallCommand, app.BuildCommand, app.StartCommand)
+	if app.InstallCommand != "" || app.BuildCommand != "" || app.StartCommand != "" {
+		sink.Write([]byte("[*] railpack command overrides from the panel settings are applied\n"))
+	}
 
 	// Railpack's Node provider regex-detects Next.js static exports
 	// (`output: 'export'` anywhere in next.config), so an app whose config
@@ -466,6 +483,58 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		return build.transferImage(ctx, imageRef)
 	}
 	return nil
+}
+
+// reservedDockerClientEnvKeys are build-time variable names that must never
+// reach the railpack frontend build's environment (Coolify filters the same
+// list from its railpack variables): exported into the build script,
+// DOCKER_HOST and friends would point the docker CLI/buildx away from the
+// sandbox daemon and its persisted builder metadata.
+var reservedDockerClientEnvKeys = map[string]bool{
+	"BUILDKIT_HOST":           true,
+	"BUILDX_BUILDER":          true,
+	"BUILDX_CONFIG":           true,
+	"DOCKER_API_VERSION":      true,
+	"DOCKER_BUILDKIT":         true,
+	"DOCKER_CERT_PATH":        true,
+	"DOCKER_CLI_EXPERIMENTAL": true,
+	"DOCKER_CONFIG":           true,
+	"DOCKER_CONTEXT":          true,
+	"DOCKER_HOST":             true,
+	"DOCKER_TLS":              true,
+	"DOCKER_TLS_VERIFY":       true,
+}
+
+func isReservedDockerClientEnv(name string) bool {
+	return reservedDockerClientEnvKeys[strings.ToUpper(name)]
+}
+
+// applyRailpackCommandOverrides applies the panel's install/build/start
+// command fields over the build env as Railpack's RAILPACK_*_CMD config
+// variables. A non-empty field replaces the same-named variable; an empty
+// field leaves a user-supplied variable untouched, so setting the variable
+// directly remains a supported path (Coolify documents the fields as the
+// preferred spelling).
+func applyRailpackCommandOverrides(env []string, install, build, start string) []string {
+	overrides := map[string]string{
+		"RAILPACK_INSTALL_CMD": strings.TrimSpace(install),
+		"RAILPACK_BUILD_CMD":   strings.TrimSpace(build),
+		"RAILPACK_START_CMD":   strings.TrimSpace(start),
+	}
+	out := make([]string, 0, len(env)+3)
+	for _, kv := range env {
+		name, _, _ := strings.Cut(kv, "=")
+		if v, isOverride := overrides[name]; isOverride && v != "" {
+			continue
+		}
+		out = append(out, kv)
+	}
+	for _, name := range []string{"RAILPACK_INSTALL_CMD", "RAILPACK_BUILD_CMD", "RAILPACK_START_CMD"} {
+		if v := overrides[name]; v != "" {
+			out = append(out, name+"="+v)
+		}
+	}
+	return out
 }
 
 // railpackBuilderShellFuncs returns the shell helpers shared by the

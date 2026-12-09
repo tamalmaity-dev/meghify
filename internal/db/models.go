@@ -239,6 +239,12 @@ type Application struct {
 	// live. Empty disables each hook.
 	PreDeployCommand  string `json:"preDeployCommand"`
 	PostDeployCommand string `json:"postDeployCommand"`
+	// Railpack command overrides (Build & deploy card). Empty keeps
+	// Railpack's auto-detected command; non-empty is passed to prepare as
+	// RAILPACK_INSTALL_CMD / RAILPACK_BUILD_CMD / RAILPACK_START_CMD.
+	InstallCommand string `json:"installCommand"`
+	BuildCommand   string `json:"buildCommand"`
+	StartCommand   string `json:"startCommand"`
 	// GitHub linkage. GitHubAppID is empty for repositories cloned over plain
 	// HTTPS; when it is set the repository can be private and pushes trigger
 	// automatic deployments.

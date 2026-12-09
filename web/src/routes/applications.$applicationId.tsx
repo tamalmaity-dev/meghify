@@ -748,6 +748,9 @@ function BuildDeployCard({
   );
   const [composeText, setComposeText] = useState(app.buildPack === "compose" ? app.dockerfile : "");
   const [imageRef, setImageRef] = useState(app.buildPack === "image" ? app.gitRepository : "");
+  const [installCmd, setInstallCmd] = useState(app.installCommand || "");
+  const [buildCmd, setBuildCmd] = useState(app.buildCommand || "");
+  const [startCmd, setStartCmd] = useState(app.startCommand || "");
 
   useEffect(() => {
     setPack(app.buildPack || "dockerfile");
@@ -755,7 +758,10 @@ function BuildDeployCard({
     setDockerfilePath(app.buildPack === "dockerfile" ? app.dockerfile || "Dockerfile" : "Dockerfile");
     setComposeText(app.buildPack === "compose" ? app.dockerfile : "");
     setImageRef(app.buildPack === "image" ? app.gitRepository : "");
-  }, [app.id, app.buildPack, app.baseDirectory, app.dockerfile, app.gitRepository]);
+    setInstallCmd(app.installCommand || "");
+    setBuildCmd(app.buildCommand || "");
+    setStartCmd(app.startCommand || "");
+  }, [app.id, app.buildPack, app.baseDirectory, app.dockerfile, app.gitRepository, app.installCommand, app.buildCommand, app.startCommand]);
 
   const resolvedDockerfile = `${baseDir.replace(/\/+$/, "")}/${dockerfilePath.trim().replace(/^\/+/, "")}`;
   const dirty =
@@ -763,7 +769,11 @@ function BuildDeployCard({
     baseDir !== (app.baseDirectory || "/") ||
     (pack === "dockerfile" && dockerfilePath !== (app.dockerfile || "Dockerfile")) ||
     (pack === "compose" && composeText !== app.dockerfile) ||
-    (pack === "image" && imageRef.trim() !== app.gitRepository);
+    (pack === "image" && imageRef.trim() !== app.gitRepository) ||
+    (pack === "railpack" &&
+      (installCmd.trim() !== (app.installCommand || "") ||
+        buildCmd.trim() !== (app.buildCommand || "") ||
+        startCmd.trim() !== (app.startCommand || "")));
 
   const save = useMutation({
     mutationFn: () => {
@@ -777,6 +787,11 @@ function BuildDeployCard({
         overrides.dockerfile = composeText;
       } else if (pack === "image") {
         overrides.gitRepository = imageRef.trim();
+      }
+      if (pack === "railpack") {
+        overrides.installCommand = installCmd.trim();
+        overrides.buildCommand = buildCmd.trim();
+        overrides.startCommand = startCmd.trim();
       }
       return api.put<Application>(
         `/applications/${applicationId}`,
@@ -823,8 +838,53 @@ function BuildDeployCard({
         {pack === "railpack" && (
           <p className="text-[11.5px] leading-relaxed text-faint">
             Railpack detects the stack and builds a smaller image with native builders (no Nix
-            layer). Build env vars, cache key and secrets are passed automatically.
+            layer). Build env vars, cache key and secrets are passed automatically. Leave the
+            commands empty for auto-detection; a custom start command also keeps Railpack from
+            treating the app as a static site.
           </p>
+        )}
+        {pack === "railpack" && (
+          <div className="grid gap-3 sm:grid-cols-3">
+            <div>
+              <Label htmlFor="build-install-cmd">Install command</Label>
+              <Input
+                id="build-install-cmd"
+                value={installCmd}
+                disabled={!canEdit}
+                placeholder="npm install"
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                onChange={(event) => setInstallCmd(event.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="build-build-cmd">Build command</Label>
+              <Input
+                id="build-build-cmd"
+                value={buildCmd}
+                disabled={!canEdit}
+                placeholder="npm run build"
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                onChange={(event) => setBuildCmd(event.target.value)}
+              />
+            </div>
+            <div>
+              <Label htmlFor="build-start-cmd">Start command</Label>
+              <Input
+                id="build-start-cmd"
+                value={startCmd}
+                disabled={!canEdit}
+                placeholder="npm run start"
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                onChange={(event) => setStartCmd(event.target.value)}
+              />
+            </div>
+          </div>
         )}
         {pack === "nixpacks" && (
           <p className="text-[11.5px] leading-relaxed text-faint">
@@ -2706,6 +2766,9 @@ function applicationPayload(app: Application, overrides: Record<string, unknown>
     resourceGuardMemoryPercent: app.resourceGuardMemoryPercent,
     preDeployCommand: app.preDeployCommand,
     postDeployCommand: app.postDeployCommand,
+    installCommand: app.installCommand,
+    buildCommand: app.buildCommand,
+    startCommand: app.startCommand,
     ...overrides,
   };
 }

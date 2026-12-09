@@ -21,8 +21,10 @@ func (r *AppRepo) CreateApplication(ctx context.Context, a *Application) error {
 	                                 resource_guard_enabled, resource_guard_cpu_action,
 	                                 resource_guard_memory_action, resource_guard_cpu_percent,
 	                                 resource_guard_memory_percent,
-	                                 pre_deploy_command, post_deploy_command, created_at, updated_at)
-	      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	                                 pre_deploy_command, post_deploy_command,
+	                                 install_command, build_command, start_command,
+	                                 created_at, updated_at)
+	      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, q,
 		a.ID, a.EnvironmentID, NullString(a.NodeID), a.Name, a.Description, a.GitRepository, a.GitBranch,
 		a.BuildPack, a.Dockerfile, a.BaseDirectory, a.Port, a.HealthCheck, a.Status, a.FQDN,
@@ -30,7 +32,7 @@ func (r *AppRepo) CreateApplication(ctx context.Context, a *Application) error {
 		a.AutoDeploy, a.PortMappings, a.RedirectHTTPS, a.CPULimit, a.MemoryLimit,
 		a.ResourceGuardEnabled, a.ResourceGuardCPUAction, a.ResourceGuardMemoryAction,
 		a.ResourceGuardCPUPercent, a.ResourceGuardMemoryPercent, a.PreDeployCommand,
-		a.PostDeployCommand, now, now); err != nil {
+		a.PostDeployCommand, a.InstallCommand, a.BuildCommand, a.StartCommand, now, now); err != nil {
 		return fmt.Errorf("insert application: %w", err)
 	}
 	a.CreatedAt, a.UpdatedAt = Parse(now), Parse(now)
@@ -43,7 +45,8 @@ const appColumns = `id, environment_id, node_id, name, description, git_reposito
                     port_mappings, redirect_https, cpu_limit, memory_limit, resource_guard_enabled,
                     resource_guard_cpu_action, resource_guard_memory_action,
                     resource_guard_cpu_percent, resource_guard_memory_percent,
-                    pre_deploy_command, post_deploy_command, created_at, updated_at`
+                    pre_deploy_command, post_deploy_command, install_command, build_command,
+                    start_command, created_at, updated_at`
 
 func scanApp(scanner interface{ Scan(...any) error }) (*Application, error) {
 	var a Application
@@ -54,7 +57,8 @@ func scanApp(scanner interface{ Scan(...any) error }) (*Application, error) {
 		&a.AutoDeploy, &a.PortMappings, &a.RedirectHTTPS, &a.CPULimit, &a.MemoryLimit,
 		&a.ResourceGuardEnabled, &a.ResourceGuardCPUAction, &a.ResourceGuardMemoryAction,
 		&a.ResourceGuardCPUPercent, &a.ResourceGuardMemoryPercent,
-		&a.PreDeployCommand, &a.PostDeployCommand, &createdAt, &updatedAt)
+		&a.PreDeployCommand, &a.PostDeployCommand, &a.InstallCommand, &a.BuildCommand,
+		&a.StartCommand, &createdAt, &updatedAt)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrNotFound
@@ -129,7 +133,9 @@ func (r *AppRepo) UpdateApplication(ctx context.Context, a *Application) error {
 		                        resource_guard_enabled = ?, resource_guard_cpu_action = ?,
 		                        resource_guard_memory_action = ?, resource_guard_cpu_percent = ?,
 		                        resource_guard_memory_percent = ?,
-		                        pre_deploy_command = ?, post_deploy_command = ?, updated_at = ?
+		                        pre_deploy_command = ?, post_deploy_command = ?,
+		                        install_command = ?, build_command = ?, start_command = ?,
+		                        updated_at = ?
 		  WHERE id = ?`,
 		NullString(a.NodeID), a.Name, a.Description, a.GitRepository, a.GitBranch,
 		a.BuildPack, a.Dockerfile, a.BaseDirectory, a.Port, a.HealthCheck,
@@ -138,7 +144,8 @@ func (r *AppRepo) UpdateApplication(ctx context.Context, a *Application) error {
 		a.PortMappings, a.RedirectHTTPS, a.CPULimit, a.MemoryLimit,
 		a.ResourceGuardEnabled, a.ResourceGuardCPUAction, a.ResourceGuardMemoryAction,
 		a.ResourceGuardCPUPercent, a.ResourceGuardMemoryPercent, a.PreDeployCommand,
-		a.PostDeployCommand, Text(time.Now().UTC()), a.ID)
+		a.PostDeployCommand, a.InstallCommand, a.BuildCommand, a.StartCommand,
+		Text(time.Now().UTC()), a.ID)
 	if err != nil {
 		return err
 	}

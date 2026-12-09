@@ -44,6 +44,10 @@ type applicationRequest struct {
 	ResourceGuardMemoryPercent int    `json:"resourceGuardMemoryPercent"`
 	PreDeployCommand           string `json:"preDeployCommand"`
 	PostDeployCommand          string `json:"postDeployCommand"`
+	// Railpack command overrides; empty keeps Railpack's auto-detection.
+	InstallCommand string `json:"installCommand"`
+	BuildCommand   string `json:"buildCommand"`
+	StartCommand   string `json:"startCommand"`
 	// GitHub linkage, set when the application is created from the GitHub App
 	// repository picker. AutoDeploy defaults to true for those applications.
 	GitHubInstallationID int64  `json:"githubInstallationId"`
@@ -88,6 +92,11 @@ func (req applicationRequest) validate() error {
 	}
 	if _, err := parsePortMappings(req.PortMappings); err != nil {
 		return err
+	}
+	for _, cmd := range []string{req.InstallCommand, req.BuildCommand, req.StartCommand} {
+		if len(strings.TrimSpace(cmd)) > 1000 {
+			return errValidation("railpack command overrides must be at most 1000 characters")
+		}
 	}
 	return nil
 }
@@ -252,6 +261,9 @@ func (s *Server) createApplication(w http.ResponseWriter, r *http.Request) {
 		ResourceGuardMemoryPercent: req.ResourceGuardMemoryPercent,
 		PreDeployCommand:           strings.TrimSpace(req.PreDeployCommand),
 		PostDeployCommand:          strings.TrimSpace(req.PostDeployCommand),
+		InstallCommand:             strings.TrimSpace(req.InstallCommand),
+		BuildCommand:               strings.TrimSpace(req.BuildCommand),
+		StartCommand:               strings.TrimSpace(req.StartCommand),
 	}
 	if req.GitHubInstallationID > 0 {
 		if err := s.linkGitHubRepository(r, app, req); err != nil {
@@ -352,6 +364,9 @@ type applicationPatchRequest struct {
 	ResourceGuardMemoryPercent *int     `json:"resourceGuardMemoryPercent"`
 	PreDeployCommand           *string  `json:"preDeployCommand"`
 	PostDeployCommand          *string  `json:"postDeployCommand"`
+	InstallCommand             *string  `json:"installCommand"`
+	BuildCommand               *string  `json:"buildCommand"`
+	StartCommand               *string  `json:"startCommand"`
 	AutoDeploy                 *bool    `json:"autoDeploy"`
 }
 
@@ -535,6 +550,24 @@ func (s *Server) updateApplication(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.PostDeployCommand != nil {
 		existing.PostDeployCommand = strings.TrimSpace(*req.PostDeployCommand)
+	}
+	for _, cmd := range []struct {
+		value *string
+		set   func(string)
+	}{
+		{req.InstallCommand, func(v string) { existing.InstallCommand = v }},
+		{req.BuildCommand, func(v string) { existing.BuildCommand = v }},
+		{req.StartCommand, func(v string) { existing.StartCommand = v }},
+	} {
+		if cmd.value == nil {
+			continue
+		}
+		v := strings.TrimSpace(*cmd.value)
+		if len(v) > 1000 {
+			writeError(w, http.StatusBadRequest, "railpack command overrides must be at most 1000 characters")
+			return
+		}
+		cmd.set(v)
 	}
 	// The Domains card's "Redirect HTTP to HTTPS" switch is the default for
 	// the application's domains, so changing it applies to the existing ones.

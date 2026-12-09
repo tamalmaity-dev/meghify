@@ -171,6 +171,10 @@ export interface Application {
   resourceGuardMemoryPercent: number;
   preDeployCommand: string;
   postDeployCommand: string;
+  /** Railpack command overrides; empty keeps Railpack's auto-detection. */
+  installCommand: string;
+  buildCommand: string;
+  startCommand: string;
   /** Set when the repository is deployed through a GitHub App installation. */
   githubAppId?: string;
   githubInstallationId?: number;

@@ -33,3 +33,47 @@ func TestRailpackBuilderShellFuncs(t *testing.T) {
 		}
 	}
 }
+
+// Reserved Docker client variables must never reach the railpack build
+// env: exported into the build script, DOCKER_HOST and friends would
+// redirect the docker CLI/buildx away from the sandbox daemon (Coolify
+// filters the same list).
+func TestIsReservedDockerClientEnv(t *testing.T) {
+	for _, name := range []string{"DOCKER_HOST", "docker_host", "DOCKER_CONFIG", "BUILDKIT_HOST", "BUILDX_CONFIG", "DOCKER_CONTEXT"} {
+		if !isReservedDockerClientEnv(name) {
+			t.Fatalf("%q should be reserved", name)
+		}
+	}
+	for _, name := range []string{"NODE_ENV", "RAILPACK_NO_SPA", "DATABASE_URL"} {
+		if isReservedDockerClientEnv(name) {
+			t.Fatalf("%q should not be reserved", name)
+		}
+	}
+}
+
+// Panel command fields win over user-supplied RAILPACK_*_CMD variables;
+// an empty field leaves the user's variable untouched.
+func TestApplyRailpackCommandOverrides(t *testing.T) {
+	env := []string{"RAILPACK_BUILD_CMD=from-env", "RAILPACK_START_CMD=from-env", "KEEP=1"}
+
+	out := applyRailpackCommandOverrides(env, "", "npm run custom-build", "")
+	joined := strings.Join(out, "\n")
+	if !strings.Contains(joined, "RAILPACK_BUILD_CMD=npm run custom-build") {
+		t.Fatalf("panel build command should win: %v", out)
+	}
+	if strings.Contains(joined, "RAILPACK_BUILD_CMD=from-env") {
+		t.Fatalf("env build command should be replaced: %v", out)
+	}
+	if !strings.Contains(joined, "RAILPACK_START_CMD=from-env") {
+		t.Fatalf("empty field should keep the env start command: %v", out)
+	}
+	if !strings.Contains(joined, "KEEP=1") {
+		t.Fatalf("unrelated variables must survive: %v", out)
+	}
+
+	out = applyRailpackCommandOverrides(env, "npm ci", "", "node server.js")
+	joined = strings.Join(out, "\n")
+	if !strings.Contains(joined, "RAILPACK_INSTALL_CMD=npm ci") || !strings.Contains(joined, "RAILPACK_START_CMD=node server.js") {
+		t.Fatalf("install/start overrides missing: %v", out)
+	}
+}
