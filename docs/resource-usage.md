@@ -168,6 +168,11 @@ history chart, the live per-container RAM/CPU table, the Docker storage
 breakdown, and an optimization panel with the effective sandbox/cache
 limits, a live status checklist, **Stop sandbox now** and **Free up space**
 actions. The main dashboard keeps the compact version of the same cards.
+**Infrastructure → Cleanup** complements it for images specifically: every
+image listed as Active (a running container uses it — protected) or Unused
+(selectable), with filter, a panel-built-only toggle, a
+keep-newest-N-per-repository bulk select, and one-click deletion of the
+selection (the server re-checks running usage before removing anything).
 
 
 

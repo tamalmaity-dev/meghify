@@ -10,6 +10,7 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as CleanupRouteImport } from './routes/cleanup'
 import { Route as DatabasesRouteImport } from './routes/databases'
 import { Route as HelpRouteImport } from './routes/help'
 import { Route as JobsRouteImport } from './routes/jobs'
@@ -42,6 +43,11 @@ import { Route as SourcesAppIdRouteImport } from './routes/sources.$appId'
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const CleanupRoute = CleanupRouteImport.update({
+  id: '/cleanup',
+  path: '/cleanup',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DatabasesRoute = DatabasesRouteImport.update({
@@ -188,6 +194,7 @@ const SourcesAppIdRoute = SourcesAppIdRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/cleanup': typeof CleanupRoute
   '/databases': typeof DatabasesRouteWithChildren
   '/help': typeof HelpRoute
   '/jobs': typeof JobsRoute
@@ -219,6 +226,7 @@ export interface FileRoutesByFullPath {
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/cleanup': typeof CleanupRoute
   '/help': typeof HelpRoute
   '/jobs': typeof JobsRoute
   '/login': typeof LoginRoute
@@ -246,6 +254,7 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/cleanup': typeof CleanupRoute
   '/databases': typeof DatabasesRouteWithChildren
   '/help': typeof HelpRoute
   '/jobs': typeof JobsRoute
@@ -279,6 +288,7 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/cleanup'
     | '/databases'
     | '/help'
     | '/jobs'
@@ -310,6 +320,7 @@ export interface FileRouteTypes {
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/cleanup'
     | '/help'
     | '/jobs'
     | '/login'
@@ -336,6 +347,7 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/'
+    | '/cleanup'
     | '/databases'
     | '/help'
     | '/jobs'
@@ -368,6 +380,7 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  CleanupRoute: typeof CleanupRoute
   DatabasesRoute: typeof DatabasesRouteWithChildren
   HelpRoute: typeof HelpRoute
   JobsRoute: typeof JobsRoute
@@ -389,6 +402,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/cleanup': {
+      id: '/cleanup'
+      path: '/cleanup'
+      fullPath: '/cleanup'
+      preLoaderRoute: typeof CleanupRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/databases': {
@@ -671,6 +691,7 @@ const SourcesRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  CleanupRoute: CleanupRoute,
   DatabasesRoute: DatabasesRouteWithChildren,
   HelpRoute: HelpRoute,
   JobsRoute: JobsRoute,

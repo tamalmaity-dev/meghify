@@ -589,6 +589,25 @@ export interface DockerResourceLimits {
   imageKeep: number;
 }
 
+/** One image on the Cleanup page: active = a running container uses it. */
+export interface DockerImageInventoryRow {
+  id: string;
+  tags: string[];
+  sizeBytes: number;
+  createdAt: number;
+  managed: boolean;
+  active: boolean;
+  stoppedRef: boolean;
+}
+
+/** Outcome of a selective image removal. */
+export interface DockerImageRemoveResult {
+  removed: number;
+  reclaimedBytes: number;
+  skipped: string[];
+  failed: string[];
+}
+
 /** Server-scoped Docker cleanup schedule shown on the local server page. */
 export interface DockerCleanupSettings {
   enabled: boolean;

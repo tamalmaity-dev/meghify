@@ -170,6 +170,7 @@ type ContainerInfo struct {
 	ID      string            `json:"id"`
 	Name    string            `json:"name"`
 	Image   string            `json:"image"`
+	ImageID string            `json:"imageId"`
 	State   string            `json:"state"`
 	Status  string            `json:"status"`
 	Labels  map[string]string `json:"labels"`
@@ -517,6 +518,7 @@ func toContainerInfo(item container.Summary) *ContainerInfo {
 		ID:      item.ID,
 		Name:    strings.TrimPrefix(firstName(item.Names), "/"),
 		Image:   item.Image,
+		ImageID: item.ImageID,
 		State:   item.State,
 		Status:  item.Status,
 		Labels:  item.Labels,

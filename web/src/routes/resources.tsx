@@ -510,7 +510,10 @@ function OptimizationPanel() {
             <span className="font-mono">BUILD_CPU_LIMIT</span> /{" "}
             <span className="font-mono">BUILD_CACHE_KEEP</span> — change them in the panel
             environment and restart. Full tuning guide:{" "}
-            <span className="font-mono">docs/resource-usage.md</span>
+            <span className="font-mono">docs/resource-usage.md</span> ·{" "}
+            <Link to="/cleanup" className="text-brand hover:underline">
+              Open Cleanup to pick images by hand
+            </Link>
           </p>
         </CardContent>
       </Card>

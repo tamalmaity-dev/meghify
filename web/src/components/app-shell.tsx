@@ -14,6 +14,7 @@ import {
   Settings,
   Sun,
   TerminalSquare,
+  Trash2,
   Users,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -116,6 +117,7 @@ const NAV: readonly NavItem[] = [
   { to: "/sources", label: "Sources", icon: Github, adminOnly: true, group: "infrastructure" },
   { to: "/nodes", label: "Servers", icon: Server, adminOnly: true, group: "infrastructure" },
   { to: "/resources", label: "Resources", icon: Gauge, adminOnly: true, group: "infrastructure" },
+  { to: "/cleanup", label: "Cleanup", icon: Trash2, adminOnly: true, group: "infrastructure" },
   { to: "/terminal", label: "Terminal", icon: TerminalSquare, adminOnly: true, group: "infrastructure" },
   { to: "/jobs", label: "Job queue", icon: Boxes, adminOnly: true, group: "infrastructure" },
   { to: "/team", label: "Team", icon: Users, adminOnly: true, group: "panel" },

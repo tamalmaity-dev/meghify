@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.31.0](0.31.0.md) | 2026-12-09 | Feature: Infrastructure → Cleanup page — all images split Active (protected) vs Unused (selectable), search + panel-built filter, keep-newest-N bulk select defaulting to IMAGE_KEEP, hand-pick/select-all, two-step delete via new POST /docker/images/remove with server-side running-usage recheck; inventory from new GET /docker/images |
 | [0.30.1](0.30.1.md) | 2026-12-09 | Fix: old app images accumulated despite IMAGE_KEEP=1 — stopped leftover containers from interrupted releases pinned their images against retention forever. Retention now protects only running containers' images, and the post-release trim removes the app's stopped leftovers before pruning (logged) |
 | [0.30.0](0.30.0.md) | 2026-12-09 | Feature: new Infrastructure → Resources page — CPU/memory/storage tiles + history charts (incl. disk history), live per-container RAM/CPU table, Docker storage breakdown, and an optimization panel (effective sandbox/cache limits, Stop sandbox now, Free up space, live status checklist); new /docker/containers/usage, /docker/limits and /docker/sandbox/stop endpoints |
 | [0.29.4](0.29.4.md) | 2026-12-09 | Fix + docs: build helper container now capped with the resolved sandbox limits (was unlimited when BUILD_*_LIMIT unset); new docs/resource-usage.md with per-component RAM/CPU/storage tables, node-size auto-limit tables, storage breakdown, dashboard measurement notes and an optimization checklist |

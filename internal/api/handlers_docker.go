@@ -345,3 +345,199 @@ func (s *Server) dockerStopSandbox(w http.ResponseWriter, r *http.Request) {
 	s.audit(r.Context(), r, "docker.sandbox_stop", "docker", "", map[string]any{"stopped": stopped})
 	writeJSON(w, http.StatusOK, map[string]int{"stopped": stopped})
 }
+
+// dockerImageInventoryRow classifies one image for the Cleanup page:
+// active images are referenced by a running container right now;
+// stoppedRef means only stopped containers reference it (the engine will
+// refuse deletion until those go); managed marks panel-built images or
+// tags in a panel-stamped repository.
+type dockerImageInventoryRow struct {
+	ID         string   `json:"id"`
+	Tags       []string `json:"tags"`
+	SizeBytes  int64    `json:"sizeBytes"`
+	CreatedAt  int64    `json:"createdAt"`
+	Managed    bool     `json:"managed"`
+	Active     bool     `json:"active"`
+	StoppedRef bool     `json:"stoppedRef"`
+}
+
+func (s *Server) dockerImageInventory(w http.ResponseWriter, r *http.Request) {
+	if s.docker == nil {
+		writeError(w, http.StatusServiceUnavailable, "the Docker engine is unavailable")
+		return
+	}
+	ctx := r.Context()
+	images, err := s.docker.ListImages(ctx)
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	containers, err := s.docker.ListAllContainers(ctx)
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	running, stopped := map[string]bool{}, map[string]bool{}
+	for _, c := range containers {
+		if c.ImageID == "" {
+			continue
+		}
+		if c.State == "running" {
+			running[c.ImageID] = true
+		} else {
+			stopped[c.ImageID] = true
+		}
+	}
+	// Managed = stamped by this panel (label), or tagged in a repository a
+	// stamped image established — the same scoping the retention sweep uses.
+	managedRepos := map[string]bool{}
+	for _, img := range images {
+		if img.Labels["meghify.application"] == "" {
+			continue
+		}
+		for _, tag := range img.RepoTags {
+			if repo := docker.RepoOf(tag); repo != "" {
+				managedRepos[repo] = true
+			}
+		}
+	}
+	rows := make([]dockerImageInventoryRow, 0, len(images))
+	for _, img := range images {
+		tags := make([]string, 0, len(img.RepoTags))
+		managed := img.Labels["meghify.application"] != ""
+		for _, tag := range img.RepoTags {
+			if tag == "<none>:<none>" {
+				continue
+			}
+			tags = append(tags, tag)
+			if managedRepos[docker.RepoOf(tag)] {
+				managed = true
+			}
+		}
+		active := running[img.ID]
+		rows = append(rows, dockerImageInventoryRow{
+			ID: img.ID, Tags: tags, SizeBytes: img.Size, CreatedAt: img.Created,
+			Managed: managed, Active: active, StoppedRef: !active && stopped[img.ID],
+		})
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].SizeBytes > rows[j].SizeBytes })
+	writeJSON(w, http.StatusOK, rows)
+}
+
+type dockerImageRemoveItem struct {
+	ID   string   `json:"id"`
+	Tags []string `json:"tags"`
+}
+
+type dockerImageRemoveRequest struct {
+	Images []dockerImageRemoveItem `json:"images"`
+}
+
+type dockerImageRemoveResult struct {
+	Removed        int      `json:"removed"`
+	ReclaimedBytes int64    `json:"reclaimedBytes"`
+	Skipped        []string `json:"skipped"`
+	Failed         []string `json:"failed"`
+}
+
+// dockerImageRemove deletes operator-selected images. Images a running
+// container was created from are refused server-side regardless of what
+// the client sends; images only untagged (other repository tags remain)
+// are reported under failed, not removed.
+func (s *Server) dockerImageRemove(w http.ResponseWriter, r *http.Request) {
+	if s.docker == nil {
+		writeError(w, http.StatusServiceUnavailable, "the Docker engine is unavailable")
+		return
+	}
+	var req dockerImageRemoveRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(req.Images) == 0 || len(req.Images) > 200 {
+		writeError(w, http.StatusBadRequest, "select between 1 and 200 images")
+		return
+	}
+	ctx := r.Context()
+	images, err := s.docker.ListImages(ctx)
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	byID := make(map[string]int, len(images))
+	for i := range images {
+		byID[images[i].ID] = i
+	}
+	containers, err := s.docker.ListAllContainers(ctx)
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	running := map[string]bool{}
+	for _, c := range containers {
+		if c.State == "running" && c.ImageID != "" {
+			running[c.ImageID] = true
+		}
+	}
+
+	result := dockerImageRemoveResult{Skipped: []string{}, Failed: []string{}}
+	var untagged []string
+	for _, item := range req.Images {
+		idx, ok := byID[item.ID]
+		if !ok {
+			result.Failed = append(result.Failed, item.ID)
+			continue
+		}
+		info := images[idx]
+		if running[item.ID] {
+			result.Skipped = append(result.Skipped, item.ID)
+			continue
+		}
+		tags := item.Tags
+		if len(tags) == 0 {
+			tags = info.RepoTags
+		}
+		failed := false
+		for _, tag := range tags {
+			if tag == "" || tag == "<none>:<none>" {
+				continue
+			}
+			if err := s.docker.RemoveImage(ctx, tag); err != nil {
+				failed = true
+				break
+			}
+		}
+		if failed {
+			result.Failed = append(result.Failed, item.ID)
+			continue
+		}
+		untagged = append(untagged, item.ID)
+	}
+	// An image counts as removed only when every tag went and the engine
+	// no longer lists it (other-repository tags keep layers alive).
+	if len(untagged) > 0 {
+		if after, err := s.docker.ListImages(ctx); err == nil {
+			present := make(map[string]bool, len(after))
+			for _, img := range after {
+				present[img.ID] = true
+			}
+			for _, id := range untagged {
+				if !present[id] {
+					result.Removed++
+					result.ReclaimedBytes += images[byID[id]].Size
+				} else {
+					result.Failed = append(result.Failed, id)
+				}
+			}
+		} else {
+			result.Failed = append(result.Failed, untagged...)
+		}
+	}
+	s.clearDockerUsageCache()
+	s.audit(r.Context(), r, "docker.images_remove", "docker", "", map[string]any{
+		"requested": len(req.Images), "removed": result.Removed,
+		"skipped": len(result.Skipped), "failed": len(result.Failed),
+		"reclaimedBytes": result.ReclaimedBytes,
+	})
+	writeJSON(w, http.StatusOK, result)
+}
