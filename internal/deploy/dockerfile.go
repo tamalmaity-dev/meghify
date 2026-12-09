@@ -294,116 +294,146 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 	}
 	env = filtered
 
-	// Step 1: prepare. Build vars register as secret names in the plan;
-	// their values reach the build as docker build secrets in step 2.
-	// Exit 75 is railpack's "transient, worth retrying" (e.g. a network
-	// error downloading Mise); anything else fails the build at once.
-	planPath := path.Join(ctxDir, "railpack-plan.json")
-	prepareArgs := []string{"prepare", ctxDir, "--plan-out", planPath, "--info-out", path.Join(ctxDir, "railpack-info.json")}
+	// Railpack's Node provider regex-detects Next.js static exports
+	// (`output: 'export'` anywhere in next.config), so an app whose config
+	// mentions the string conditionally — but builds as a server — gets a
+	// static Caddy plan whose final "copy /app/out" step fails because the
+	// build never created that directory. Prepare+build therefore run in
+	// a loop: if the frontend build fails on a static plan the user did
+	// not explicitly force (RAILPACK_SPA_OUTPUT_DIR), re-prepare once with
+	// RAILPACK_NO_SPA=1 (Railpack's own opt-out, read from the prepare
+	// env) and rebuild as a server deployment.
+	effectiveEnv := env
+	spaForced := false
 	for _, kv := range env {
-		prepareArgs = append(prepareArgs, "--env", kv)
+		if strings.HasPrefix(kv, "RAILPACK_SPA_OUTPUT_DIR=") {
+			spaForced = true
+		}
 	}
-	for attempt := 0; ; attempt++ {
-		err := build.run(ctx, append([]string{"railpack"}, prepareArgs...)...)
-		if err == nil {
+	spaRetried := false
+	for {
+		// Step 1: prepare. Build vars register as secret names in the plan;
+		// their values reach the build as docker build secrets in step 2.
+		// Exit 75 is railpack's "transient, worth retrying" (e.g. a network
+		// error downloading Mise); anything else fails the build at once.
+		planPath := path.Join(ctxDir, "railpack-plan.json")
+		prepareArgs := []string{"prepare", ctxDir, "--plan-out", planPath, "--info-out", path.Join(ctxDir, "railpack-info.json")}
+		for _, kv := range effectiveEnv {
+			prepareArgs = append(prepareArgs, "--env", kv)
+		}
+		for prepAttempt := 0; ; prepAttempt++ {
+			err := build.run(ctx, append([]string{"railpack"}, prepareArgs...)...)
+			if err == nil {
+				break
+			}
+			if prepAttempt == 0 && strings.Contains(err.Error(), "code 75") {
+				sink.Write([]byte("[*] railpack prepare hit a transient failure, retrying once\n"))
+				continue
+			}
+			return fmt.Errorf("railpack prepare: %w", err)
+		}
+		// A static (SPA) plan deploys by running Caddy; a server plan never
+		// mentions it in the deploy command.
+		spaPlan := build.run(ctx, "sh", "-c", "grep -q 'caddy run' "+shellQuote(planPath)) == nil
+
+		// Step 2: build with the railpack frontend, mirroring buildNixpacks'
+		// script and Coolify's/Dokploy's railpack builder lifecycle: a named
+		// docker-container builder (meghify-railpack, created once and reused
+		// across builds in the long-lived sandbox daemon), bootstrapped via
+		// inspect, building with --network host --load. The builder is
+		// health-checked before the build and its logs are dumped on failure,
+		// so a builder that cannot boot is diagnosable from the deployment log
+		// instead of surfacing as an opaque "container is restarting". The
+		// frontend tag matches the helper's railpack (RAILPACK_VERSION env
+		// baked into the helper image; GHCR tags carry the v prefix).
+		secretsHash := sha256.Sum256([]byte(strings.Join(effectiveEnv, "\n")))
+		script := &strings.Builder{}
+		script.WriteString("set -e\n")
+		script.WriteString("cd " + shellQuote(ctxDir) + "\n")
+		script.WriteString("if [ -z \"$RAILPACK_VERSION\" ]; then RP_VERSION=$(railpack --version 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -n1 || true); if [ -n \"$RP_VERSION\" ]; then RAILPACK_VERSION=\"v$RP_VERSION\"; fi; fi\n")
+		script.WriteString("SYNTAX=\"ghcr.io/railwayapp/railpack-frontend:${RAILPACK_VERSION:-latest}\"\n")
+		names := make([]string, 0, len(effectiveEnv))
+		for _, kv := range effectiveEnv {
+			name, value, _ := strings.Cut(kv, "=")
+			if !validEnvName(name) {
+				continue
+			}
+			names = append(names, name)
+			script.WriteString("export " + name + "=" + shellQuote(value) + "\n")
+		}
+		script.WriteString(railpackBuilderShellFuncs())
+		// Boot the named builder before building: the first attempt carries
+		// GC flags (bare-MB keepstorage — see railpackBuilderShellFuncs); if
+		// buildkitd still refuses to start, dump the builder container's logs
+		// and retry once with a completely plain builder, exactly as Coolify
+		// and Dokploy create theirs.
+		script.WriteString("if ! ensure_railpack_builder gc; then\n")
+		script.WriteString("  echo '[!] railpack builder failed to start with GC flags - dumping builder logs, retrying with a plain builder'\n")
+		script.WriteString("  dump_railpack_builder_logs\n")
+		script.WriteString("  DOCKER_CONFIG=/root/.docker docker buildx rm meghify-railpack >/dev/null 2>&1 || true\n")
+		script.WriteString("  docker rm -f buildx_buildkit_meghify-railpack0 >/dev/null 2>&1 || true\n")
+		script.WriteString("  if ! ensure_railpack_builder plain; then\n")
+		script.WriteString("    dump_railpack_builder_logs\n")
+		script.WriteString("    echo '[!] railpack builder failed to start'\n")
+		script.WriteString("    exit 1\n")
+		script.WriteString("  fi\n")
+		script.WriteString("fi\n")
+		buildCmd := &strings.Builder{}
+		buildCmd.WriteString("DOCKER_CONFIG=/root/.docker DOCKER_BUILDKIT=1 docker buildx build --builder meghify-railpack --network host --progress=plain " +
+			"--build-arg BUILDKIT_SYNTAX=\"$SYNTAX\" " +
+			"--build-arg cache-key=" + shellQuote(app.ID) + " " +
+			"--build-arg secrets-hash=" + hex.EncodeToString(secretsHash[:]) + " ")
+		if build.secret != "" {
+			buildCmd.WriteString("--build-arg github-token=" + shellQuote(build.secret) + " ")
+		}
+		for _, name := range names {
+			buildCmd.WriteString("--secret id=" + shellQuote(name) + ",env=" + shellQuote(name) + " ")
+		}
+		for _, flag := range p.addHostFlags(ctx, app) {
+			buildCmd.WriteString(flag + " ")
+		}
+		for _, label := range sortedLabelFlags(map[string]string{
+			"meghify.application": app.ID,
+			"meghify.environment": app.EnvironmentID,
+		}) {
+			buildCmd.WriteString("--label " + label + " ")
+		}
+		if payload.NoCache {
+			buildCmd.WriteString("--no-cache ")
+		}
+		buildCmd.WriteString("-f railpack-plan.json --load -t " + shellQuote(imageRef) + " .")
+		script.WriteString("if " + buildCmd.String() + "; then BUILD_RC=0; else BUILD_RC=$?; fi\n")
+		// The builder intentionally persists in the sandbox daemon for the
+		// next build (Coolify does the same), with its buildx metadata kept
+		// in the persisted buildx volume; its cache is GC-bounded when the
+		// builder was created with the GC flags, and the sandbox idle sweep
+		// reclaims the whole daemon when idle.
+		script.WriteString("exit $BUILD_RC\n")
+		if err := build.writeFile(ctx, "/workspace/build.sh", script.String()); err != nil {
+			return err
+		}
+		frontendErr := build.run(ctx, "sh", "/workspace/build.sh")
+		if frontendErr == nil {
 			break
 		}
-		if attempt == 0 && strings.Contains(err.Error(), "code 75") {
-			sink.Write([]byte("[*] railpack prepare hit a transient failure, retrying once\n"))
+		if !spaRetried && spaPlan && !spaForced {
+			spaRetried = true
+			effectiveEnv = append(append([]string{}, env...), "RAILPACK_NO_SPA=1")
+			sink.Write([]byte("[!] railpack planned a static (SPA/Caddy) deployment but the build produced no static output directory — re-planning as a server deployment (RAILPACK_NO_SPA=1) and rebuilding\n"))
 			continue
 		}
-		return fmt.Errorf("railpack prepare: %w", err)
-	}
-
-	// Step 2: build with the railpack frontend, mirroring buildNixpacks'
-	// script and Coolify's/Dokploy's railpack builder lifecycle: a named
-	// docker-container builder (meghify-railpack, created once and reused
-	// across builds in the long-lived sandbox daemon), bootstrapped via
-	// inspect, building with --network host --load. The builder is
-	// health-checked before the build and its logs are dumped on failure,
-	// so a builder that cannot boot is diagnosable from the deployment log
-	// instead of surfacing as an opaque "container is restarting". The
-	// frontend tag matches the helper's railpack (RAILPACK_VERSION env
-	// baked into the helper image; GHCR tags carry the v prefix).
-	secretsHash := sha256.Sum256([]byte(strings.Join(env, "\n")))
-	script := &strings.Builder{}
-	script.WriteString("set -e\n")
-	script.WriteString("cd " + shellQuote(ctxDir) + "\n")
-	script.WriteString("if [ -z \"$RAILPACK_VERSION\" ]; then RP_VERSION=$(railpack --version 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -n1 || true); if [ -n \"$RP_VERSION\" ]; then RAILPACK_VERSION=\"v$RP_VERSION\"; fi; fi\n")
-	script.WriteString("SYNTAX=\"ghcr.io/railwayapp/railpack-frontend:${RAILPACK_VERSION:-latest}\"\n")
-	names := make([]string, 0, len(env))
-	for _, kv := range env {
-		name, value, _ := strings.Cut(kv, "=")
-		if !validEnvName(name) {
-			continue
-		}
-		names = append(names, name)
-		script.WriteString("export " + name + "=" + shellQuote(value) + "\n")
-	}
-	script.WriteString(railpackBuilderShellFuncs())
-	// Boot the named builder before building: the first attempt carries
-	// GC flags (bare-MB keepstorage — see railpackBuilderShellFuncs); if
-	// buildkitd still refuses to start, dump the builder container's logs
-	// and retry once with a completely plain builder, exactly as Coolify
-	// and Dokploy create theirs.
-	script.WriteString("if ! ensure_railpack_builder gc; then\n")
-	script.WriteString("  echo '[!] railpack builder failed to start with GC flags - dumping builder logs, retrying with a plain builder'\n")
-	script.WriteString("  dump_railpack_builder_logs\n")
-	script.WriteString("  DOCKER_CONFIG=/root/.docker docker buildx rm meghify-railpack >/dev/null 2>&1 || true\n")
-	script.WriteString("  docker rm -f buildx_buildkit_meghify-railpack0 >/dev/null 2>&1 || true\n")
-	script.WriteString("  if ! ensure_railpack_builder plain; then\n")
-	script.WriteString("    dump_railpack_builder_logs\n")
-	script.WriteString("    echo '[!] railpack builder failed to start'\n")
-	script.WriteString("    exit 1\n")
-	script.WriteString("  fi\n")
-	script.WriteString("fi\n")
-	buildCmd := &strings.Builder{}
-	buildCmd.WriteString("DOCKER_CONFIG=/root/.docker DOCKER_BUILDKIT=1 docker buildx build --builder meghify-railpack --network host --progress=plain " +
-		"--build-arg BUILDKIT_SYNTAX=\"$SYNTAX\" " +
-		"--build-arg cache-key=" + shellQuote(app.ID) + " " +
-		"--build-arg secrets-hash=" + hex.EncodeToString(secretsHash[:]) + " ")
-	if build.secret != "" {
-		buildCmd.WriteString("--build-arg github-token=" + shellQuote(build.secret) + " ")
-	}
-	for _, name := range names {
-		buildCmd.WriteString("--secret id=" + shellQuote(name) + ",env=" + shellQuote(name) + " ")
-	}
-	for _, flag := range p.addHostFlags(ctx, app) {
-		buildCmd.WriteString(flag + " ")
-	}
-	for _, label := range sortedLabelFlags(map[string]string{
-		"meghify.application": app.ID,
-		"meghify.environment": app.EnvironmentID,
-	}) {
-		buildCmd.WriteString("--label " + label + " ")
-	}
-	if payload.NoCache {
-		buildCmd.WriteString("--no-cache ")
-	}
-	buildCmd.WriteString("-f railpack-plan.json --load -t " + shellQuote(imageRef) + " .")
-	script.WriteString("if " + buildCmd.String() + "; then BUILD_RC=0; else BUILD_RC=$?; fi\n")
-	// The builder intentionally persists in the sandbox daemon for the
-	// next build (Coolify does the same), with its buildx metadata kept
-	// in the persisted buildx volume; its cache is GC-bounded when the
-	// builder was created with the GC flags, and the sandbox idle sweep
-	// reclaims the whole daemon when idle.
-	script.WriteString("exit $BUILD_RC\n")
-	if err := build.writeFile(ctx, "/workspace/build.sh", script.String()); err != nil {
-		return err
-	}
-	if err := build.run(ctx, "sh", "/workspace/build.sh"); err != nil {
 		// The frontend path needs a BuildKit-capable builder in the sandbox;
 		// where that is unavailable, the one-step CLI build against a
 		// freshly booted plain builder still produces the image (without
 		// panel labels/add-host for this build). Dump the builder
 		// container's logs first so a boot failure is visible in the
 		// deployment log rather than an opaque exit code.
-		sink.Write([]byte("[!] railpack frontend build failed (" + err.Error() + ") — falling back to one-step railpack build\n"))
+		sink.Write([]byte("[!] railpack frontend build failed (" + frontendErr.Error() + ") — falling back to one-step railpack build\n"))
 		_ = build.run(ctx, "sh", "-c", "docker logs --tail 80 buildx_buildkit_meghify-railpack0 2>&1 || true")
 		fallback := &strings.Builder{}
 		fallback.WriteString(railpackBuilderShellFuncs())
 		fallback.WriteString("if ! ensure_railpack_builder plain; then dump_railpack_builder_logs; exit 1; fi\n")
-		for _, kv := range env {
+		for _, kv := range effectiveEnv {
 			name, value, _ := strings.Cut(kv, "=")
 			if !validEnvName(name) {
 				continue
@@ -413,9 +443,13 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		// After the build vars: a user-supplied DOCKER_CONFIG must not
 		// redirect buildx metadata away from the persisted volume.
 		fallback.WriteString("export DOCKER_CONFIG=/root/.docker\n")
-		fallback.WriteString("export BUILDKIT_HOST=docker-container://meghify-railpack\n")
+		// BUILDKIT_HOST's final component must be the builder *container*
+		// name (buildx names it buildx_buildkit_<instance>0), not the buildx
+		// instance name — the instance form fails client.New with "failed to
+		// get buildkit information" even while buildkitd is healthy.
+		fallback.WriteString("export BUILDKIT_HOST=docker-container://buildx_buildkit_meghify-railpack0\n")
 		fallbackArgs := []string{"build", ctxDir, "--name", imageRef, "--cache-key", app.ID}
-		for _, kv := range env {
+		for _, kv := range effectiveEnv {
 			fallbackArgs = append(fallbackArgs, "--env", kv)
 		}
 		if payload.NoCache {
@@ -426,6 +460,7 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		if ferr := build.run(ctx, "sh", "-c", fallback.String()); ferr != nil {
 			return fmt.Errorf("railpack build: %w", ferr)
 		}
+		break
 	}
 	if build.sandboxed {
 		return build.transferImage(ctx, imageRef)
