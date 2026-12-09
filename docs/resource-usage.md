@@ -162,6 +162,15 @@ release's helper).
 
 ## 📊 How the dashboard measures
 
+The panel's **Infrastructure → Resources** page (admin-only) shows all of
+this live in one place: CPU/memory tiles and history charts, a disk-usage
+history chart, the live per-container RAM/CPU table, the Docker storage
+breakdown, and an optimization panel with the effective sandbox/cache
+limits, a live status checklist, **Stop sandbox now** and **Free up space**
+actions. The main dashboard keeps the compact version of the same cards.
+
+
+
 - **CPU & memory graph** — host-wide samples (~15 s): everything on the
   machine, panel and proxy included. Memory is the working set (reclaimable
   page cache discounted), so a build spike that settles is real usage

@@ -309,6 +309,9 @@ func (s *Server) Router() http.Handler {
 		r.Route("/docker", func(r chi.Router) {
 			r.Use(s.authMW.RequireAdmin)
 			r.Get("/df", s.dockerDiskUsage)
+			r.Get("/containers/usage", s.dockerContainerUsage)
+			r.Get("/limits", s.dockerLimits)
+			r.Post("/sandbox/stop", s.dockerStopSandbox)
 			r.Get("/cleanup", s.dockerCleanupSettings)
 			r.Put("/cleanup", s.updateDockerCleanupSettings)
 			r.Post("/cleanup", s.dockerCleanup)

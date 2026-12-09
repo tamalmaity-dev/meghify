@@ -16,6 +16,7 @@ import { Route as JobsRouteImport } from './routes/jobs'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as NodesRouteImport } from './routes/nodes'
 import { Route as ProjectsRouteImport } from './routes/projects'
+import { Route as ResourcesRouteImport } from './routes/resources'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SourcesRouteImport } from './routes/sources'
 import { Route as TeamRouteImport } from './routes/team'
@@ -71,6 +72,11 @@ const NodesRoute = NodesRouteImport.update({
 const ProjectsRoute = ProjectsRouteImport.update({
   id: '/projects',
   path: '/projects',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ResourcesRoute = ResourcesRouteImport.update({
+  id: '/resources',
+  path: '/resources',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SettingsRoute = SettingsRouteImport.update({
@@ -188,6 +194,7 @@ export interface FileRoutesByFullPath {
   '/login': typeof LoginRoute
   '/nodes': typeof NodesRouteWithChildren
   '/projects': typeof ProjectsRouteWithChildren
+  '/resources': typeof ResourcesRoute
   '/settings': typeof SettingsRouteWithChildren
   '/sources': typeof SourcesRouteWithChildren
   '/team': typeof TeamRoute
@@ -215,6 +222,7 @@ export interface FileRoutesByTo {
   '/help': typeof HelpRoute
   '/jobs': typeof JobsRoute
   '/login': typeof LoginRoute
+  '/resources': typeof ResourcesRoute
   '/team': typeof TeamRoute
   '/terminal': typeof TerminalRoute
   '/applications/$applicationId': typeof ApplicationsApplicationIdRoute
@@ -244,6 +252,7 @@ export interface FileRoutesById {
   '/login': typeof LoginRoute
   '/nodes': typeof NodesRouteWithChildren
   '/projects': typeof ProjectsRouteWithChildren
+  '/resources': typeof ResourcesRoute
   '/settings': typeof SettingsRouteWithChildren
   '/sources': typeof SourcesRouteWithChildren
   '/team': typeof TeamRoute
@@ -276,6 +285,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/nodes'
     | '/projects'
+    | '/resources'
     | '/settings'
     | '/sources'
     | '/team'
@@ -303,6 +313,7 @@ export interface FileRouteTypes {
     | '/help'
     | '/jobs'
     | '/login'
+    | '/resources'
     | '/team'
     | '/terminal'
     | '/applications/$applicationId'
@@ -331,6 +342,7 @@ export interface FileRouteTypes {
     | '/login'
     | '/nodes'
     | '/projects'
+    | '/resources'
     | '/settings'
     | '/sources'
     | '/team'
@@ -362,6 +374,7 @@ export interface RootRouteChildren {
   LoginRoute: typeof LoginRoute
   NodesRoute: typeof NodesRouteWithChildren
   ProjectsRoute: typeof ProjectsRouteWithChildren
+  ResourcesRoute: typeof ResourcesRoute
   SettingsRoute: typeof SettingsRouteWithChildren
   SourcesRoute: typeof SourcesRouteWithChildren
   TeamRoute: typeof TeamRoute
@@ -418,6 +431,13 @@ declare module '@tanstack/react-router' {
       path: '/projects'
       fullPath: '/projects'
       preLoaderRoute: typeof ProjectsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/resources': {
+      id: '/resources'
+      path: '/resources'
+      fullPath: '/resources'
+      preLoaderRoute: typeof ResourcesRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/settings': {
@@ -657,6 +677,7 @@ const rootRouteChildren: RootRouteChildren = {
   LoginRoute: LoginRoute,
   NodesRoute: NodesRouteWithChildren,
   ProjectsRoute: ProjectsRouteWithChildren,
+  ResourcesRoute: ResourcesRoute,
   SettingsRoute: SettingsRouteWithChildren,
   SourcesRoute: SourcesRouteWithChildren,
   TeamRoute: TeamRoute,

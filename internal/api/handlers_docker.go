@@ -8,8 +8,10 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -233,4 +235,113 @@ func (s *Server) dockerCleanup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+// dockerContainerUsageRow is one row of the Resources page's live
+// per-container table.
+type dockerContainerUsageRow struct {
+	ID               string  `json:"id"`
+	Name             string  `json:"name"`
+	Image            string  `json:"image"`
+	State            string  `json:"state"`
+	CPUPercent       float64 `json:"cpuPercent"`
+	MemoryBytes      int64   `json:"memoryBytes"`
+	MemoryLimitBytes int64   `json:"memoryLimitBytes"`
+}
+
+// dockerContainerUsage samples every running container on this engine
+// once (the daemon's one-shot stats priming makes the CPU figure usable)
+// and returns them heaviest-first. Containers that exit between listing
+// and sampling are skipped.
+func (s *Server) dockerContainerUsage(w http.ResponseWriter, r *http.Request) {
+	if s.docker == nil {
+		writeError(w, http.StatusServiceUnavailable, "the Docker engine is unavailable")
+		return
+	}
+	ctx := r.Context()
+	containers, err := s.docker.ListAllContainers(ctx)
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	rows := make([]dockerContainerUsageRow, 0, len(containers))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 8)
+	for _, c := range containers {
+		if c.State != "running" {
+			continue
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(c *docker.ContainerInfo) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			usage, err := s.docker.ContainerUsage(ctx, c.ID)
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			rows = append(rows, dockerContainerUsageRow{
+				ID: c.ID, Name: c.Name, Image: c.Image, State: c.State,
+				CPUPercent: usage.CPUPercent, MemoryBytes: usage.MemoryBytes,
+				MemoryLimitBytes: usage.MemoryLimit,
+			})
+			mu.Unlock()
+		}(c)
+	}
+	wg.Wait()
+	sort.Slice(rows, func(i, j int) bool { return rows[i].MemoryBytes > rows[j].MemoryBytes })
+	writeJSON(w, http.StatusOK, rows)
+}
+
+// dockerLimitsPayload is the Resources page's optimization snapshot: the
+// effective sandbox caps (explicit BUILD_*_LIMIT or auto half-node) and
+// the panel knobs that bound build memory, CPU and cache disk.
+type dockerLimitsPayload struct {
+	SandboxRunning      bool    `json:"sandboxRunning"`
+	SandboxCPU          float64 `json:"sandboxCpu"`
+	SandboxMemoryBytes  int64   `json:"sandboxMemoryBytes"`
+	SandboxExplicit     bool    `json:"sandboxExplicit"`
+	BuildCacheKeepBytes int64   `json:"buildCacheKeepBytes"`
+	BuildConcurrency    int     `json:"buildConcurrency"`
+	SandboxIdleSeconds  int64   `json:"sandboxIdleSeconds"`
+	ImageKeep           int     `json:"imageKeep"`
+}
+
+func (s *Server) dockerLimits(w http.ResponseWriter, r *http.Request) {
+	payload := dockerLimitsPayload{}
+	if s.cfg != nil {
+		payload.BuildCacheKeepBytes = s.cfg.BuildCacheKeepBytes()
+		payload.BuildConcurrency = s.cfg.BuildConcurrency
+		payload.SandboxIdleSeconds = int64(s.cfg.BuildSandboxIdle / time.Second)
+		payload.ImageKeep = s.cfg.ImageKeep
+	}
+	if s.pipeline != nil {
+		cpu, mem, explicit := s.pipeline.EffectiveBuildLimits(r.Context())
+		payload.SandboxCPU, payload.SandboxMemoryBytes, payload.SandboxExplicit = cpu, mem, explicit
+	}
+	if s.docker != nil {
+		if info, err := s.docker.ContainerByName(r.Context(), "buildd"); err == nil && info != nil {
+			payload.SandboxRunning = info.State == "running"
+		}
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+// dockerStopSandbox stops the build sandbox now instead of waiting for
+// the idle sweep, releasing its RAM back to the host. The next
+// deployment starts it again.
+func (s *Server) dockerStopSandbox(w http.ResponseWriter, r *http.Request) {
+	if s.pipeline == nil {
+		writeError(w, http.StatusServiceUnavailable, "the deployment pipeline is unavailable")
+		return
+	}
+	stopped, err := s.pipeline.StopAllSandboxes(r.Context())
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	s.audit(r.Context(), r, "docker.sandbox_stop", "docker", "", map[string]any{"stopped": stopped})
+	writeJSON(w, http.StatusOK, map[string]int{"stopped": stopped})
 }

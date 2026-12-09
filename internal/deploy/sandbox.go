@@ -352,6 +352,15 @@ func (p *Pipeline) sandboxLimits(ctx context.Context) (float64, int64) {
 	return cpu, memory
 }
 
+// EffectiveBuildLimits resolves the CPU/memory the sandbox will be created
+// with (explicit BUILD_*_LIMIT values, else the auto half-node values) and
+// whether both were explicitly configured. It backs the Resources page's
+// limits card.
+func (p *Pipeline) EffectiveBuildLimits(ctx context.Context) (cpu float64, memory int64, explicit bool) {
+	cpu, memory = p.sandboxLimits(ctx)
+	return cpu, memory, p.buildCPULimit > 0 && p.buildMemoryLimit > 0
+}
+
 // sandboxLimitDrift reports whether an existing sandbox's limits differ from
 // explicitly configured ones (BUILD_CPU_LIMIT, BUILD_MEMORY_LIMIT).
 func (p *Pipeline) sandboxLimitDrift(ctx context.Context, id string) bool {

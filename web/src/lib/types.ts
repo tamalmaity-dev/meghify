@@ -566,6 +566,29 @@ export interface DockerCleanupResult {
 export type DockerCleanupTrigger = "schedule" | "threshold";
 export type DockerCleanupImages = "keep" | "remove";
 
+/** One live per-container sample on the Resources page (memory-sorted). */
+export interface DockerContainerUsage {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  cpuPercent: number;
+  memoryBytes: number;
+  memoryLimitBytes: number;
+}
+
+/** Effective build limits and panel knobs on the Resources page. */
+export interface DockerResourceLimits {
+  sandboxRunning: boolean;
+  sandboxCpu: number;
+  sandboxMemoryBytes: number;
+  sandboxExplicit: boolean;
+  buildCacheKeepBytes: number;
+  buildConcurrency: number;
+  sandboxIdleSeconds: number;
+  imageKeep: number;
+}
+
 /** Server-scoped Docker cleanup schedule shown on the local server page. */
 export interface DockerCleanupSettings {
   enabled: boolean;
