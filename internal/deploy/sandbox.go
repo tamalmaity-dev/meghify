@@ -33,6 +33,13 @@ const (
 	// ephemeral helper. Coolify mounts the host's ~/.docker/buildx into
 	// its helper for the same reason (their PR #10511).
 	buildxVolumeName = "meghify-buildx-config"
+
+	// railpackBuilderContainerName is the container the docker-container
+	// buildx driver creates for the meghify-railpack builder inside the
+	// sandbox daemon (buildx names it buildx_buildkit_<instance>0). The
+	// shell bootstrap scripts spell the same name literally; keep them
+	// in sync.
+	railpackBuilderContainerName = "buildx_buildkit_meghify-railpack0"
 )
 
 // sandboxInfo tells the build helper how to reach the sandbox.

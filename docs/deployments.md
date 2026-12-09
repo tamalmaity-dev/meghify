@@ -137,10 +137,12 @@ quietly. These guards keep it in check:
   repository the panel has already stamped are swept, so an unrelated image
   on the same engine is left alone.
 - **Bounded build cache** — `BUILD_CACHE_KEEP` (default **8g**) caps the
-  Docker build cache, on the engine and inside the build sandbox. The bound is
-  enforced right after every release, not only at cleanup time, and a prune
-  keeps the most recently used records first (nixpacks' `--cache-key` mounts
-  survive as long as they fit the bound). `0` disables the bound.
+  Docker build cache, on the engine and inside the build sandbox — including
+  the railpack docker-container builder's cache, pruned through buildctl in
+  the builder container (the embedded-builder prune cannot reach it). The
+  bound is enforced right after every release, not only at cleanup time, and
+  a prune keeps the most recently used records first (nixpacks' `--cache-key`
+  mounts survive as long as they fit the bound). `0` disables the bound.
 - **Orphaned application state is reclaimed** - cleanup removes application
   containers whose `meghify.application` label points at a deleted record. It
   does this before the image sweep, so a stopped container cannot protect its

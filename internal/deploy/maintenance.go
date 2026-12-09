@@ -296,7 +296,7 @@ func SandboxDiskUsage(ctx context.Context, client *docker.Client) (SandboxUsage,
 
 // PruneSandbox bounds the sandbox daemon's storage: its build cache is pruned
 // back to keepCache bytes (most recently used records survive) and untagged
-// images from failed builds go. keepCache <= 0 leaves the cache unbounded.
+// images from failed builds go. keepCache <= 0 leaves the caches unbounded.
 // ok is false when the sandbox is absent or stopped — callers treat that as
 // "nothing to do" rather than an error.
 func PruneSandbox(ctx context.Context, client *docker.Client, keepCache int64) (int64, bool, error) {
@@ -310,6 +310,22 @@ func PruneSandbox(ctx context.Context, client *docker.Client, keepCache int64) (
 			return 0, reachable, err
 		}
 		ok = reachable
+		reclaimed += parseReclaimedSpace(out)
+
+		// Railpack builds run on the docker-container builder, whose cache
+		// lives in its own state volume inside the sandbox — the embedded
+		// prune above never reaches it (the same gap Coolify hit and
+		// closed with a builder-scoped prune). Bound it with buildctl
+		// exec'd into the builder container through the sandbox daemon.
+		// Best-effort: before the first railpack build the container does
+		// not exist, and prune is safe to run alongside a build (buildkit
+		// skips records in use).
+		out, reachable, err = execSandbox(ctx, client,
+			"docker exec "+railpackBuilderContainerName+" buildctl prune --keep-storage "+
+				strconv.FormatInt(keepCache, 10)+" 2>/dev/null || true")
+		if err != nil {
+			return reclaimed, reachable, err
+		}
 		reclaimed += parseReclaimedSpace(out)
 	}
 
