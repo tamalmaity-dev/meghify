@@ -212,6 +212,10 @@ breaks current Next.js dependencies.
 
 ### How Railpack builds work in Meghify
 
+> User guide: [Railpack Builds](railpack.md) covers selecting the pack,
+> command overrides, `RAILPACK_*` variables, `railpack.json`, static-site
+> detection and troubleshooting. This section is the implementation detail.
+
 Railpack is Railway's successor to Nixpacks. Instead of generating a
 Dockerfile around a Nix store, it analyzes the repo, writes a **build
 plan**, and executes that plan as a BuildKit frontend graph: tools are

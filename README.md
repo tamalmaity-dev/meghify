@@ -237,6 +237,7 @@ Full details live in the docs folder:
 | [docs/ci-release.md](docs/ci-release.md) | the CI gates, the release workflow, how versions get stamped into binaries |
 | [docs/github-apps.md](docs/github-apps.md) | connecting GitHub: creating the app from the panel, installations, repository pickers, push-to-deploy webhooks |
 | [docs/deployments.md](docs/deployments.md) | the build pipeline, the isolated build sandbox, build packs, deployment history and logs |
+| [docs/railpack.md](docs/railpack.md) | Railpack builds: deploy walkthrough, builder lifecycle, command overrides, railpack.json, SPA detection, variables, troubleshooting |
 | [docs/malware-removal.md](docs/malware-removal.md) | host malware scan, quarantine-first removal, the automatic-removal policy and its safety guards |
 | [docs/resource-guard.md](docs/resource-guard.md) | resource protection: sustained detection windows, throttle→stop escalation, leak projection, host emergencies and workload coverage |
 | [docs/email-notifications.md](docs/email-notifications.md) | email notifications via your own SMTP server: provider presets (Gmail/Outlook/custom), events and setup guides |
