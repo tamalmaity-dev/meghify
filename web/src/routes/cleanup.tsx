@@ -45,7 +45,10 @@ export function CleanupPage() {
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState("");
-  const [managedOnly, setManagedOnly] = useState(true);
+  // Default to showing everything: with the panel-built filter on, a server
+  // whose unused images are all foreign (base images, stopped-referenced
+  // helpers) renders a misleadingly empty Unused table.
+  const [managedOnly, setManagedOnly] = useState(false);
   const [keepN, setKeepN] = useState("1");
   const [confirmDelete, setConfirmDelete] = useState(false);
 
@@ -82,6 +85,7 @@ export function CleanupPage() {
   const activeRows = visible.filter((row) => row.active);
   const unusedRows = visible.filter((row) => !row.active);
   const unusedAll = rows.filter((row) => !row.active);
+  const unusedHidden = unusedAll.length - unusedRows.length;
   const maxSize = Math.max(1, ...rows.map((row) => row.sizeBytes));
 
   const selectedRows = useMemo(
@@ -318,7 +322,9 @@ export function CleanupPage() {
         emptyText={
           inventory.isLoading
             ? "Loading images…"
-            : "No unused images — everything on this server is in use (or filtered out)."
+            : unusedHidden > 0
+              ? `No unused images match the current filter — ${unusedHidden} unused hidden (turn off “Panel-built images only” or clear the search).`
+              : "No unused images — everything on this server is in use."
         }
       />
 
