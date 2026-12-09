@@ -66,11 +66,13 @@ func RunDockerCleanup(ctx context.Context, client *docker.Client, store *db.Stor
 		return result, finish(docker.ErrEngineUnavailable)
 	}
 
-	// Images served by any container, running or stopped, survive the pass.
+	// Images served by a running container survive the pass. Stopped
+	// containers deliberately do not protect (same rule as the retention
+	// sweep): a stopped leftover would otherwise pin its image forever.
 	protect := map[string]struct{}{}
 	if containers, listErr := client.ListContainers(ctx, "", ""); listErr == nil {
 		for _, container := range containers {
-			if container.Image != "" {
+			if container.State == "running" && container.Image != "" {
 				protect[container.Image] = struct{}{}
 			}
 		}

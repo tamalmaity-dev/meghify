@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { api, formatBytes } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { PageHeader } from "@/components/app-shell";
+import { DockerCleanupPanel } from "@/components/docker-cleanup";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -205,6 +206,10 @@ export function CleanupPage() {
           value={String(selectedRows.length)}
           hint={selectedRows.length ? `~${formatBytes(selectedBytes)}` : "nothing picked yet"}
         />
+      </div>
+
+      <div className="mb-5">
+        <DockerCleanupPanel />
       </div>
 
       <Card className="mb-4">

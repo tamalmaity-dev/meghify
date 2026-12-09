@@ -147,10 +147,11 @@ func collectGarbage(ctx context.Context, store *db.Store, client *docker.Client,
 	if client == nil {
 		return nil
 	}
+	// Only running containers protect their images (see RunDockerCleanup).
 	protect := map[string]struct{}{}
 	if containers, err := client.ListContainers(ctx, "", ""); err == nil {
 		for _, container := range containers {
-			if container.Image != "" {
+			if container.State == "running" && container.Image != "" {
 				protect[container.Image] = struct{}{}
 			}
 		}
