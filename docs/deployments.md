@@ -131,8 +131,11 @@ quietly. These guards keep it in check:
 
 - **Release trim** - right after a successful release the application's image
   repository is cut down to the `IMAGE_KEEP` (default **1**) newest tags. The
-  image the running container serves from is always protected; the engine
-  refuses anything else in use, which fails the sweep harmlessly. Only images
+  image the running container serves from is always protected; only running
+  containers protect an image from retention. Stopped leftover containers of
+  the same application (left behind by interrupted releases) are removed
+  first, since the engine refuses to delete an image any container was
+  created from and they would otherwise pin their images forever. Only images
   stamped by this panel (`meghify.application`) or tags in an application
   repository the panel has already stamped are swept, so an unrelated image
   on the same engine is left alone.

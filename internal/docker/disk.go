@@ -157,10 +157,15 @@ func (c *Client) PruneManagedImages(ctx context.Context, repo string, keep int, 
 		return 0, 0, fmt.Errorf("list containers: %w", err)
 	}
 	// Protect by image ID as well as tag: a dangling or retagged image can
-	// still be the one a live or stopped container was created from.
+	// still be the one a live container was created from. Stopped
+	// containers deliberately do not protect: a leftover stopped container
+	// from an interrupted release would otherwise pin its image against
+	// retention forever (the engine still refuses deletion while any
+	// container references the image; the release trim removes the
+	// released app's stopped leftovers before sweeping).
 	protectedIDs := make(map[string]struct{}, len(containers))
 	for _, item := range containers {
-		if item.ImageID != "" {
+		if item.State == "running" && item.ImageID != "" {
 			protectedIDs[item.ImageID] = struct{}{}
 		}
 	}

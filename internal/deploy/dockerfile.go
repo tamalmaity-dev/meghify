@@ -1015,6 +1015,26 @@ func (p *Pipeline) trimReleaseImages(ctx context.Context, sink io.Writer, app *d
 	if keep < 1 {
 		keep = 1
 	}
+	// Stopped containers from interrupted earlier releases still reference
+	// their images, and the engine refuses to delete an image any container
+	// was created from — retention alone can never reclaim those. This
+	// release just retired its predecessor, so any other stopped container
+	// carrying this application's label is a leftover: remove it before
+	// pruning. Running containers (the new release) are never touched.
+	if containers, err := p.client.ListContainers(ctx, "meghify.application", app.ID); err == nil {
+		removed := 0
+		for _, c := range containers {
+			if c.State == "running" {
+				continue
+			}
+			if err := p.client.RemoveContainer(ctx, c.ID); err == nil {
+				removed++
+			}
+		}
+		if removed > 0 {
+			sink.Write([]byte(fmt.Sprintf("[ok] removed %d stale stopped container(s) of %s\n", removed, app.Name)))
+		}
+	}
 	reclaimed, removed, err := p.client.PruneManagedImages(ctx, docker.RepoOf(current), keep, map[string]struct{}{current: {}})
 	if err != nil || removed == 0 {
 		return
