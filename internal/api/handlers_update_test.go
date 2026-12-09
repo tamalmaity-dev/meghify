@@ -367,3 +367,52 @@ func TestUpdateProgressEndpoint(t *testing.T) {
 		t.Fatalf("stale state = %v", body)
 	}
 }
+
+func TestUpdateChangelogCached(t *testing.T) {
+	var hits int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tag_name":"v0.27.0","name":"Release v0.27.0","html_url":"https://example.test/r","published_at":"2026-12-09T00:00:00Z","body":"## Highlights\n- thing one\n"}`))
+	}))
+	defer server.Close()
+
+	previous := latestReleaseURL
+	latestReleaseURL = server.URL
+	defer func() { latestReleaseURL = previous }()
+
+	reset := func() {
+		changelogMu.Lock()
+		changelogCache, changelogError, changelogAt = nil, "", time.Time{}
+		changelogMu.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
+
+	s := &Server{}
+	get := func(path string) map[string]any {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		s.updateChangelog(recorder, httptest.NewRequest(http.MethodGet, path, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		return body
+	}
+
+	first := get("/update/changelog")
+	if first["tag"] != "v0.27.0" || !strings.Contains(first["body"].(string), "thing one") {
+		t.Fatalf("first = %v", first)
+	}
+	second := get("/update/changelog")
+	if second["tag"] != "v0.27.0" {
+		t.Fatalf("second = %v", second)
+	}
+	if hits != 1 {
+		t.Fatalf("github hits = %d, want 1 (cached)", hits)
+	}
+}

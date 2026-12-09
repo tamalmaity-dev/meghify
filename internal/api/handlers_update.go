@@ -54,8 +54,10 @@ type updateStatus struct {
 
 type githubRelease struct {
 	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
 	HTMLURL     string `json:"html_url"`
 	PublishedAt string `json:"published_at"`
+	Body        string `json:"body"`
 }
 
 var (
@@ -293,6 +295,66 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		"from":    status.Current,
 		"to":      status.Latest,
 		"message": "Updating to " + status.Latest + ". The panel restarts when the new binary is in place.",
+	})
+}
+
+// --- latest release changelog (What's new) -----------------------------------
+
+var (
+	changelogMu    sync.Mutex
+	changelogCache *githubRelease
+	changelogAt    time.Time
+	changelogError string
+)
+
+// updateChangelog returns the latest release's notes for the Updates page's
+// "What's new" section. Cached like the version check (1 h, 5 min on
+// error; force=1 respects the same one-minute floor) so browsing the page
+// never spends extra GitHub API budget. Errors are reported in-body with
+// HTTP 200, mirroring updateCheck.
+func (s *Server) updateChangelog(w http.ResponseWriter, r *http.Request) {
+	force := r.URL.Query().Get("force") == "1"
+	now := time.Now().UTC()
+
+	changelogMu.Lock()
+	if changelogCache != nil || changelogError != "" {
+		ttl := updateCheckTTL
+		if changelogError != "" {
+			ttl = updateErrorTTL
+		}
+		if time.Since(changelogAt) < ttl && (!force || time.Since(changelogAt) < updateForceFloor) {
+			release, errText := changelogCache, changelogError
+			changelogMu.Unlock()
+			writeChangelog(w, release, errText)
+			return
+		}
+	}
+	changelogMu.Unlock()
+
+	release, err := fetchLatestRelease(r.Context())
+	changelogMu.Lock()
+	defer changelogMu.Unlock()
+	changelogAt = now
+	if err != nil {
+		changelogCache, changelogError = nil, err.Error()
+		writeChangelog(w, nil, changelogError)
+		return
+	}
+	changelogCache, changelogError = release, ""
+	writeChangelog(w, release, "")
+}
+
+func writeChangelog(w http.ResponseWriter, release *githubRelease, errText string) {
+	if release == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"error": errText})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tag":         release.TagName,
+		"name":        release.Name,
+		"publishedAt": release.PublishedAt,
+		"url":         release.HTMLURL,
+		"body":        release.Body,
 	})
 }
 

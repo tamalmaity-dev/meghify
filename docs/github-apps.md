@@ -90,7 +90,7 @@ App)**:
 2. **Choose repository** — pick the account the app is installed on, then
    search the list GitHub returned, including private ones.
 3. **Build configuration** — the repository card and its fields are prefilled:
-   branch, build pack (Nixpacks by default), base directory, port and health
+   branch, build pack (Railpack by default), base directory, port and health
    check path. **Deploy automatically on every push** is checked; press
    **Create**.
 

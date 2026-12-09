@@ -1943,7 +1943,7 @@ function DeploymentLogs({
   }
 
   const download = () => {
-    const visible = lines.map((line) => (showTimestamps ? line : splitLogTimestamp(line).rest));
+    const visible = lines.map((line) => visibleLogLine(line, showTimestamps));
     const blob = new Blob([visible.join("\n")], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
@@ -2045,6 +2045,23 @@ function splitLogTimestamp(line: string): { ts: string | null; rest: string } {
   return match ? { ts: match[1], rest: line.slice(match[0].length) } : { ts: null, rest: line };
 }
 
+const LOG_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** Human-readable log timestamp: 2026-Dec-08 18:46:57 (browser-local time). */
+function formatLogTimestamp(ts: string): string {
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return ts;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${LOG_MONTHS[date.getMonth()]}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+/** The line as shown in the viewer/download for the current toggle state. */
+function visibleLogLine(line: string, showTimestamps: boolean): string {
+  const { ts, rest } = splitLogTimestamp(line);
+  if (!ts) return line;
+  return showTimestamps ? `${formatLogTimestamp(ts)} ${rest}` : rest;
+}
+
 function initialShowTimestamps(): boolean {
   try {
     return window.localStorage.getItem("meghify.log-timestamps") === "1";
@@ -2087,7 +2104,7 @@ function LogLine({
   const parts = match ? highlight(rest, needle) : [rest];
   return (
     <div className={cn(logTone(rest), needle !== "" && !match && "opacity-40")}>
-      {showTimestamps && ts && <span className="text-zinc-500">{ts} </span>}
+      {showTimestamps && ts && <span className="text-zinc-500">{formatLogTimestamp(ts)} </span>}
       {parts.map((part, index) =>
         index % 2 === 1 ? (
           <mark key={index} className="rounded-sm bg-amber-400/35 px-0.5 text-white">
@@ -2375,7 +2392,7 @@ function RuntimeLogs({ applicationId, running }: { applicationId: string; runnin
   }, [lines, needle]);
 
   const download = () => {
-    const visible = lines.map((line) => (showTimestamps ? line : splitLogTimestamp(line).rest));
+    const visible = lines.map((line) => visibleLogLine(line, showTimestamps));
     const blob = new Blob([visible.join("\n")], { type: "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");

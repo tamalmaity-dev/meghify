@@ -1,7 +1,7 @@
 import { CheckCircle2, Download, RefreshCw, ShieldCheck } from "lucide-react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useSession } from "@/lib/session";
-import { UpdateCard } from "@/components/update-card";
+import { UpdateCard, WhatsNewCard } from "@/components/update-card";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 
 function UpdatePage() {
@@ -9,6 +9,8 @@ function UpdatePage() {
   return (
     <div className="space-y-3">
       <UpdateCard currentVersion={version} canUpdate={user?.role === "admin"} />
+
+      <WhatsNewCard />
 
       <Card>
         <CardHeader>

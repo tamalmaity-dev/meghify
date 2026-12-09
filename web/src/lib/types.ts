@@ -700,8 +700,8 @@ export const toneFor = (status: string): "ok" | "warn" | "danger" | "neutral" =>
 export const BUILD_PACKS = [
   { value: "dockerfile", label: "Dockerfile" },
   { value: "compose", label: "Docker Compose" },
+  { value: "railpack", label: "Railpack (auto detect, recommended)" },
   { value: "nixpacks", label: "Nixpacks (auto detect)" },
-  { value: "railpack", label: "Railpack (auto detect)" },
   { value: "image", label: "Prebuilt image" },
 ];
 

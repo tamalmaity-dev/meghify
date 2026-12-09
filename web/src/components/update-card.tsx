@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpCircle,
   Check,
@@ -10,7 +10,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError } from "@/lib/api";
+import { api, ApiError, formatDate } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
@@ -37,6 +37,183 @@ interface ApplyResponse {
   from: string;
   to: string;
   message: string;
+}
+
+interface ChangelogResponse {
+  tag?: string;
+  name?: string;
+  publishedAt?: string;
+  url?: string;
+  body?: string;
+  error?: string;
+}
+
+/** Inline markdown-lite: **bold**, `code`, and [text](url) links. */
+function renderInline(text: string, keyPrefix: string): ReactNode[] {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\))/g);
+  return parts.map((part, index) => {
+    const key = `${keyPrefix}-${index}`;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={key} className="font-semibold text-ink">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code key={key} className="rounded bg-recessed px-1 py-0.5 font-mono text-[11px] text-ink">
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(part);
+    if (link) {
+      return (
+        <a
+          key={key}
+          href={link[2]}
+          target="_blank"
+          rel="noreferrer"
+          className="font-medium text-brand hover:underline"
+        >
+          {link[1]}
+        </a>
+      );
+    }
+    return <span key={key}>{part}</span>;
+  });
+}
+
+function ChangelogBody({ body }: { body: string }) {
+  const lines = body.split("\n");
+  return (
+    <div className="space-y-1 text-[12px] leading-relaxed text-muted">
+      {lines.map((raw, index) => {
+        const line = raw.trimEnd();
+        if (line.startsWith("### ")) {
+          return (
+            <h4 key={index} className="pt-2 text-[12.5px] font-semibold text-ink">
+              {renderInline(line.slice(4), `h-${index}`)}
+            </h4>
+          );
+        }
+        if (line.startsWith("## ") || line.startsWith("# ")) {
+          const level = line.startsWith("## ") ? 3 : 2;
+          const content = renderInline(line.slice(level === 3 ? 3 : 2), `h-${index}`);
+          return level === 3 ? (
+            <h3 key={index} className="pt-2.5 text-[13px] font-semibold text-ink">
+              {content}
+            </h3>
+          ) : (
+            <h3 key={index} className="pt-2.5 text-[13.5px] font-semibold text-ink">
+              {content}
+            </h3>
+          );
+        }
+        if (line.startsWith("- ") || line.startsWith("* ")) {
+          return (
+            <p key={index} className="pl-4 -indent-3">
+              <span className="text-faint">• </span>
+              {renderInline(line.slice(2), `li-${index}`)}
+            </p>
+          );
+        }
+        if (line.trim() === "") {
+          return <div key={index} className="h-1.5" />;
+        }
+        return <p key={index}>{renderInline(line, `p-${index}`)}</p>;
+      })}
+    </div>
+  );
+}
+
+/**
+ * "What's new" — the latest GitHub release's notes, served through the
+ * panel's cached changelog endpoint so browsing here costs no extra
+ * GitHub budget.
+ */
+export function WhatsNewCard() {
+  const queryClient = useQueryClient();
+  const [refreshing, setRefreshing] = useState(false);
+  const changelog = useQuery({
+    queryKey: ["update-changelog"],
+    queryFn: () => api.get<ChangelogResponse>("/update/changelog"),
+    staleTime: 30 * 60_000,
+    retry: false,
+  });
+
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      const data = await api.get<ChangelogResponse>("/update/changelog?force=1");
+      queryClient.setQueryData(["update-changelog"], data);
+    } catch {
+      toast.error("Could not refresh the release notes.");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const data = changelog.data;
+  const body = data?.body?.trim() ?? "";
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>What's new{data?.tag ? ` in ${data.tag}` : ""}</CardTitle>
+        <div className="flex items-center gap-2">
+          {data?.publishedAt && (
+            <span className="text-[11px] text-faint">Published {formatDate(data.publishedAt)}</span>
+          )}
+          <Button
+            variant="ghost"
+            size="icon"
+            title="Refresh release notes"
+            onClick={() => void refresh()}
+            disabled={refreshing}
+          >
+            <RefreshCw className={refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
+          </Button>
+        </div>
+      </CardHeader>
+      <CardContent>
+        {changelog.isLoading ? (
+          <p className="text-[12px] text-muted">Loading release notes…</p>
+        ) : data?.error || changelog.isError ? (
+          <p className="text-[12px] text-muted">
+            Couldn't load the release notes right now.{" "}
+            {data?.url && (
+              <a
+                href={data.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-brand hover:underline"
+              >
+                Read them on GitHub <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+          </p>
+        ) : body ? (
+          <ChangelogBody body={body} />
+        ) : (
+          <p className="text-[12px] text-muted">
+            No notes were published for this release.{" "}
+            {data?.url && (
+              <a
+                href={data.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-medium text-brand hover:underline"
+              >
+                Read the release on GitHub <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
 }
 
 export function UpdateCard({

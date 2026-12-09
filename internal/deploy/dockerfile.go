@@ -2,7 +2,9 @@ package deploy
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -260,12 +262,119 @@ func (p *Pipeline) buildAutoInHelper(ctx context.Context, sink io.Writer, app *d
 	if app.BuildPack == db.BuildNixpacks {
 		return p.buildNixpacks(ctx, sink, app, build, imageRef, payload, ctxDir)
 	}
+	return p.buildRailpack(ctx, sink, app, build, imageRef, payload, ctxDir)
+}
 
-	binary := "railpack"
-	sink.Write([]byte("[2/4] building with " + binary + "\n"))
-	args := []string{"build", ctxDir, "--name", imageRef}
-	if err := build.run(ctx, append([]string{binary}, args...)...); err != nil {
-		return fmt.Errorf("%s build: %w", binary, err)
+// buildRailpack builds with Railpack (Railway's Nixpacks successor: native
+// builders instead of Nix layers, so images are smaller and builds faster)
+// through the same two-step organization as buildNixpacks: `railpack
+// prepare` generates the build plan (detecting the stack and registering
+// build-secret names), then a panel-controlled `docker buildx build` runs
+// it through the railpack BuildKit frontend. Owning the docker invocation
+// is what makes build-time --add-host entries, image labels, the shared
+// cache key and --no-cache available — none of which the one-step
+// `railpack build` CLI exposes. The helper ships no railpack binary for
+// arm/v7, so there we fall back to nixpacks instead of failing the build.
+func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Application, build *builder, imageRef string, payload Payload, ctxDir string) error {
+	if err := build.run(ctx, "sh", "-c", "command -v railpack >/dev/null 2>&1"); err != nil {
+		sink.Write([]byte("[!] railpack is not available in the build helper for this architecture — falling back to nixpacks\n"))
+		return p.buildNixpacks(ctx, sink, app, build, imageRef, payload, ctxDir)
+	}
+	sink.Write([]byte("[2/4] building with railpack\n"))
+
+	env, _ := p.nixpacksEnv(ctx, app)
+	// The nixpacks node-version default is a nixpacks-only knob; the
+	// railpack Node provider reads engines/.nvmrc instead.
+	filtered := make([]string, 0, len(env))
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "NIXPACKS_NODE_VERSION=") {
+			continue
+		}
+		filtered = append(filtered, kv)
+	}
+	env = filtered
+
+	// Step 1: prepare. Build vars register as secret names in the plan;
+	// their values reach the build as docker build secrets in step 2.
+	// Exit 75 is railpack's "transient, worth retrying" (e.g. a network
+	// error downloading Mise); anything else fails the build at once.
+	planPath := path.Join(ctxDir, "railpack-plan.json")
+	prepareArgs := []string{"prepare", ctxDir, "--plan-out", planPath, "--info-out", path.Join(ctxDir, "railpack-info.json")}
+	for _, kv := range env {
+		prepareArgs = append(prepareArgs, "--env", kv)
+	}
+	for attempt := 0; ; attempt++ {
+		err := build.run(ctx, append([]string{"railpack"}, prepareArgs...)...)
+		if err == nil {
+			break
+		}
+		if attempt == 0 && strings.Contains(err.Error(), "code 75") {
+			sink.Write([]byte("[*] railpack prepare hit a transient failure, retrying once\n"))
+			continue
+		}
+		return fmt.Errorf("railpack prepare: %w", err)
+	}
+
+	// Step 2: build with the railpack frontend, mirroring buildNixpacks'
+	// script: exported build vars feed --secret env= lookups, and the
+	// frontend version matches the binary that wrote the plan.
+	secretsHash := sha256.Sum256([]byte(strings.Join(env, "\n")))
+	script := &strings.Builder{}
+	script.WriteString("set -e\n")
+	script.WriteString("cd " + shellQuote(ctxDir) + "\n")
+	script.WriteString("RP_VERSION=$(railpack --version 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -n1 || true)\n")
+	script.WriteString("SYNTAX=\"ghcr.io/railwayapp/railpack-frontend\"\n")
+	script.WriteString("if [ -n \"$RP_VERSION\" ]; then SYNTAX=\"ghcr.io/railwayapp/railpack-frontend:$RP_VERSION\"; fi\n")
+	names := make([]string, 0, len(env))
+	for _, kv := range env {
+		name, value, _ := strings.Cut(kv, "=")
+		if !validEnvName(name) {
+			continue
+		}
+		names = append(names, name)
+		script.WriteString("export " + name + "=" + shellQuote(value) + "\n")
+	}
+	script.WriteString("DOCKER_BUILDKIT=1 docker buildx build --progress=plain " +
+		"--build-arg BUILDKIT_SYNTAX=\"$SYNTAX\" " +
+		"--build-arg cache-key=" + shellQuote(app.ID) + " " +
+		"--build-arg secrets-hash=" + hex.EncodeToString(secretsHash[:]) + " ")
+	if build.secret != "" {
+		script.WriteString("--build-arg github-token=" + shellQuote(build.secret) + " ")
+	}
+	for _, name := range names {
+		script.WriteString("--secret id=" + shellQuote(name) + ",env=" + shellQuote(name) + " ")
+	}
+	for _, flag := range p.addHostFlags(ctx, app) {
+		script.WriteString(flag + " ")
+	}
+	for _, label := range sortedLabelFlags(map[string]string{
+		"meghify.application": app.ID,
+		"meghify.environment": app.EnvironmentID,
+	}) {
+		script.WriteString("--label " + label + " ")
+	}
+	if payload.NoCache {
+		script.WriteString("--no-cache ")
+	}
+	script.WriteString("-f railpack-plan.json -t " + shellQuote(imageRef) + " .\n")
+	if err := build.writeFile(ctx, "/workspace/build.sh", script.String()); err != nil {
+		return err
+	}
+	if err := build.run(ctx, "sh", "/workspace/build.sh"); err != nil {
+		// The frontend path needs a BuildKit-capable daemon in the sandbox;
+		// where that is unavailable, the one-step CLI build still produces
+		// the image (without panel labels/add-host for this build).
+		sink.Write([]byte("[!] railpack frontend build failed (" + err.Error() + ") — falling back to one-step railpack build\n"))
+		fallbackArgs := []string{"build", ctxDir, "--name", imageRef, "--cache-key", app.ID}
+		for _, kv := range env {
+			fallbackArgs = append(fallbackArgs, "--env", kv)
+		}
+		if payload.NoCache {
+			fallbackArgs = append(fallbackArgs, "--no-cache")
+		}
+		if ferr := build.run(ctx, append([]string{"railpack"}, fallbackArgs...)...); ferr != nil {
+			return fmt.Errorf("railpack build: %w", ferr)
+		}
 	}
 	if build.sandboxed {
 		return build.transferImage(ctx, imageRef)
@@ -388,7 +497,8 @@ func (p *Pipeline) buildAutoOnHost(ctx context.Context, sink io.Writer, app *db.
 		return fmt.Errorf("%s is not installed on this node", binary)
 	}
 
-	cmd := exec.CommandContext(ctx, binary, "build", ".", "--name", imageRef)
+	args := []string{"build", ".", "--name", imageRef, "--cache-key", app.ID}
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = workspace
 	cmd.Stdout = sink
 	cmd.Stderr = sink

@@ -462,6 +462,15 @@ function EmailPage() {
                     `v=spf1${instance.data?.publicIpv4 ? ` ip4:${instance.data.publicIpv4}` : ""}${instance.data?.publicIpv6 ? ` ip6:${instance.data.publicIpv6}` : ""} -all`
                   }
                 />
+                <DnsRecordRow
+                  label={`DMARC TXT record · _dmarc.${form.directDomain}`}
+                  value="v=DMARC1; p=none"
+                />
+                <p className="text-[11px] leading-relaxed text-faint">
+                  DMARC at p=none asks receivers to report authentication results without rejecting
+                  mail. It helps long-term inbox placement as your domain builds reputation (new
+                  senders often land in Spam at first — mark “Not spam” once).
+                </p>
                 <p className="text-[11px] text-faint">
                   Add both records at your domain's DNS provider, then send a test email. DNS can
                   take a few minutes to propagate.

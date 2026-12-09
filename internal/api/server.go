@@ -159,6 +159,7 @@ func (s *Server) Router() http.Handler {
 		// Settings shows whether a newer release exists. The check is cached
 		// server-side and never exposes credentials.
 		r.Get("/update/check", s.updateCheck)
+		r.Get("/update/changelog", s.updateChangelog)
 		// Self-update progress written by the `meghify update` CLI.
 		r.Get("/update/status", s.updateProgress)
 		// Applying an update is a root-level action, so it stays admin-only.

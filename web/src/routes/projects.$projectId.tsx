@@ -269,8 +269,8 @@ export const DATABASE_CARDS: DatabaseCard[] = [
 
 // The build packs the deploy pipeline can use to build an application from a repository.
 const PACK_CHOICES = [
+  { value: "railpack", label: "Railpack (auto detect, recommended)" },
   { value: "nixpacks", label: "Nixpacks (auto detect)" },
-  { value: "railpack", label: "Railpack (auto detect)" },
   { value: "dockerfile", label: "Dockerfile in repository" },
 ];
 
@@ -353,7 +353,7 @@ export function ProjectDetailPage() {
     name: "",
     repository: "",
     branch: "main",
-    buildPack: "nixpacks",
+    buildPack: "railpack",
     dockerfilePath: "Dockerfile",
     compose: "",
     port: 3000,
@@ -460,7 +460,7 @@ export function ProjectDetailPage() {
       name: "",
       repository: "",
       branch: "main",
-      buildPack: kind === "dockerfile" ? "dockerfile" : "nixpacks",
+      buildPack: kind === "dockerfile" ? "dockerfile" : "railpack",
       dockerfilePath: "Dockerfile",
       compose: "",
       port: 3000,
@@ -488,7 +488,7 @@ export function ProjectDetailPage() {
       name: repo.fullName.split("/").pop() ?? repo.fullName,
       repository: repo.cloneUrl,
       branch: repo.defaultBranch || "main",
-      buildPack: "nixpacks",
+      buildPack: "railpack",
       dockerfilePath: "Dockerfile",
       compose: "",
       port: 3000,

@@ -193,8 +193,8 @@ deployment keeps running.
 
 | Pack | What runs |
 |---|---|
-| **Nixpacks** (default) | `nixpacks build` detects the stack and produces the image |
-| **Railpack** | `railpack build` — Railway's successor to nixpacks |
+| **Railpack** (default for auto-detect) | Railway's successor to nixpacks: native builders instead of Nix layers, so images are smaller and builds faster. Two-step like nixpacks: `railpack prepare` writes the plan (build vars register as secret names), then the panel runs `docker buildx build` through the version-matched railpack frontend — so labels, build-time `--add-host` entries, `--secret` mounts, the shared cache key, `secrets-hash` invalidation and `--no-cache` all work. On arm/v7 (no railpack release) the build falls back to nixpacks with a log line |
+| **Nixpacks** | `nixpacks build` detects the stack and produces the image; two-step plan + panel-controlled `docker build`, so it additionally supports build-time `--add-host` entries and image labels |
 | **Dockerfile** | `docker build` with the repository's Dockerfile; build args come from `build`-scope environment variables |
 | **Docker Compose** | the compose definition stored on the application is applied with `docker compose up -d` |
 | **Docker Image** | the reference in the repository field is pulled and released as-is |
