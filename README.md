@@ -239,6 +239,7 @@ Full details live in the docs folder:
 | [docs/deployments.md](docs/deployments.md) | the build pipeline, the isolated build sandbox, build packs, deployment history and logs |
 | [docs/railpack.md](docs/railpack.md) | Railpack builds: deploy walkthrough, builder lifecycle, command overrides, railpack.json, SPA detection, variables, troubleshooting |
 | [docs/resource-usage.md](docs/resource-usage.md) | RAM/CPU/storage: per-component usage, auto-limit tables by node size, dashboard measurement, optimization checklist |
+| [docs/concepts.md](docs/concepts.md) | Core concepts: projects, environments, applications, images vs containers, volumes, lifecycle and glossary |
 | [docs/malware-removal.md](docs/malware-removal.md) | host malware scan, quarantine-first removal, the automatic-removal policy and its safety guards |
 | [docs/resource-guard.md](docs/resource-guard.md) | resource protection: sustained detection windows, throttle→stop escalation, leak projection, host emergencies and workload coverage |
 | [docs/email-notifications.md](docs/email-notifications.md) | email notifications via your own SMTP server: provider presets (Gmail/Outlook/custom), events and setup guides |
