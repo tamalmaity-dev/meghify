@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
-import { Eraser, RefreshCw, Search, Trash2 } from "lucide-react";
+import { Eraser, Lock, RefreshCw, Search, ShieldCheck, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api, formatBytes } from "@/lib/api";
 import { useSession } from "@/lib/session";
@@ -11,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
+import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import type {
   DockerImageInventoryRow,
@@ -31,12 +33,33 @@ function shortId(id: string): string {
 }
 
 /**
- * Cleanup: every image on the engine, split into active (a running
- * container was created from it — protected, never selectable) and unused
- * (selectable). Bulk-select by retention ("keep newest N per repository",
- * defaulting to the panel's IMAGE_KEEP) or hand-pick, then delete the
- * selection in one call. The server re-checks running usage before every
- * removal, so a stale page cannot delete a live image.
+ * Selectable = the only rows the operator may delete: no running container
+ * uses the image, it is not panel infrastructure, and no stopped container
+ * references it (the engine would refuse those anyway).
+ */
+function isSelectable(row: DockerImageInventoryRow): boolean {
+  return !row.active && !row.system && !row.stoppedRef;
+}
+
+/** Why a row cannot be selected, for its checkbox tooltip. */
+function protectedReason(row: DockerImageInventoryRow): string {
+  if (row.system) {
+    return "Panel infrastructure image — needed by Meghify (sandbox, proxy, helper or terminal) and cannot be deleted here.";
+  }
+  if (row.active) {
+    return "Protected — a running container was created from this image.";
+  }
+  return "Only stopped containers reference this image; the engine refuses deletion until they are removed.";
+}
+
+/**
+ * Cleanup: every image on the engine, grouped Active (in use by a running
+ * container), Panel & system (Meghify infrastructure — sandbox, proxy,
+ * helper, terminal — protected), and Unused (selectable). Bulk-select by
+ * retention ("keep newest N per repository", defaulting to IMAGE_KEEP) or
+ * hand-pick, then delete the selection in one call. The server re-checks
+ * running usage and system status before every removal, so a stale page
+ * cannot delete a live or infrastructure image.
  */
 export function CleanupPage() {
   const { user } = useSession();
@@ -45,9 +68,6 @@ export function CleanupPage() {
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState("");
-  // Default to showing everything: with the panel-built filter on, a server
-  // whose unused images are all foreign (base images, stopped-referenced
-  // helpers) renders a misleadingly empty Unused table.
   const [managedOnly, setManagedOnly] = useState(false);
   const [keepN, setKeepN] = useState("1");
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -82,14 +102,16 @@ export function CleanupPage() {
     });
   }, [rows, filter, managedOnly]);
 
-  const activeRows = visible.filter((row) => row.active);
-  const unusedRows = visible.filter((row) => !row.active);
-  const unusedAll = rows.filter((row) => !row.active);
-  const unusedHidden = unusedAll.length - unusedRows.length;
+  const activeRows = visible.filter((row) => row.active && !row.system);
+  const systemRows = visible.filter((row) => row.system);
+  const unusedRows = visible.filter((row) => !row.active && !row.system);
+  const selectableAll = rows.filter(isSelectable);
+  const unusedHidden =
+    selectableAll.length - unusedRows.filter(isSelectable).length;
   const maxSize = Math.max(1, ...rows.map((row) => row.sizeBytes));
 
   const selectedRows = useMemo(
-    () => rows.filter((row) => selected.has(row.id) && !row.active),
+    () => rows.filter((row) => selected.has(row.id) && isSelectable(row)),
     [rows, selected],
   );
   const selectedBytes = selectedRows.reduce((sum, row) => sum + row.sizeBytes, 0);
@@ -121,7 +143,7 @@ export function CleanupPage() {
     for (const group of perRepo.values()) {
       group.sort((a, b) => b.createdAt - a.createdAt);
       for (const [index, row] of group.entries()) {
-        if (index >= keep && !row.active) {
+        if (index >= keep && isSelectable(row)) {
           victims.add(row.id);
         }
       }
@@ -150,7 +172,7 @@ export function CleanupPage() {
       const notes = [
         `${result.removed} image${result.removed === 1 ? "" : "s"} removed (~${formatBytes(result.reclaimedBytes)} reclaimed)`,
         result.skipped.length > 0
-          ? `${result.skipped.length} skipped (in use by a running container)`
+          ? `${result.skipped.length} skipped (protected)`
           : null,
         result.failed.length > 0
           ? `${result.failed.length} could not be removed (still referenced)`
@@ -182,7 +204,7 @@ export function CleanupPage() {
     <>
       <PageHeader
         title="Cleanup"
-        description="Every image on this server, split into active (protected) and unused. Select unused images — by hand, or beyond a keep-newest-N retention — and remove them."
+        description="Every image on this server, split into active, panel & system, and unused. Select unused images — by hand, or beyond a keep-newest-N retention — and remove them."
       />
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -193,22 +215,22 @@ export function CleanupPage() {
         />
         <Tile
           label="Active"
-          value={String(rows.filter((r) => r.active).length)}
+          value={String(rows.filter((r) => r.active && !r.system).length)}
           hint="in use by a running container"
         />
         <Tile
-          label="Unused"
-          value={String(unusedAll.length)}
-          hint={
-            unusedAll.length
-              ? `~${formatBytes(unusedAll.reduce((s, r) => s + r.sizeBytes, 0))} reclaimable`
-              : "nothing to reclaim"
-          }
+          label="Panel & system"
+          value={String(rows.filter((r) => r.system).length)}
+          hint="needed by Meghify — protected"
         />
         <Tile
-          label="Selected"
-          value={String(selectedRows.length)}
-          hint={selectedRows.length ? `~${formatBytes(selectedBytes)}` : "nothing picked yet"}
+          label="Unused (selectable)"
+          value={String(selectableAll.length)}
+          hint={
+            selectableAll.length
+              ? `~${formatBytes(selectableAll.reduce((s, r) => s + r.sizeBytes, 0))} reclaimable`
+              : "nothing to reclaim"
+          }
         />
       </div>
 
@@ -243,7 +265,9 @@ export function CleanupPage() {
             Panel-built images only
           </label>
           <div className="w-36">
-            <Label htmlFor="cleanup-keep">Keep newest per repo</Label>
+            <Tooltip label="Per repository, the newest N images are kept; everything older and unused gets selected.">
+              <Label htmlFor="cleanup-keep">Keep newest per repo</Label>
+            </Tooltip>
             <Input
               id="cleanup-keep"
               type="number"
@@ -262,7 +286,7 @@ export function CleanupPage() {
             variant="neutral"
             size="sm"
             onClick={() => {
-              setSelected(new Set(unusedRows.map((row) => row.id)));
+              setSelected(new Set(unusedRows.filter(isSelectable).map((row) => row.id)));
               setConfirmDelete(false);
             }}
           >
@@ -302,7 +326,11 @@ export function CleanupPage() {
       )}
 
       <ImageTable
-        title="Active — protected while a container is running"
+        title={
+          <span className="inline-flex items-center gap-2">
+            Active — protected while a container is running
+          </span>
+        }
         rows={activeRows}
         selected={selected}
         onToggle={toggle}
@@ -310,8 +338,21 @@ export function CleanupPage() {
         emptyText={
           inventory.isError
             ? `Image inventory unavailable — ${errorText(inventory.error)}`
-            : "No active images match."
+            : "No active app images match."
         }
+      />
+      <ImageTable
+        title={
+          <span className="inline-flex items-center gap-2">
+            <ShieldCheck className="h-4 w-4 text-muted" />
+            Panel &amp; system — needed by Meghify, cannot be deleted
+          </span>
+        }
+        rows={systemRows}
+        selected={selected}
+        onToggle={toggle}
+        maxSize={maxSize}
+        emptyText="No panel infrastructure images found."
       />
       <ImageTable
         title="Unused — selectable for removal"
@@ -323,47 +364,54 @@ export function CleanupPage() {
           inventory.isLoading
             ? "Loading images…"
             : unusedHidden > 0
-              ? `No unused images match the current filter — ${unusedHidden} unused hidden (turn off “Panel-built images only” or clear the search).`
-              : "No unused images — everything on this server is in use."
+              ? `No selectable unused images match the current filter — ${unusedHidden} hidden (turn off “Panel-built images only” or clear the search).`
+              : "No unused images — everything on this server is in use or protected."
         }
       />
 
       <Card className="mb-4">
         <CardContent className="flex flex-wrap items-center justify-between gap-3 pt-4">
           <p className="text-[12px] leading-relaxed text-muted">
-            Deleting an image removes all of its tags shown here. Images a
-            running container was created from are refused by the server
-            even if selected from a stale view; images only referenced by
-            stopped containers may be refused by the engine until those
-            containers go. Automatic retention still applies after every
-            deploy (<span className="font-mono">IMAGE_KEEP</span>, default 1)
-            and in scheduled cleanup.
+            Deleting an image removes all of its tags shown here. Active images, panel
+            infrastructure images (sandbox, proxy, helper, terminal) and images only
+            referenced by stopped containers cannot be selected — and the server refuses
+            them regardless. Automatic retention still applies after every deploy (
+            <span className="font-mono">IMAGE_KEEP</span>, default 1) and in scheduled
+            cleanup.
           </p>
           <div className="flex items-center gap-2">
             {selectedRows.length > 0 && (
-              <span className="text-[12px] tabular-nums text-muted">
+              <span className="tabular-nums text-[12px] text-muted">
                 {selectedRows.length} selected · ~{formatBytes(selectedBytes)}
               </span>
             )}
-            <Button
-              variant="danger"
-              size="sm"
-              disabled={selectedRows.length === 0 || remove.isPending}
-              onClick={() => {
-                if (!confirmDelete) {
-                  setConfirmDelete(true);
-                  return;
-                }
-                remove.mutate();
-              }}
+            <Tooltip
+              label={
+                selectedRows.length === 0
+                  ? "Select at least one unused image above first."
+                  : "Removes all tags of the selected images. Protected images are refused server-side."
+              }
             >
-              <Trash2 className="h-3.5 w-3.5" />
-              {remove.isPending
-                ? "Removing…"
-                : confirmDelete
-                  ? `Confirm delete ${selectedRows.length} image${selectedRows.length === 1 ? "" : "s"}`
-                  : "Delete selected"}
-            </Button>
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={selectedRows.length === 0 || remove.isPending}
+                onClick={() => {
+                  if (!confirmDelete) {
+                    setConfirmDelete(true);
+                    return;
+                  }
+                  remove.mutate();
+                }}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {remove.isPending
+                  ? "Removing…"
+                  : confirmDelete
+                    ? `Confirm delete ${selectedRows.length} image${selectedRows.length === 1 ? "" : "s"}`
+                    : "Delete selected"}
+              </Button>
+            </Tooltip>
             {confirmDelete && (
               <Button variant="neutral" size="sm" onClick={() => setConfirmDelete(false)}>
                 Cancel
@@ -388,6 +436,29 @@ function Tile({ label, value, hint }: { label: string; value: string; hint: stri
   );
 }
 
+function Badge({
+  label,
+  tip,
+  className,
+}: {
+  label: string;
+  tip: string;
+  className?: string;
+}) {
+  return (
+    <Tooltip label={tip}>
+      <span
+        className={cn(
+          "rounded-full px-2 py-0.5 text-[10.5px] font-medium",
+          className,
+        )}
+      >
+        {label}
+      </span>
+    </Tooltip>
+  );
+}
+
 function ImageTable({
   title,
   rows,
@@ -396,7 +467,7 @@ function ImageTable({
   maxSize,
   emptyText,
 }: {
-  title: string;
+  title: ReactNode;
   rows: DockerImageInventoryRow[];
   selected: ReadonlySet<string>;
   onToggle: (id: string) => void;
@@ -420,72 +491,110 @@ function ImageTable({
             </>
           }
         >
-          {rows.map((row) => (
-            <Tr key={row.id}>
-              <Td>
-                <input
-                  type="checkbox"
-                  className="h-3.5 w-3.5"
-                  checked={!row.active && selected.has(row.id)}
-                  disabled={row.active}
-                  onChange={() => onToggle(row.id)}
-                  aria-label={`Select ${row.tags[0] ?? shortId(row.id)}`}
-                />
-              </Td>
-              <Td>
-                <div className="font-mono text-[12px] font-medium text-ink" title={row.tags.join(", ")}>
-                  {row.tags[0] ?? `sha256:${shortId(row.id)}`}
-                  {row.tags.length > 1 && (
-                    <span className="text-faint"> +{row.tags.length - 1} more</span>
-                  )}
-                </div>
-                <div className="font-mono text-[10.5px] text-faint">sha256:{shortId(row.id)}</div>
-              </Td>
-              <Td className="min-w-28">
-                <span className="tabular-nums text-[12px] text-ink">{formatBytes(row.sizeBytes)}</span>
-                <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-subtle">
-                  <div
-                    className={cn(
-                      "h-full rounded-full transition-[width] duration-500",
-                      row.active ? "bg-brand-solid" : "bg-warn",
-                    )}
-                    style={{ width: `${Math.max(2, Math.round((row.sizeBytes / maxSize) * 100))}%` }}
-                  />
-                </div>
-              </Td>
-              <Td className="tabular-nums text-muted">
-                {row.createdAt > 0
-                  ? new Date(row.createdAt * 1000).toLocaleDateString()
-                  : "-"}
-              </Td>
-              <Td align="right">
-                <div className="flex flex-wrap justify-end gap-1">
-                  {row.active ? (
-                    <span className="rounded-full bg-ok/10 px-2 py-0.5 text-[10.5px] font-medium text-ok">
-                      Active
-                    </span>
+          {rows.map((row) => {
+            const selectable = isSelectable(row);
+            return (
+              <Tr key={row.id}>
+                <Td>
+                  {selectable ? (
+                    <input
+                      type="checkbox"
+                      className="h-3.5 w-3.5"
+                      checked={selected.has(row.id)}
+                      onChange={() => onToggle(row.id)}
+                      aria-label={`Select ${row.tags[0] ?? shortId(row.id)}`}
+                    />
                   ) : (
-                    <span className="rounded-full bg-subtle px-2 py-0.5 text-[10.5px] font-medium text-muted">
-                      Unused
-                    </span>
+                    <Tooltip label={protectedReason(row)}>
+                      <input
+                        type="checkbox"
+                        className="h-3.5 w-3.5"
+                        checked={false}
+                        disabled
+                        aria-label={`Protected: ${row.tags[0] ?? shortId(row.id)}`}
+                      />
+                    </Tooltip>
                   )}
-                  {row.stoppedRef && (
+                </Td>
+                <Td>
+                  <div className="flex items-center gap-1.5">
+                    {!selectable && <Lock className="h-3 w-3 shrink-0 text-faint" />}
                     <span
-                      className="rounded-full bg-warn/10 px-2 py-0.5 text-[10.5px] font-medium text-warn"
-                      title="Only stopped containers reference this image; the engine may refuse deletion until they are removed"
+                      className="font-mono text-[12px] font-medium text-ink"
+                      title={row.tags.join(", ")}
                     >
-                      Stopped container
+                      {row.tags[0] ?? `sha256:${shortId(row.id)}`}
+                      {row.tags.length > 1 && (
+                        <span className="text-faint"> +{row.tags.length - 1} more</span>
+                      )}
                     </span>
-                  )}
-                  {row.managed && (
-                    <span className="rounded-full bg-subtle px-2 py-0.5 text-[10.5px] font-medium text-faint">
-                      Panel-built
-                    </span>
-                  )}
-                </div>
-              </Td>
-            </Tr>
-          ))}
+                  </div>
+                  <div className="font-mono text-[10.5px] text-faint">
+                    sha256:{shortId(row.id)}
+                  </div>
+                </Td>
+                <Td className="min-w-28">
+                  <span className="tabular-nums text-[12px] text-ink">
+                    {formatBytes(row.sizeBytes)}
+                  </span>
+                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+                    <div
+                      className={cn(
+                        "h-full rounded-full transition-[width] duration-500",
+                        selectable ? "bg-warn" : "bg-brand-solid",
+                      )}
+                      style={{
+                        width: `${Math.max(2, Math.round((row.sizeBytes / maxSize) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </Td>
+                <Td className="tabular-nums text-muted">
+                  {row.createdAt > 0
+                    ? new Date(row.createdAt * 1000).toLocaleDateString()
+                    : "-"}
+                </Td>
+                <Td align="right">
+                  <div className="flex flex-wrap justify-end gap-1">
+                    {row.active ? (
+                      <Badge
+                        label="Active"
+                        tip="A running container was created from this image — protected from deletion."
+                        className="bg-ok/10 text-ok"
+                      />
+                    ) : (
+                      <Badge
+                        label="Unused"
+                        tip="No running container uses this image."
+                        className="bg-subtle text-muted"
+                      />
+                    )}
+                    {row.system && (
+                      <Badge
+                        label="System"
+                        tip="Panel infrastructure image (sandbox, proxy, helper or terminal) — needed by Meghify and cannot be deleted here."
+                        className="bg-brand/10 text-brand"
+                      />
+                    )}
+                    {row.stoppedRef && (
+                      <Badge
+                        label="Stopped container"
+                        tip="Only stopped containers reference this image; the engine refuses deletion until they are removed."
+                        className="bg-warn/10 text-warn"
+                      />
+                    )}
+                    {row.managed && (
+                      <Badge
+                        label="Panel-built"
+                        tip="Built by Meghify (panel label or the meghify.local registry)."
+                        className="bg-subtle text-faint"
+                      />
+                    )}
+                  </div>
+                </Td>
+              </Tr>
+            );
+          })}
           {rows.length === 0 && (
             <tr>
               <td colSpan={5} className="px-4 py-8 text-center text-[12px] text-muted">

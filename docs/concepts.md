@@ -156,6 +156,21 @@ Details: [The build sandbox](deployments.md#the-build-sandbox),
 
 ### Docker-in-Docker (DinD): the `docker:29-dind` image
 
+docker:29-dind hi sandbox image hai
+
+#### DinD matlab kya?
+DinD = Docker-in-Docker. Matlab ek container ke andar doosra Docker engine chal raha hai.
+
+Meghify ka build sandbox ek container hai jo docker:29-dind image se banta hai. Us container ke andar apna alag dockerd (Docker engine) chalta hai — isiliye use sandbox kehte hain. Aapke builds (npm install, next build, Railpack builder) isi sandbox ke andar hote hain, host par nahi. Isse fayda:
+
+- Koi bhi build (chahe kitna hi bhari/uda hua ho) panel aur dusri apps ko slow nahi kar sakta — sandbox par RAM/CPU cap laga hai.
+- Build ke andar jo containers bante hain (jaise Railpack builder), wo host engine ko touch hi nahi karte — production bilkul safe rehta hai.
+
+#### Wo 441 MB wali image kya hai?
+
+Pehli baar jab koi deploy hota hai, Meghify host par docker:29-dind image pull karta hai (441 MB). Usse ek container banta hai jiska naam hai meghify-buildd — yahi aapka sandbox hai. Uske baad:
+
+
 You may spot a `docker:29-dind` image (~441 MB) on the Cleanup page or the
 dashboard storage card. **That is the sandbox image.** *DinD* means
 **Docker-in-Docker**: a container that runs its own Docker engine inside

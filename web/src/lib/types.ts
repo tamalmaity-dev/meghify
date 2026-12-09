@@ -598,6 +598,8 @@ export interface DockerImageInventoryRow {
   managed: boolean;
   active: boolean;
   stoppedRef: boolean;
+  /** Panel infrastructure image (sandbox/proxy/helper/terminal): protected. */
+  system: boolean;
 }
 
 /** Outcome of a selective image removal. */

@@ -16,10 +16,37 @@ import (
 
 	"github.com/robfig/cron/v3"
 
+	"github.com/tamalmaity-dev/meghify/internal/config"
 	"github.com/tamalmaity-dev/meghify/internal/db"
 	"github.com/tamalmaity-dev/meghify/internal/deploy"
 	"github.com/tamalmaity-dev/meghify/internal/docker"
 )
+
+// dockerSystemImageRefs is the set of panel-infrastructure image references
+// that must never be deleted by hand: the build sandbox, reverse proxy,
+// build helper and terminal images from configuration. The Cleanup page
+// groups these as protected system images, and the removal endpoint
+// refuses them server-side.
+func dockerSystemImageRefs(cfg *config.Config) map[string]bool {
+	refs := map[string]bool{terminalHelperImage: true}
+	if cfg != nil {
+		for _, ref := range []string{cfg.BuildSandboxImage, cfg.ProxyImage, cfg.EffectiveHelperImage()} {
+			if ref != "" {
+				refs[ref] = true
+			}
+		}
+	}
+	return refs
+}
+
+func dockerIsSystemImage(tags []string, systemRefs map[string]bool) bool {
+	for _, tag := range tags {
+		if systemRefs[tag] {
+			return true
+		}
+	}
+	return false
+}
 
 const (
 	// Docker's /system/df call walks image layers, volumes and build cache.
@@ -359,6 +386,7 @@ type dockerImageInventoryRow struct {
 	Managed    bool     `json:"managed"`
 	Active     bool     `json:"active"`
 	StoppedRef bool     `json:"stoppedRef"`
+	System     bool     `json:"system"`
 }
 
 func (s *Server) dockerImageInventory(w http.ResponseWriter, r *http.Request) {
@@ -403,6 +431,7 @@ func (s *Server) dockerImageInventory(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	systemRefs := dockerSystemImageRefs(s.cfg)
 	rows := make([]dockerImageInventoryRow, 0, len(images))
 	for _, img := range images {
 		tags := make([]string, 0, len(img.RepoTags))
@@ -420,6 +449,7 @@ func (s *Server) dockerImageInventory(w http.ResponseWriter, r *http.Request) {
 		rows = append(rows, dockerImageInventoryRow{
 			ID: img.ID, Tags: tags, SizeBytes: img.Size, CreatedAt: img.Created,
 			Managed: managed, Active: active, StoppedRef: !active && stopped[img.ID],
+			System: dockerIsSystemImage(tags, systemRefs),
 		})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].SizeBytes > rows[j].SizeBytes })
@@ -482,6 +512,7 @@ func (s *Server) dockerImageRemove(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	systemRefs := dockerSystemImageRefs(s.cfg)
 	result := dockerImageRemoveResult{Skipped: []string{}, Failed: []string{}}
 	var untagged []string
 	for _, item := range req.Images {
@@ -492,6 +523,10 @@ func (s *Server) dockerImageRemove(w http.ResponseWriter, r *http.Request) {
 		}
 		info := images[idx]
 		if running[item.ID] {
+			result.Skipped = append(result.Skipped, item.ID)
+			continue
+		}
+		if dockerIsSystemImage(info.RepoTags, systemRefs) {
 			result.Skipped = append(result.Skipped, item.ID)
 			continue
 		}

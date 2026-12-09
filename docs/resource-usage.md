@@ -173,6 +173,10 @@ image listed as Active (a running container uses it — protected) or Unused
 (selectable), with filter, a panel-built-only toggle, a
 keep-newest-N-per-repository bulk select, and one-click deletion of the
 selection (the server re-checks running usage before removing anything).
+Panel infrastructure images (sandbox `docker:29-dind`, proxy, helper,
+terminal) are grouped as protected **system** images that cannot be
+selected for deletion, and every status badge carries a tooltip
+explaining its state.
 The same page carries the **automatic cleanup** panel: an on/off switch,
 cron schedule (daily by default) or disk-threshold trigger, advanced
 options and run history — the scheduler checks the saved settings every
