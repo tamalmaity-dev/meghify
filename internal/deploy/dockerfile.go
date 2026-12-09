@@ -315,18 +315,32 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 	// (`output: 'export'` anywhere in next.config), so an app whose config
 	// mentions the string conditionally — but builds as a server — gets a
 	// static Caddy plan whose final "copy /app/out" step fails because the
-	// build never created that directory. Prepare+build therefore run in
-	// a loop: if the frontend build fails on a static plan the user did
-	// not explicitly force (RAILPACK_SPA_OUTPUT_DIR), re-prepare once with
-	// RAILPACK_NO_SPA=1 (Railpack's own opt-out, read from the prepare
-	// env) and rebuild as a server deployment.
-	effectiveEnv := env
+	// build never created that directory. Two defenses:
+	//
+	//  1. Up front: a Next.js app with API routes or middleware can never
+	//     be a pure static export, so SPA mode is disabled before the
+	//     first prepare and the doomed static build — minutes of
+	//     install+build — never runs. Skipped when the user already set
+	//     RAILPACK_NO_SPA or explicitly forced static mode with
+	//     RAILPACK_SPA_OUTPUT_DIR.
+	//  2. In the loop below: if a static plan still fails, re-prepare once
+	//     with RAILPACK_NO_SPA=1 (Railpack's own opt-out, read from the
+	//     prepare env) and rebuild as a server deployment.
 	spaForced := false
+	noSPA := false
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "RAILPACK_SPA_OUTPUT_DIR=") {
 			spaForced = true
 		}
+		if strings.HasPrefix(kv, "RAILPACK_NO_SPA=") {
+			noSPA = true
+		}
 	}
+	if !spaForced && !noSPA && railpackNextServerSignals(ctx, build, ctxDir) {
+		env = append(env, "RAILPACK_NO_SPA=1")
+		sink.Write([]byte("[*] Next.js server features detected (API routes/middleware) — disabling Railpack SPA mode for the first plan\n"))
+	}
+	effectiveEnv := env
 	spaRetried := false
 	for {
 		// Step 1: prepare. Build vars register as secret names in the plan;
@@ -483,6 +497,26 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		return build.transferImage(ctx, imageRef)
 	}
 	return nil
+}
+
+// railpackServerSignalScript answers one question inside the helper: is
+// this a Next.js app with server-only surface — API route handlers
+// (app/api, pages/api, also under src/) or middleware — which a static
+// export cannot serve? Exits 0 only for a confirmed "next" dependency
+// plus at least one server signal.
+func railpackServerSignalScript() string {
+	return `grep -q '"next"' "$1/package.json" 2>/dev/null || exit 1
+for d in app/api src/app/api pages/api src/pages/api; do
+  [ -d "$1/$d" ] && exit 0
+done
+for f in middleware.ts middleware.js middleware.mts middleware.mjs middleware.cts middleware.cjs src/middleware.ts src/middleware.js src/middleware.mts src/middleware.mjs src/middleware.cts src/middleware.cjs; do
+  [ -f "$1/$f" ] && exit 0
+done
+exit 1`
+}
+
+func railpackNextServerSignals(ctx context.Context, build *builder, ctxDir string) bool {
+	return build.run(ctx, "sh", "-c", railpackServerSignalScript(), "sh", ctxDir) == nil
 }
 
 // reservedDockerClientEnvKeys are build-time variable names that must never

@@ -272,7 +272,13 @@ The deployment runs these stages, in order:
    so conditional configs on server apps mis-detect — and the user
    did not explicitly force static mode with
    `RAILPACK_SPA_OUTPUT_DIR`, Meghify re-prepares once with
-   `RAILPACK_NO_SPA=1` and rebuilds as a server deployment.
+   `RAILPACK_NO_SPA=1` and rebuilds as a server deployment. A cheaper
+   pre-check runs before the first prepare: a Next.js app with API
+   routes (`app/api`, `pages/api`, also under `src/`) or middleware
+   can never be a pure static export, so SPA mode is disabled up
+   front for it and the doomed static pass (minutes of install +
+   build) never runs. The pre-check is skipped when the user set
+   `RAILPACK_NO_SPA` or `RAILPACK_SPA_OUTPUT_DIR` themselves.
 6. **One-step fallback.** If the frontend build still fails, the
    builder container's logs are dumped into the deployment log and
    the one-step `railpack build` CLI runs against a freshly booted
@@ -325,7 +331,7 @@ Troubleshooting from the deployment log alone:
 |---|---|
 | `railpack-frontend:<tag>: not found` | Frontend/CLI version mismatch — the helper image is not the one the panel release expects; update/redeploy so the matching helper is pulled |
 | `Container … is restarting, wait until the container is running` | buildkitd is exiting at startup; the builder container's last log lines are dumped directly above the failure |
-| `copy /app/out: not found` | Static-plan mis-detection; stage 5 re-plans as a server automatically (or set `RAILPACK_NO_SPA=1`, or a Start command) |
+| `copy /app/out: not found` | Static-plan mis-detection; Next.js servers with API routes/middleware are caught by the pre-check before the first build, and stage 5 re-plans as a server automatically otherwise (or set `RAILPACK_NO_SPA=1`, or a Start command) |
 | `failed to get buildkit information` in the one-step fallback | `BUILDKIT_HOST` doesn't name a running builder container; Meghify sets the container name — check the dumped builder logs for the underlying boot failure |
 | `railpack is not available in the build helper … falling back to nixpacks` | arm/v7 (no Railpack release); the deployment continues on Nixpacks |
 

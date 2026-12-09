@@ -77,3 +77,20 @@ func TestApplyRailpackCommandOverrides(t *testing.T) {
 		t.Fatalf("install/start overrides missing: %v", out)
 	}
 }
+
+// The up-front SPA pre-check script must look for a Next dependency plus
+// API-route directories and middleware files, in both root and src/
+// layouts — missing any of these silently reintroduces the wasted
+// doomed-static-build pass.
+func TestRailpackServerSignalScript(t *testing.T) {
+	script := railpackServerSignalScript()
+	for _, want := range []string{
+		`grep -q '"next"' "$1/package.json"`,
+		"app/api", "src/app/api", "pages/api", "src/pages/api",
+		"middleware.ts", "src/middleware.ts",
+	} {
+		if !strings.Contains(script, want) {
+			t.Fatalf("server signal script missing %q", want)
+		}
+	}
+}
