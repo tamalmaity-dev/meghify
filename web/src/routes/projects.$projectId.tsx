@@ -270,7 +270,7 @@ export const DATABASE_CARDS: DatabaseCard[] = [
 // The build packs the deploy pipeline can use to build an application from a repository.
 const PACK_CHOICES = [
   { value: "railpack", label: "Railpack (auto detect, recommended)" },
-  { value: "nixpacks", label: "Nixpacks (auto detect)" },
+  { value: "nixpacks", label: "Nixpacks (auto detect, deprecated)" },
   { value: "dockerfile", label: "Dockerfile in repository" },
 ];
 

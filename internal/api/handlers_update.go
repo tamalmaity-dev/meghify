@@ -332,6 +332,11 @@ func (s *Server) updateChangelog(w http.ResponseWriter, r *http.Request) {
 	changelogMu.Unlock()
 
 	release, err := fetchLatestRelease(r.Context())
+	if err == nil && release != nil {
+		// Enrich once, at fetch time, so cached responses never refetch
+		// the local notes file.
+		release.Body = changelogBodyFor(r.Context(), release)
+	}
 	changelogMu.Lock()
 	defer changelogMu.Unlock()
 	changelogAt = now
@@ -342,6 +347,101 @@ func (s *Server) updateChangelog(w http.ResponseWriter, r *http.Request) {
 	}
 	changelogCache, changelogError = release, ""
 	writeChangelog(w, release, "")
+}
+
+// rawDocsBaseURL serves this repo's files at a tag, so the panel can load
+// its own curated release notes (docs/update-versions/<version>.md, shipped
+// in every release commit) when GitHub's auto-generated body is just a
+// compare link. A variable so tests can point it at a local server.
+var rawDocsBaseURL = "https://raw.githubusercontent.com/tamalmaity-dev/meghify"
+
+// changelogBodyFor prefers a substantive GitHub release body, but falls
+// back to the repo's docs/update-versions note for the tag — releases
+// published by CI get only a "Full Changelog" compare link from
+// generate_release_notes, which tells the operator nothing.
+func changelogBodyFor(ctx context.Context, release *githubRelease) string {
+	if release != nil && isRichChangelog(release.Body) {
+		return release.Body
+	}
+	if release != nil {
+		if local := fetchLocalReleaseNotes(ctx, release.TagName); local != "" {
+			return local
+		}
+	}
+	if release != nil {
+		return release.Body
+	}
+	return ""
+}
+
+// isRichChangelog reports whether a GitHub release body carries actual
+// notes beyond headings and the compare link.
+func isRichChangelog(body string) bool {
+	var meaningful []string
+	for _, line := range strings.Split(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") ||
+			strings.Contains(trimmed, "Full Changelog") || strings.Contains(trimmed, "github.com/") {
+			continue
+		}
+		meaningful = append(meaningful, trimmed)
+	}
+	return len(strings.Join(meaningful, " ")) > 120
+}
+
+func fetchLocalReleaseNotes(ctx context.Context, tag string) string {
+	version := strings.TrimPrefix(strings.TrimSpace(tag), "v")
+	if version == "" {
+		return ""
+	}
+	url := rawDocsBaseURL + "/" + tag + "/docs/update-versions/" + version + ".md"
+	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return ""
+	}
+	client := &http.Client{Timeout: 8 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 256<<10))
+	if err != nil {
+		return ""
+	}
+	return extractLocalNotes(string(data))
+}
+
+// extractLocalNotes cuts a docs/update-versions file down to its "What
+// changed" section (dropping the title, Released line and Update block).
+func extractLocalNotes(content string) string {
+	lines := strings.Split(content, "\n")
+	start := -1
+	for i, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "## What changed") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		// No recognizable section: fall back to everything after the
+		// Released line.
+		for i, line := range lines {
+			if strings.Contains(line, "**Released:**") {
+				start = i + 1
+				break
+			}
+		}
+	}
+	if start < 0 {
+		return strings.TrimSpace(content)
+	}
+	return strings.TrimSpace(strings.Join(lines[start:], "\n"))
 }
 
 func writeChangelog(w http.ResponseWriter, release *githubRelease, errText string) {

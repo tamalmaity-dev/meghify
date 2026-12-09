@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.28.0](0.28.0.md) | 2026-12-09 | Build & deploy card on the application General page (Coolify-style Build strategy dropdown with per-pack fields, resolved Dockerfile preview, compose editor, image reference); What's New on Settings → Updates now shows the curated release notes from docs/update-versions instead of GitHub's bare compare link |
 | [0.27.0](0.27.0.md) | 2026-12-09 | Two-step Railpack builds (prepare + buildx frontend) with labels, --add-host, secrets, cache-key parity and arm/v7/one-step fallbacks — Railpack is now the default auto-detect pack (helper pin v0.46.0); What's New changelog card on Settings → Updates; human-readable `2026-Dec-08 18:46:57` log timestamps; DMARC suggestion in the email direct panel |
 | [0.26.4](0.26.4.md) | 2026-12-09 | Fix: Gmail 550 5.7.26 authentication failures in direct mode — DKIM body canonicalization now fully follows RFC 6376 relaxed whitespace rules (verified against an independent verifier), and the generated SPF suggestion includes both `ip4:` and `ip6:` mechanisms for the server's addresses |
 | [0.26.3](0.26.3.md) | 2026-12-09 | Fix: direct email to Gmail rejected for missing Message-ID header (550 5.7.1) — outgoing mail now always carries a unique RFC 5322 `<timestamp.random@domain>` Message-ID (DKIM-signed in direct mode, also added to provider mail) |

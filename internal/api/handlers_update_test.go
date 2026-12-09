@@ -381,6 +381,15 @@ func TestUpdateChangelogCached(t *testing.T) {
 	latestReleaseURL = server.URL
 	defer func() { latestReleaseURL = previous }()
 
+	// No local notes file here: the docs fetch 404s, so the GitHub body stands.
+	docs404 := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer docs404.Close()
+	previousDocs := rawDocsBaseURL
+	rawDocsBaseURL = docs404.URL
+	defer func() { rawDocsBaseURL = previousDocs }()
+
 	reset := func() {
 		changelogMu.Lock()
 		changelogCache, changelogError, changelogAt = nil, "", time.Time{}
@@ -414,5 +423,50 @@ func TestUpdateChangelogCached(t *testing.T) {
 	}
 	if hits != 1 {
 		t.Fatalf("github hits = %d, want 1 (cached)", hits)
+	}
+}
+
+func TestUpdateChangelogFallsBackToLocalNotes(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/releases/latest", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"tag_name":"v0.27.0","html_url":"https://example.test/r","published_at":"2026-12-09T00:00:00Z","body":"## What's Changed\n\n**Full Changelog**: https://github.com/tamalmaity-dev/meghify/compare/v0.26.4...v0.27.0\n"}`))
+	})
+	mux.HandleFunc("/v0.27.0/docs/update-versions/0.27.0.md", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("# v0.27.0 - Title\n\n**Released:** 2026-12-09 · **Tag:** `v0.27.0`\n\n## Update\n\n```bash\nmeghify update\n```\n\n## What changed\n\n- **Two-step Railpack builds.** Stuff happened.\n- **What's new card** shows notes.\n"))
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	previousURL, previousDocs := latestReleaseURL, rawDocsBaseURL
+	latestReleaseURL = server.URL + "/releases/latest"
+	rawDocsBaseURL = server.URL
+	defer func() { latestReleaseURL, rawDocsBaseURL = previousURL, previousDocs }()
+
+	changelogMu.Lock()
+	changelogCache, changelogError, changelogAt = nil, "", time.Time{}
+	changelogMu.Unlock()
+	t.Cleanup(func() {
+		changelogMu.Lock()
+		changelogCache, changelogError, changelogAt = nil, "", time.Time{}
+		changelogMu.Unlock()
+	})
+
+	s := &Server{}
+	recorder := httptest.NewRecorder()
+	s.updateChangelog(recorder, httptest.NewRequest(http.MethodGet, "/update/changelog", nil))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	text, _ := body["body"].(string)
+	if !strings.Contains(text, "Two-step Railpack builds") {
+		t.Fatalf("body did not fall back to local notes: %q", text)
+	}
+	if strings.Contains(text, "meghify update\n```") || strings.Contains(text, "**Released:**") {
+		t.Fatalf("body kept release boilerplate: %q", text)
 	}
 }

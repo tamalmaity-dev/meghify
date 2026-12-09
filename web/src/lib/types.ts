@@ -701,7 +701,7 @@ export const BUILD_PACKS = [
   { value: "dockerfile", label: "Dockerfile" },
   { value: "compose", label: "Docker Compose" },
   { value: "railpack", label: "Railpack (auto detect, recommended)" },
-  { value: "nixpacks", label: "Nixpacks (auto detect)" },
+  { value: "nixpacks", label: "Nixpacks (auto detect, deprecated)" },
   { value: "image", label: "Prebuilt image" },
 ];
 

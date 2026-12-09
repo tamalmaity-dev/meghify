@@ -49,6 +49,7 @@ import { Modal } from "@/components/ui/modal";
 import { StatusBadge } from "@/components/ui/badge";
 import { Table, TableToolbar, Td, Th, Tr } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
+import { BUILD_PACKS } from "@/lib/types";
 import type {
   Application,
   Deployment,
@@ -348,6 +349,7 @@ export function ApplicationDetailPage() {
                   onManageDomains={() => setSection("domains")}
                   onEditNetworking={() => setSection("networking")}
                 />
+                <BuildDeployCard app={application} applicationId={applicationId} canEdit={isAdmin} />
                 <div className="grid gap-3 lg:grid-cols-2">
                   <BuildCard app={application} />
                   <LatestDeploymentCard latest={latest} />
@@ -719,6 +721,194 @@ function AccessCard({
             .
           </p>
         </div>
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * Coolify-style Build & deploy card: choose the build strategy for an
+ * existing application (Railpack by default for new ones), with the
+ * fields each strategy needs. Changes apply on the next deployment.
+ */
+function BuildDeployCard({
+  app,
+  applicationId,
+  canEdit,
+}: {
+  app: Application;
+  applicationId: string;
+  canEdit: boolean;
+}) {
+  const queryClient = useQueryClient();
+  const [pack, setPack] = useState(app.buildPack || "dockerfile");
+  const [baseDir, setBaseDir] = useState(app.baseDirectory || "/");
+  const [dockerfilePath, setDockerfilePath] = useState(
+    app.buildPack === "dockerfile" ? app.dockerfile || "Dockerfile" : "Dockerfile",
+  );
+  const [composeText, setComposeText] = useState(app.buildPack === "compose" ? app.dockerfile : "");
+  const [imageRef, setImageRef] = useState(app.buildPack === "image" ? app.gitRepository : "");
+
+  useEffect(() => {
+    setPack(app.buildPack || "dockerfile");
+    setBaseDir(app.baseDirectory || "/");
+    setDockerfilePath(app.buildPack === "dockerfile" ? app.dockerfile || "Dockerfile" : "Dockerfile");
+    setComposeText(app.buildPack === "compose" ? app.dockerfile : "");
+    setImageRef(app.buildPack === "image" ? app.gitRepository : "");
+  }, [app.id, app.buildPack, app.baseDirectory, app.dockerfile, app.gitRepository]);
+
+  const resolvedDockerfile = `${baseDir.replace(/\/+$/, "")}/${dockerfilePath.trim().replace(/^\/+/, "")}`;
+  const dirty =
+    pack !== (app.buildPack || "dockerfile") ||
+    baseDir !== (app.baseDirectory || "/") ||
+    (pack === "dockerfile" && dockerfilePath !== (app.dockerfile || "Dockerfile")) ||
+    (pack === "compose" && composeText !== app.dockerfile) ||
+    (pack === "image" && imageRef.trim() !== app.gitRepository);
+
+  const save = useMutation({
+    mutationFn: () => {
+      const overrides: Record<string, unknown> = {
+        buildPack: pack,
+        baseDirectory: baseDir.trim() || "/",
+      };
+      if (pack === "dockerfile") {
+        overrides.dockerfile = dockerfilePath.trim() || "Dockerfile";
+      } else if (pack === "compose") {
+        overrides.dockerfile = composeText;
+      } else if (pack === "image") {
+        overrides.gitRepository = imageRef.trim();
+      }
+      return api.put<Application>(
+        `/applications/${applicationId}`,
+        applicationPayload(app, overrides),
+      );
+    },
+    onSuccess: async () => {
+      toast.success("Build strategy saved — redeploy to apply");
+      await queryClient.invalidateQueries({ queryKey: ["applications", applicationId] });
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
+
+  const canSave =
+    canEdit &&
+    dirty &&
+    !save.isPending &&
+    (pack !== "dockerfile" || dockerfilePath.trim() !== "") &&
+    (pack !== "compose" || composeText.trim() !== "") &&
+    (pack !== "image" || imageRef.trim() !== "");
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Build &amp; deploy</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="max-w-sm">
+          <Label htmlFor="build-strategy">Build strategy</Label>
+          <Select
+            id="build-strategy"
+            value={pack}
+            disabled={!canEdit}
+            onChange={(event) => setPack(event.target.value)}
+          >
+            {BUILD_PACKS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+        </div>
+
+        {pack === "railpack" && (
+          <p className="text-[11.5px] leading-relaxed text-faint">
+            Railpack detects the stack and builds a smaller image with native builders (no Nix
+            layer). Build env vars, cache key and secrets are passed automatically.
+          </p>
+        )}
+        {pack === "nixpacks" && (
+          <p className="text-[11.5px] leading-relaxed text-faint">
+            Nixpacks detects the stack via Nix. Prefer Railpack for new apps — Nixpacks remains
+            available for projects that need build-time <span className="font-mono">--add-host</span> entries.
+          </p>
+        )}
+
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="build-base-dir">Base directory</Label>
+            <Input
+              id="build-base-dir"
+              value={baseDir}
+              disabled={!canEdit}
+              placeholder="/"
+              autoComplete="off"
+              spellCheck={false}
+              className="font-mono"
+              onChange={(event) => setBaseDir(event.target.value)}
+            />
+          </div>
+          {pack === "dockerfile" && (
+            <div>
+              <Label htmlFor="build-dockerfile">Dockerfile location</Label>
+              <Input
+                id="build-dockerfile"
+                value={dockerfilePath}
+                disabled={!canEdit}
+                placeholder="Dockerfile"
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                onChange={(event) => setDockerfilePath(event.target.value)}
+              />
+            </div>
+          )}
+          {pack === "image" && (
+            <div>
+              <Label htmlFor="build-image">Image</Label>
+              <Input
+                id="build-image"
+                value={imageRef}
+                disabled={!canEdit}
+                placeholder="ghcr.io/your-org/your-app:latest"
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                onChange={(event) => setImageRef(event.target.value)}
+              />
+            </div>
+          )}
+        </div>
+
+        {pack === "dockerfile" && (
+          <p className="font-mono text-[11px] text-brand">
+            Resolved file: {resolvedDockerfile}
+          </p>
+        )}
+
+        {pack === "compose" && (
+          <div>
+            <Label htmlFor="build-compose">Compose definition</Label>
+            <Textarea
+              id="build-compose"
+              value={composeText}
+              disabled={!canEdit}
+              rows={10}
+              spellCheck={false}
+              className="font-mono text-[12px]"
+              placeholder={"services:\n  web:\n    image: nginx:alpine\n    ports:\n      - \"8080:80\""}
+              onChange={(event) => setComposeText(event.target.value)}
+            />
+          </div>
+        )}
+
+        {canEdit && (
+          <div className="flex items-center justify-end gap-2 border-t border-line/60 pt-3">
+            {dirty && <span className="text-[11px] font-medium text-warn">Unsaved changes</span>}
+            <Button variant="primary" size="sm" disabled={!canSave} onClick={() => save.mutate()}>
+              {save.isPending ? "Saving…" : "Save build settings"}
+            </Button>
+          </div>
+        )}
       </CardContent>
     </Card>
   );
