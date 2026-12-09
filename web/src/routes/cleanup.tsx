@@ -287,6 +287,16 @@ export function CleanupPage() {
         </CardContent>
       </Card>
 
+      {inventory.data && rows.length > 0 && visible.length === 0 && (
+        <div className="mb-4 flex items-start gap-2 rounded-lg border border-warn/25 bg-warn/10 px-3 py-2 text-[11.5px] leading-relaxed text-warn">
+          <span>
+            {rows.length} image{rows.length === 1 ? "" : "s"} exist but are hidden by the
+            current filter — turn off “Panel-built images only” or clear the search to see
+            them.
+          </span>
+        </div>
+      )}
+
       <ImageTable
         title="Active — protected while a container is running"
         rows={activeRows}

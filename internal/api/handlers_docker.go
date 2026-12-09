@@ -388,15 +388,17 @@ func (s *Server) dockerImageInventory(w http.ResponseWriter, r *http.Request) {
 			stopped[c.ImageID] = true
 		}
 	}
-	// Managed = stamped by this panel (label), or tagged in a repository a
-	// stamped image established — the same scoping the retention sweep uses.
+	// Managed = stamped by this panel (label), tagged in a repository a
+	// stamped image established, or under the panel's own registry
+	// namespace — the same scoping the retention sweep uses. The prefix
+	// rule matters where the image-list API surfaces no labels
+	// (containerd-backed stores) or a build came through a label-less path.
 	managedRepos := map[string]bool{}
 	for _, img := range images {
-		if img.Labels["meghify.application"] == "" {
-			continue
-		}
+		labeled := img.Labels["meghify.application"] != ""
 		for _, tag := range img.RepoTags {
-			if repo := docker.RepoOf(tag); repo != "" {
+			repo := docker.RepoOf(tag)
+			if repo != "" && (labeled || strings.HasPrefix(repo, "meghify.local/")) {
 				managedRepos[repo] = true
 			}
 		}

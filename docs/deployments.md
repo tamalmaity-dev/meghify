@@ -138,7 +138,9 @@ quietly. These guards keep it in check:
   created from and they would otherwise pin their images forever. Only images
   stamped by this panel (`meghify.application`) or tags in an application
   repository the panel has already stamped are swept, so an unrelated image
-  on the same engine is left alone.
+  on the same engine is left alone. Tags under the panel's own
+  `meghify.local/` registry namespace count as panel-stamped even when the
+  image list carries no labels.
 - **Bounded build cache** — `BUILD_CACHE_KEEP` (default **8g**) caps the
   Docker build cache, on the engine and inside the build sandbox — including
   the railpack docker-container builder's cache, pruned through buildctl in

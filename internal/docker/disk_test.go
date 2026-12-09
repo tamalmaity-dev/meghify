@@ -58,6 +58,34 @@ func TestSelectManagedImagesOnlyPanelBuilds(t *testing.T) {
 	}
 }
 
+// Images under the panel's own registry namespace are panel-stamped even
+// when no image carries the label (engines whose list API surfaces no
+// labels, label-less fallback builds) — without this, the Cleanup page
+// and the retention sweep both see an empty estate.
+func TestSelectManagedImagesPanelRegistryPrefix(t *testing.T) {
+	base := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
+	images := []image.Summary{
+		summary("id-old", "meghify.local/orchid-oaks", "a1-1", base.Add(-time.Hour), 1<<30),
+		summary("id-new", "meghify.local/orchid-oaks", "a1-2", base, 1<<30),
+		summary("id-operator", "meghify.local/impostor", "x", base, 1<<30),
+		summary("id-pg", "postgres", "18-alpine", base, 1<<30),
+	}
+
+	managed := selectManagedImages(images, "")
+	if len(managed) != 3 {
+		t.Fatalf("managed = %+v, want the three meghify.local images and not postgres", managed)
+	}
+	for _, item := range managed {
+		if item.ID == "id-pg" {
+			t.Fatalf("foreign image leaked into the sweep: %+v", item)
+		}
+	}
+	victims := selectReposToPrune(managed, 1, nil)
+	if len(victims) != 1 || victims[0].Tags[0] != "meghify.local/orchid-oaks:a1-1" {
+		t.Fatalf("victims = %+v, want only the old orchid-oaks image", victims)
+	}
+}
+
 // A tag left in an application's repository without the label (an old panel
 // build, or an app deleted and recreated under the same name) is still that
 // application's image. It must be swept, while a label-less repository the

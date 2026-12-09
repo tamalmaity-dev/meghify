@@ -18,6 +18,13 @@ import (
 // themselves, even though they share the same engine and repository names.
 const managedApplicationLabel = "meghify.application"
 
+// panelRegistryPrefix is the default registry every panel-built application
+// image is tagged under (see the deploy pipeline's imageReference). A
+// repository under it is panel-stamped by construction, even when the
+// image-list API surfaces no labels (containerd-backed stores) or the build
+// came through a label-less fallback path.
+const panelRegistryPrefix = "meghify.local/"
+
 // DiskUsageReport breaks the engine's disk usage into the four categories the
 // dashboard renders. Images is the engine's own accounting of unique layer
 // bytes — the number `docker system df` reports, free of the double counting
@@ -181,15 +188,17 @@ func (c *Client) PruneManagedImages(ctx context.Context, repo string, keep int, 
 // still included when it lives in a repository the panel has stamped: older
 // releases and an application deleted/recreated under the same name can leave
 // untagged-by-label tags behind, and the repository is the application's own.
-// An empty repo means every application repository.
+// Repositories under the panel's own registry namespace (meghify.local/)
+// count as stamped even with no labels anywhere — some engines surface no
+// labels in image-list summaries, and label-less fallback builds land there
+// too. An empty repo means every application repository.
 func selectManagedImages(images []image.Summary, repo string) []image.Summary {
 	managedRepos := map[string]struct{}{}
 	for _, summary := range images {
-		if summary.Labels[managedApplicationLabel] == "" {
-			continue
-		}
+		labeled := summary.Labels[managedApplicationLabel] != ""
 		for _, tag := range summary.RepoTags {
-			if name := repoOf(tag); name != "" {
+			name := repoOf(tag)
+			if name != "" && (labeled || strings.HasPrefix(name, panelRegistryPrefix)) {
 				managedRepos[name] = struct{}{}
 			}
 		}
