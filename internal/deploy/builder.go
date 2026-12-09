@@ -70,13 +70,19 @@ func (p *Pipeline) newBuilder(ctx context.Context, sink io.Writer, app *db.Appli
 	}
 	name := fmt.Sprintf("builder-%s-%d", short, time.Now().Unix())
 
+	// Cap the helper with the same resolved limits the sandbox gets
+	// (explicit BUILD_*_LIMIT, else the auto half-node values): the raw
+	// fields are zero — unlimited — when unset, and clone/prepare/save all
+	// run in this container's cgroup.
+	helperCPU, helperMem := p.sandboxLimits(ctx)
+
 	spec := &docker.ContainerSpec{
 		Name:        name,
 		Image:       p.helperImage,
 		Cmd:         []string{"sh", "-c", "while true; do sleep 3600; done"},
 		Labels:      map[string]string{"meghify.role": "build-helper"},
-		MemoryLimit: p.buildMemoryLimit,
-		CPULimit:    p.buildCPULimit,
+		MemoryLimit: helperMem,
+		CPULimit:    helperCPU,
 		// Persist buildx builder metadata across helper containers: the
 		// railpack docker-container builder lives in the (long-lived)
 		// sandbox daemon, and each deployment's helper is ephemeral, so
