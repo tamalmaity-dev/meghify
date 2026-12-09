@@ -316,19 +316,18 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 	}
 
 	// Step 2: build with the railpack frontend, mirroring buildNixpacks'
-	// script: exported build vars feed --secret env= lookups, and the
-	// frontend version matches the binary that wrote the plan (GHCR tags
-	// carry the v prefix, e.g. railpack-frontend:v0.46.0). Like Coolify, the
-	// build runs on a named docker-container builder (meghify-railpack) with
-	// GC limits so the sandbox cache cannot grow without bound; the builder
-	// is removed again when the build finishes (the helper is ephemeral).
+	// script and Coolify's railpack builder lifecycle: a named
+	// docker-container builder (meghify-railpack, created once and reused
+	// across builds in the long-lived sandbox daemon) with GC-bounded
+	// cache, bootstrapped via inspect, building with --network host --load.
+	// The frontend tag matches the helper's railpack (RAILPACK_VERSION env
+	// baked into the helper image; GHCR tags carry the v prefix).
 	secretsHash := sha256.Sum256([]byte(strings.Join(env, "\n")))
 	script := &strings.Builder{}
 	script.WriteString("set -e\n")
 	script.WriteString("cd " + shellQuote(ctxDir) + "\n")
-	script.WriteString("RP_VERSION=$(railpack --version 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -n1 || true)\n")
-	script.WriteString("SYNTAX=\"ghcr.io/railwayapp/railpack-frontend\"\n")
-	script.WriteString("if [ -n \"$RP_VERSION\" ]; then SYNTAX=\"ghcr.io/railwayapp/railpack-frontend:v$RP_VERSION\"; fi\n")
+	script.WriteString("if [ -z \"$RAILPACK_VERSION\" ]; then RP_VERSION=$(railpack --version 2>/dev/null | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -n1 || true); if [ -n \"$RP_VERSION\" ]; then RAILPACK_VERSION=\"v$RP_VERSION\"; fi; fi\n")
+	script.WriteString("SYNTAX=\"ghcr.io/railwayapp/railpack-frontend:${RAILPACK_VERSION:-latest}\"\n")
 	names := make([]string, 0, len(env))
 	for _, kv := range env {
 		name, value, _ := strings.Cut(kv, "=")
@@ -338,11 +337,15 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		names = append(names, name)
 		script.WriteString("export " + name + "=" + shellQuote(value) + "\n")
 	}
-	script.WriteString("docker buildx create --name meghify-railpack --driver docker-container --driver-opt network=host " +
-		"--buildkitd-flags '--oci-worker=true --oci-worker-gc=true --oci-worker-gc-keepstorage=20GB --oci-worker-gc-keepduration=168h' " +
-		"--use --bootstrap >/dev/null\n")
+	// Clear a leftover builder container from an interrupted earlier build
+	// (e.g. one that died on bad buildkitd flags) so its name cannot
+	// collide with this build's builder. A running builder is left alone.
+	script.WriteString("if [ \"$(docker inspect -f '{{.State.Running}}' buildx_buildkit_meghify-railpack0 2>/dev/null)\" != \"true\" ]; then docker rm -f buildx_buildkit_meghify-railpack0 >/dev/null 2>&1 || true; fi\n")
+	script.WriteString("DOCKER_CONFIG=/root/.docker docker buildx create --name meghify-railpack --driver docker-container " +
+		"--buildkitd-flags '--oci-worker=true --oci-worker-gc=true --oci-worker-gc-keepstorage=20GB' 2>/dev/null || true\n")
+	script.WriteString("DOCKER_CONFIG=/root/.docker docker buildx inspect --bootstrap meghify-railpack >/dev/null 2>&1 || true\n")
 	buildCmd := &strings.Builder{}
-	buildCmd.WriteString("DOCKER_BUILDKIT=1 docker buildx build --builder meghify-railpack --progress=plain " +
+	buildCmd.WriteString("DOCKER_CONFIG=/root/.docker DOCKER_BUILDKIT=1 docker buildx build --builder meghify-railpack --network host --progress=plain " +
 		"--build-arg BUILDKIT_SYNTAX=\"$SYNTAX\" " +
 		"--build-arg cache-key=" + shellQuote(app.ID) + " " +
 		"--build-arg secrets-hash=" + hex.EncodeToString(secretsHash[:]) + " ")
@@ -364,9 +367,12 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 	if payload.NoCache {
 		buildCmd.WriteString("--no-cache ")
 	}
-	buildCmd.WriteString("-f railpack-plan.json -t " + shellQuote(imageRef) + " .")
+	buildCmd.WriteString("-f railpack-plan.json --load -t " + shellQuote(imageRef) + " .")
 	script.WriteString("if " + buildCmd.String() + "; then BUILD_RC=0; else BUILD_RC=$?; fi\n")
-	script.WriteString("docker buildx rm meghify-railpack >/dev/null 2>&1 || true\n")
+	// The builder intentionally persists in the sandbox daemon for the
+	// next build (Coolify does the same); its cache is GC-bounded by the
+	// keepstorage flag at creation, and the sandbox idle sweep reclaims
+	// the whole daemon when idle.
 	script.WriteString("exit $BUILD_RC\n")
 	if err := build.writeFile(ctx, "/workspace/build.sh", script.String()); err != nil {
 		return err
@@ -378,7 +384,9 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 		// for this build).
 		sink.Write([]byte("[!] railpack frontend build failed (" + err.Error() + ") — falling back to one-step railpack build\n"))
 		fallback := &strings.Builder{}
-		fallback.WriteString("docker buildx create --name meghify-railpack --driver docker-container --use --bootstrap >/dev/null 2>&1 || true\n")
+		fallback.WriteString("DOCKER_CONFIG=/root/.docker docker buildx create --name meghify-railpack --driver docker-container " +
+			"--buildkitd-flags '--oci-worker=true --oci-worker-gc=true --oci-worker-gc-keepstorage=20GB' 2>/dev/null || true\n")
+		fallback.WriteString("DOCKER_CONFIG=/root/.docker docker buildx inspect --bootstrap meghify-railpack >/dev/null 2>&1 || true\n")
 		fallback.WriteString("export BUILDKIT_HOST=docker-container://meghify-railpack\n")
 		for _, kv := range env {
 			name, value, _ := strings.Cut(kv, "=")
@@ -395,7 +403,7 @@ func (p *Pipeline) buildRailpack(ctx context.Context, sink io.Writer, app *db.Ap
 			fallbackArgs = append(fallbackArgs, "--no-cache")
 		}
 		fallback.WriteString("railpack " + strings.Join(quotedArgs(fallbackArgs), " ") + "\n")
-		fallback.WriteString("RC=$?; docker buildx rm meghify-railpack >/dev/null 2>&1 || true; exit $RC\n")
+		fallback.WriteString("RC=$?; exit $RC\n")
 		if ferr := build.run(ctx, "sh", "-c", fallback.String()); ferr != nil {
 			return fmt.Errorf("railpack build: %w", ferr)
 		}

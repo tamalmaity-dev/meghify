@@ -12,6 +12,11 @@ ARG NIXPACKS_VERSION=v1.41.0
 ARG RAILPACK_VERSION=v0.46.0
 ARG TARGETARCH
 
+# The railpack frontend image tag must match the bundled CLI version
+# (GHCR tags carry the v prefix, e.g. railpack-frontend:v0.46.0); the
+# two-step build reads this env var to compose BUILDKIT_SYNTAX.
+ENV RAILPACK_VERSION=${RAILPACK_VERSION}
+
 RUN apk add --no-cache \
       bash \
       ca-certificates \
