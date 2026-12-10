@@ -175,7 +175,7 @@ func collectGarbage(ctx context.Context, store *db.Store, client *docker.Client,
 		Protect:     protect,
 		KnownApps:   knownApps,
 		ImageKeep:   cfg.ImageKeep,
-		CacheKeep:   deploy.EffectiveCacheKeep(ctx, client, cfg.BuildCacheKeepBytes()),
+		CacheKeep:   deploy.ResolveCacheKeep(ctx, client, store, cfg.BuildCacheKeepBytes()),
 		HelperImage: cfg.EffectiveHelperImage(),
 		ProxyImage:  cfg.ProxyImage,
 	})

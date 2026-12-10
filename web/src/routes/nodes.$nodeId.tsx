@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
+  Box,
   Bug,
   ChevronLeft,
   HardDrive,
@@ -25,6 +26,7 @@ import { StatusBadge } from "@/components/ui/badge";
 import { XTerminal } from "@/components/terminal";
 import { SystemMetrics } from "@/components/system-metrics";
 import { DockerCleanupPanel } from "@/components/docker-cleanup";
+import { SandboxSettingsPanel } from "@/components/sandbox-settings";
 import { ResourceGuardPanel } from "@/components/resource-guard";
 import { MalwareScanPanel } from "@/components/malware-scan";
 import { PatchingPanel } from "@/components/patching-panel";
@@ -39,6 +41,7 @@ const SECTIONS = [
   { key: "terminal", label: "Terminal", icon: TerminalSquare },
   { key: "metrics", label: "Metrics", icon: Activity },
   { key: "docker", label: "Docker cleanup", icon: HardDrive },
+  { key: "sandbox", label: "Build sandbox", icon: Box },
   { key: "guard", label: "Resource protection", icon: ShieldCheck },
   { key: "security", label: "Malware scan", icon: Bug },
   { key: "patching", label: "Patching", icon: Wrench },
@@ -83,6 +86,7 @@ export function NodeDetailPage() {
   useEffect(() => {
     if (
       (section === "docker" ||
+        section === "sandbox" ||
         section === "guard" ||
         section === "security" ||
         section === "patching") &&
@@ -152,6 +156,7 @@ export function NodeDetailPage() {
     : SECTIONS.filter(
         (item) =>
           item.key !== "docker" &&
+          item.key !== "sandbox" &&
           item.key !== "guard" &&
           item.key !== "security" &&
           item.key !== "patching",
@@ -411,6 +416,7 @@ export function NodeDetailPage() {
           {section === "metrics" && <SystemMetrics nodeId={nodeId} />}
 
           {section === "docker" && isLocal && <DockerCleanupPanel />}
+          {section === "sandbox" && isLocal && <SandboxSettingsPanel node={server} />}
 
           {section === "guard" && isLocal && <ResourceGuardPanel />}
 

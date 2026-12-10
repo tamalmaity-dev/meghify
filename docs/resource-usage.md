@@ -183,6 +183,14 @@ options and run history — the scheduler checks the saved settings every
 minute and enqueues a durable cleanup job when due; the hourly GC's
 baseline retention always applies underneath it.
 
+Sandbox CPU/RAM/cache-ceiling overrides live under **Servers → Build
+sandbox**: detected node facts (cores, RAM, disk), the auto values for this
+node, your editable overrides (empty = auto), the effective limits, and
+warnings when a setting squeezes the node (all cores, >half the RAM, cache
+ceilings claiming too much disk, sub-1 GiB build RAM). Saves apply on the
+next sandbox start — CPU/RAM changes recreate the sandbox container with
+its cache volume kept.
+
 
 
 - **CPU & memory graph** — host-wide samples (~15 s): everything on the

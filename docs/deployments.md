@@ -53,7 +53,12 @@ panel ──> helper container ──> build sandbox (meghify-buildd, limited CP
   overrides are enforced: when a running sandbox no longer matches
   `BUILD_CPU_LIMIT`/`BUILD_MEMORY_LIMIT`, the next deployment recreates it
   (the `meghify-build-cache` volume survives, so nothing cold-builds). Limits
-  are logged at sandbox creation.
+  are logged at sandbox creation. Operators can also pin overrides from
+  **Servers → Build sandbox**, which sit *above* the env values in
+  precedence (panel override → env → auto) and apply the same way; that
+  section shows detected node facts, auto values, overrides and effective
+  limits side by side, with warnings. The cache ceiling follows the same
+  precedence via `EffectiveCacheKeep`.
 - The built image is transferred to the host engine with a compressed
   `docker save`/`docker load` before the release step.
 - Docker Compose stacks are the exception: `docker compose up` must create

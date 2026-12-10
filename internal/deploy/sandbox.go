@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/tamalmaity-dev/meghify/internal/db"
 	"github.com/tamalmaity-dev/meghify/internal/docker"
 )
 
@@ -359,10 +360,42 @@ func resolveSandboxLimits(ncpu int, memTotal int64, cpuLimit float64, memLimit i
 	return cpu, memory
 }
 
-// sandboxLimits resolves the CPU and memory the sandbox may use. Unset values
-// mean "half of this node", so a build cannot starve what is running.
+// buildResourceSettings loads the operator overrides from Servers ->
+// Build sandbox (nil when unavailable or unreadable; env/auto then apply).
+func (p *Pipeline) buildResourceSettings(ctx context.Context) *db.BuildResourceSettings {
+	if p.store == nil {
+		return nil
+	}
+	settings, err := p.store.BuildResources.Settings(ctx)
+	if err != nil {
+		return nil
+	}
+	return settings
+}
+
+// buildLimitsExplicit reports whether either sandbox dimension is pinned
+// (panel DB override or BUILD_*_LIMIT env) rather than auto-sized.
+func (p *Pipeline) buildLimitsExplicit(ctx context.Context) bool {
+	if p.buildCPULimit > 0 || p.buildMemoryLimit > 0 {
+		return true
+	}
+	s := p.buildResourceSettings(ctx)
+	return s != nil && (s.SandboxCPU > 0 || s.SandboxMemoryBytes > 0)
+}
+
+// sandboxLimits resolves the CPU and memory the sandbox may use. Precedence:
+// panel overrides (DB) > BUILD_*_LIMIT env > node-size auto values, so a
+// build cannot starve what is running.
 func (p *Pipeline) sandboxLimits(ctx context.Context) (float64, int64) {
 	cpu, memory := p.buildCPULimit, p.buildMemoryLimit
+	if s := p.buildResourceSettings(ctx); s != nil {
+		if s.SandboxCPU > 0 {
+			cpu = s.SandboxCPU
+		}
+		if s.SandboxMemoryBytes > 0 {
+			memory = s.SandboxMemoryBytes
+		}
+	}
 	if cpu > 0 && memory > 0 {
 		return cpu, memory
 	}
@@ -405,32 +438,35 @@ func EffectiveCacheKeep(ctx context.Context, client *docker.Client, configured i
 }
 
 func (p *Pipeline) effectiveCacheKeep(ctx context.Context) int64 {
-	return EffectiveCacheKeep(ctx, p.client, p.buildCacheKeep)
+	return ResolveCacheKeep(ctx, p.client, p.store, p.buildCacheKeep)
 }
 
 // EffectiveBuildLimits resolves the CPU/memory the sandbox will be created
-// with (explicit BUILD_*_LIMIT values, else the auto half-node values) and
-// whether both were explicitly configured. It backs the Resources page's
-// limits card.
+// with (panel overrides, else BUILD_*_LIMIT values, else the auto
+// half-node values) and whether either dimension is pinned. It backs the
+// Resources page's limits card and the Build sandbox settings table.
 func (p *Pipeline) EffectiveBuildLimits(ctx context.Context) (cpu float64, memory int64, explicit bool) {
 	cpu, memory = p.sandboxLimits(ctx)
-	return cpu, memory, p.buildCPULimit > 0 && p.buildMemoryLimit > 0
+	return cpu, memory, p.buildLimitsExplicit(ctx)
 }
 
 // sandboxLimitDrift reports whether an existing sandbox's limits differ from
-// explicitly configured ones (BUILD_CPU_LIMIT, BUILD_MEMORY_LIMIT).
+// the currently resolved explicit ones (panel overrides or BUILD_*_LIMIT).
+// Auto-sized limits never drift: a host resize must not restart the daemon
+// under a running build.
 func (p *Pipeline) sandboxLimitDrift(ctx context.Context, id string) bool {
-	if p.buildCPULimit <= 0 && p.buildMemoryLimit <= 0 {
+	if !p.buildLimitsExplicit(ctx) {
 		return false
 	}
+	cpu, memory := p.sandboxLimits(ctx)
 	info, err := p.client.InspectContainer(ctx, id)
 	if err != nil || info.HostConfig == nil {
 		return false
 	}
-	if p.buildCPULimit > 0 && float64(info.HostConfig.NanoCPUs)/1e9 != p.buildCPULimit {
+	if cpu > 0 && float64(info.HostConfig.NanoCPUs)/1e9 != cpu {
 		return true
 	}
-	if p.buildMemoryLimit > 0 && info.HostConfig.Memory != p.buildMemoryLimit {
+	if memory > 0 && info.HostConfig.Memory != memory {
 		return true
 	}
 	return false

@@ -314,6 +314,8 @@ func (s *Server) Router() http.Handler {
 			r.Post("/images/remove", s.dockerImageRemove)
 			r.Get("/limits", s.dockerLimits)
 			r.Post("/sandbox/stop", s.dockerStopSandbox)
+			r.Get("/sandbox-settings", s.dockerSandboxSettings)
+			r.Put("/sandbox-settings", s.updateDockerSandboxSettings)
 			r.Get("/cleanup", s.dockerCleanupSettings)
 			r.Put("/cleanup", s.updateDockerCleanupSettings)
 			r.Post("/cleanup", s.dockerCleanup)

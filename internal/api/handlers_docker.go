@@ -339,7 +339,7 @@ type dockerLimitsPayload struct {
 func (s *Server) dockerLimits(w http.ResponseWriter, r *http.Request) {
 	payload := dockerLimitsPayload{}
 	if s.cfg != nil {
-		payload.BuildCacheKeepBytes = deploy.EffectiveCacheKeep(r.Context(), s.docker, s.cfg.BuildCacheKeepBytes())
+		payload.BuildCacheKeepBytes = deploy.ResolveCacheKeep(r.Context(), s.docker, s.store, s.cfg.BuildCacheKeepBytes())
 		payload.BuildConcurrency = s.cfg.BuildConcurrency
 		payload.SandboxIdleSeconds = int64(s.cfg.BuildSandboxIdle / time.Second)
 		payload.ImageKeep = s.cfg.ImageKeep
@@ -371,6 +371,87 @@ func (s *Server) dockerStopSandbox(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r.Context(), r, "docker.sandbox_stop", "docker", "", map[string]any{"stopped": stopped})
 	writeJSON(w, http.StatusOK, map[string]int{"stopped": stopped})
+}
+
+// sandboxSettingsPayload is the operator-override row behind Servers ->
+// Build sandbox. Zero means unset at that level (env, then auto); the
+// cache ceiling additionally accepts -1 for explicitly unbounded.
+type sandboxSettingsPayload struct {
+	SandboxCPU         float64   `json:"sandboxCpu"`
+	SandboxMemoryBytes int64     `json:"sandboxMemoryBytes"`
+	CacheKeepBytes     int64     `json:"cacheKeepBytes"`
+	UpdatedAt          time.Time `json:"updatedAt"`
+}
+
+func sandboxSettingsPayloadOf(s *db.BuildResourceSettings) sandboxSettingsPayload {
+	return sandboxSettingsPayload{
+		SandboxCPU:         s.SandboxCPU,
+		SandboxMemoryBytes: s.SandboxMemoryBytes,
+		CacheKeepBytes:     s.CacheKeepBytes,
+		UpdatedAt:          s.UpdatedAt,
+	}
+}
+
+func (s *Server) dockerSandboxSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.store.BuildResources.Settings(r.Context())
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sandboxSettingsPayloadOf(settings))
+}
+
+type sandboxSettingsRequest struct {
+	SandboxCPU         *float64 `json:"sandboxCpu"`
+	SandboxMemoryBytes *int64   `json:"sandboxMemoryBytes"`
+	CacheKeepBytes     *int64   `json:"cacheKeepBytes"`
+}
+
+func (s *Server) updateDockerSandboxSettings(w http.ResponseWriter, r *http.Request) {
+	var req sandboxSettingsRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	current, err := s.store.BuildResources.Settings(r.Context())
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	if req.SandboxCPU != nil {
+		v := *req.SandboxCPU
+		if v != 0 && (v < 0.25 || v > 64) {
+			writeError(w, http.StatusBadRequest, "sandboxCpu must be 0 (auto) or between 0.25 and 64")
+			return
+		}
+		current.SandboxCPU = v
+	}
+	if req.SandboxMemoryBytes != nil {
+		v := *req.SandboxMemoryBytes
+		if v != 0 && (v < 256<<20 || v > 1<<40) {
+			writeError(w, http.StatusBadRequest, "sandboxMemoryBytes must be 0 (auto) or between 256MiB and 1TiB")
+			return
+		}
+		current.SandboxMemoryBytes = v
+	}
+	if req.CacheKeepBytes != nil {
+		v := *req.CacheKeepBytes
+		if v != 0 && v != -1 && (v < 32<<20 || v > 1<<40) {
+			writeError(w, http.StatusBadRequest, "cacheKeepBytes must be 0 (auto), -1 (unbounded), or between 32MiB and 1TiB")
+			return
+		}
+		current.CacheKeepBytes = v
+	}
+	if err := s.store.BuildResources.SaveSettings(r.Context(), current); err != nil {
+		mapError(w, err)
+		return
+	}
+	s.audit(r.Context(), r, "docker.sandbox_settings", "docker", "", map[string]any{
+		"sandboxCpu":         current.SandboxCPU,
+		"sandboxMemoryBytes": current.SandboxMemoryBytes,
+		"cacheKeepBytes":     current.CacheKeepBytes,
+	})
+	writeJSON(w, http.StatusOK, sandboxSettingsPayloadOf(current))
 }
 
 // dockerImageInventoryRow classifies one image for the Cleanup page:

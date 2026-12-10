@@ -17,6 +17,17 @@ import (
 	"github.com/tamalmaity-dev/meghify/internal/docker"
 )
 
+// ResolveCacheKeep applies the operator override from Servers -> Build
+// sandbox over the configured BUILD_CACHE_KEEP before auto-sizing.
+func ResolveCacheKeep(ctx context.Context, client *docker.Client, store *db.Store, configured int64) int64 {
+	if store != nil {
+		if s, err := store.BuildResources.Settings(ctx); err == nil && s.CacheKeepBytes != 0 {
+			configured = s.CacheKeepBytes
+		}
+	}
+	return EffectiveCacheKeep(ctx, client, configured)
+}
+
 // RunDockerCleanup executes one configured pass and records it in the
 // docker_cleanup_runs history. trigger is "manual" or "schedule". applyOptions
 // enables the destructive advanced options saved on the server page; callers
@@ -111,7 +122,7 @@ func RunDockerCleanup(ctx context.Context, client *docker.Client, store *db.Stor
 		Protect:        protect,
 		KnownApps:      knownApps,
 		ImageKeep:      imageKeep,
-		CacheKeep:      EffectiveCacheKeep(ctx, client, cfg.BuildCacheKeepBytes()),
+		CacheKeep:      ResolveCacheKeep(ctx, client, store, cfg.BuildCacheKeepBytes()),
 		HelperImage:    cfg.EffectiveHelperImage(),
 		ProxyImage:     cfg.ProxyImage,
 		UnusedVolumes:  unusedVolumes,

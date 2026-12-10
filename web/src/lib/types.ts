@@ -610,6 +610,15 @@ export interface DockerImageRemoveResult {
   failed: string[];
 }
 
+/** Operator overrides for sandbox CPU/memory and cache ceiling (0 = auto). */
+export interface BuildResourceSettings {
+  sandboxCpu: number;
+  sandboxMemoryBytes: number;
+  /** 0 = auto/unset, -1 = explicitly unbounded, >0 = ceiling in bytes. */
+  cacheKeepBytes: number;
+  updatedAt: string;
+}
+
 /** Server-scoped Docker cleanup schedule shown on the local server page. */
 export interface DockerCleanupSettings {
   enabled: boolean;
