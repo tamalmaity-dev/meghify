@@ -69,6 +69,9 @@ panel ──> helper container ──> build sandbox (meghify-buildd, limited CP
   it at startup, when no build can be running. The next deployment starts it
   again and reuses the `meghify-build-cache` volume, so the first build after
   an idle period is not a cold build. Set `0` to keep it running continuously.
+  Restarting is the normal path — the deployment detects the stopped sandbox
+  and starts the **same container** again (`restarting idle build sandbox` in
+  the log); it is recreated only when it cannot start at all (next bullet).
 - **The sandbox heals itself at deploy time.** If a stopped sandbox cannot
   start — e.g. its network was pruned while it slept, stranding its
   endpoints — the deployment recreates the container automatically (the

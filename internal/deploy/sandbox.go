@@ -116,6 +116,9 @@ func (p *Pipeline) ensureSandbox(ctx context.Context, sink io.Writer) (*sandboxI
 			return nil, err
 		}
 	} else if container.State != "running" {
+		// The normal idle path: the same container is simply started again.
+		// Recreation below is only for a container that cannot start at all.
+		sink.Write([]byte("[*] restarting idle build sandbox\n"))
 		if err := p.client.StartContainer(ctx, container.ID); err != nil {
 			// A stopped sandbox whose network was pruned while it slept can
 			// never start again (its endpoints reference a deleted network
