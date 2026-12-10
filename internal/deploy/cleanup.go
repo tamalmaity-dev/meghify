@@ -111,7 +111,7 @@ func RunDockerCleanup(ctx context.Context, client *docker.Client, store *db.Stor
 		Protect:        protect,
 		KnownApps:      knownApps,
 		ImageKeep:      imageKeep,
-		CacheKeep:      cfg.BuildCacheKeepBytes(),
+		CacheKeep:      EffectiveCacheKeep(ctx, client, cfg.BuildCacheKeepBytes()),
 		HelperImage:    cfg.EffectiveHelperImage(),
 		ProxyImage:     cfg.ProxyImage,
 		UnusedVolumes:  unusedVolumes,

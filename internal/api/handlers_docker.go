@@ -339,7 +339,7 @@ type dockerLimitsPayload struct {
 func (s *Server) dockerLimits(w http.ResponseWriter, r *http.Request) {
 	payload := dockerLimitsPayload{}
 	if s.cfg != nil {
-		payload.BuildCacheKeepBytes = s.cfg.BuildCacheKeepBytes()
+		payload.BuildCacheKeepBytes = deploy.EffectiveCacheKeep(r.Context(), s.docker, s.cfg.BuildCacheKeepBytes())
 		payload.BuildConcurrency = s.cfg.BuildConcurrency
 		payload.SandboxIdleSeconds = int64(s.cfg.BuildSandboxIdle / time.Second)
 		payload.ImageKeep = s.cfg.ImageKeep

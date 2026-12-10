@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.33.3](0.33.3.md) | 2026-12-10 | Auto-arrange for small VPSes: sandbox CPU is now half the cores clamped [1,4] with no 2-core bump (2-core nodes give builds 1 core), and the build-cache ceiling auto-sizes by node RAM (2g ≤4GB → 4g at 8GB → 8g large) via EffectiveCacheKeep across pipeline/cleanup/GC/limits; explicit env values still win, explicit 0 stays unbounded |
 | [0.33.2](0.33.2.md) | 2026-12-10 | Clarification: idle-stopped sandbox is detected and the *same* container restarted at deploy time (now logged as "restarting idle build sandbox") — recreation happens only when it truly cannot start; stopped again automatically when idle via BUILD_SANDBOX_IDLE_TIMEOUT |
 | [0.33.1](0.33.1.md) | 2026-12-10 | Fix: deploys failed permanently when the idle sandbox's network had been pruned while stopped (daemon network prune ignores stopped endpoints), and the host-engine fallback mounted no socket so Railpack had no Docker at all. Sandbox now self-heals at deploy time (recreate keeping the cache volume), network prune respects stopped attachments, and the fallback mounts the host socket |
 | [0.33.0](0.33.0.md) | 2026-12-09 | Feature: Cleanup page groups images Active / Panel & system (protected, server-enforced) / Unused-selectable, with lock icons, a new reusable Tooltip component on badges and protected controls, and honest tiles; removal endpoint refuses system images server-side |

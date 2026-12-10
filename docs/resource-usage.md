@@ -14,7 +14,7 @@ VPS) and the formulas Meghify applies on any size.
 | 🧠 RAM during builds | Build sandbox (dockerd + BuildKit + your build) | Half the node (min 1 GB, max 8 GB) | `BUILD_MEMORY_LIMIT` |
 | 🧠 RAM idle | Panel + proxy + your apps | Sandbox stops itself after 15 min idle | `BUILD_SANDBOX_IDLE_TIMEOUT` |
 | 🔥 CPU during builds | Sandbox builds, one at a time | Half the cores (min 1, max 4) | `BUILD_CPU_LIMIT`, `BUILD_CONCURRENCY` |
-| 💾 Disk | Build caches inside the sandbox volume | `BUILD_CACHE_KEEP` per cache (default 8 GB) | `BUILD_CACHE_KEEP`, **Free up space** |
+| 💾 Disk | Build caches inside the sandbox volume | `BUILD_CACHE_KEEP` per cache (auto by node size, ≤8 GB) | `BUILD_CACHE_KEEP`, **Free up space** |
 | 💾 Disk | Application images | Newest per app kept (+ running image) | `IMAGE_KEEP` |
 
 ```mermaid
@@ -63,7 +63,7 @@ the idle sweep working, not a leak.
 | Node RAM | Sandbox RAM cap | | Node cores | Sandbox CPU cap |
 |---|---|---|---|---|
 | 2 GB | 1 GB (minimum) | | 1 | 1 core |
-| 4 GB | 2 GB | | 2 | 2 cores |
+| 4 GB | 2 GB | | 2 | 1 core |
 | 8 GB | 4 GB | | 4 | 2 cores |
 | 16 GB | 8 GB | | 8 | 4 cores |
 | 32 GB+ | 8 GB (maximum) | | 16+ | 4 cores (maximum) |
@@ -132,7 +132,7 @@ storage — this is the big one):
 
 | Contents | Bounded by |
 |---|---|
-| Embedded builder cache (Nixpacks/Dockerfile builds) | `BUILD_CACHE_KEEP` (default 8 GB) |
+| Embedded builder cache (Nixpacks/Dockerfile builds) | `BUILD_CACHE_KEEP` (auto by node size) |
 | Railpack builder cache (layer + cache-mount records, in the builder's state volume nested inside) | `BUILD_CACHE_KEEP` via buildctl prune, plus buildkitd GC |
 | Pulled base images (railpack-builder/runtime/frontend, nixpkgs layers, `docker:29-dind`) | dangling-image prune on cleanup |
 | Sandbox container filesystems & metadata | idle stop + image prune |
@@ -154,7 +154,7 @@ release's helper).
 
 | Knob | Default | Effect |
 |---|---|---|
-| `BUILD_CACHE_KEEP` | `8g` | Ceiling per build cache (host, sandbox embedded, Railpack builder). Lower it (e.g. `4g`) on small disks; first build after pruning re-downloads layers. `0` = unbounded (not recommended) |
+| `BUILD_CACHE_KEEP` | auto (2g–8g by node RAM) | Ceiling per build cache (host, sandbox embedded, Railpack builder). Auto-sized when unset (2g on ≤4 GB nodes → 8g on large ones — your 8 GB VPS gets 4g); set explicitly to override. First build after pruning re-downloads layers. `0` = unbounded (not recommended) |
 | `IMAGE_KEEP` | `1` | Built images kept per application (running image always survives) |
 | **Free up space** (dashboard) | — | Manual cleanup: prunes caches back to `BUILD_CACHE_KEEP`, old images, dangling layers. The scheduled cleanup does the same unattended |
 

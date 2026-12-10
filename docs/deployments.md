@@ -47,10 +47,9 @@ panel ──> helper container ──> build sandbox (meghify-buildd, limited CP
   `BUILD_SANDBOX_IMAGE`) holding a private image cache in the
   `meghify-build-cache` volume, on its own `meghify-build` network.
 - It is **resource-limited**: `BUILD_CPU_LIMIT` and `BUILD_MEMORY_LIMIT`.
-  When unset, the limits adapt to the node: builds get **half of the node,
-  at least two cores on a two-plus-core machine** and 1 GiB–8 GiB of RAM
-  (half). The only single active build uses the whole small node, which keeps
-  builds from dragging out until the deploy timeout on 2-core VPSes. Explicit
+  When unset, the limits adapt to the node: builds get **half of the node** —
+  CPU clamped to 1–4 cores (a 2-core VPS gives builds one core so the panel
+  and apps keep the other) and RAM clamped to 1–8 GiB (half). Explicit
   overrides are enforced: when a running sandbox no longer matches
   `BUILD_CPU_LIMIT`/`BUILD_MEMORY_LIMIT`, the next deployment recreates it
   (the `meghify-build-cache` volume survives, so nothing cold-builds). Limits
@@ -151,7 +150,8 @@ quietly. These guards keep it in check:
   on the same engine is left alone. Tags under the panel's own
   `meghify.local/` registry namespace count as panel-stamped even when the
   image list carries no labels.
-- **Bounded build cache** — `BUILD_CACHE_KEEP` (default **8g**) caps the
+- **Bounded build cache** — `BUILD_CACHE_KEEP` (auto-sized by node RAM when
+  unset: 2 GB on ≤4 GB nodes, 4 GB at 8 GB, 6 GB at 16 GB, 8 GB above) caps the
   Docker build cache, on the engine and inside the build sandbox — including
   the railpack docker-container builder's cache, pruned through buildctl in
   the builder container (the embedded-builder prune cannot reach it). The

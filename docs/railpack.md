@@ -97,7 +97,8 @@ reconciliation, metadata persistence, cache bounding — live in
 The builder is intentionally long-lived: its cache (npm layers, Mise
 installs, intermediate images) is what makes rebuilds fast. It is bounded
 two ways — buildkitd GC flags cap it at ~20 GB internally, and sandbox
-cleanup prunes it back to `BUILD_CACHE_KEEP` (default **8g**) after every
+cleanup prunes it back to `BUILD_CACHE_KEEP` (auto-sized by node RAM, up to
+8g) after every
 release. When the sandbox goes idle it is stopped entirely, releasing its
 RAM; the next build starts it again. An idle builder/sandbox is expected —
 it does not mean the last deployment failed.
@@ -223,7 +224,7 @@ The nixpacks-only `NIXPACKS_NODE_VERSION` default is not passed to Railpack.
   never collide across apps but survive across that app's deploys.
 - **Secrets hash** — changing any build variable value invalidates the
   layers that consumed it, without busting unrelated cache.
-- **Bounded cache** — `BUILD_CACHE_KEEP` (default `8g`) caps the sandbox
+- **Bounded cache** — `BUILD_CACHE_KEEP` (auto-sized by node RAM, up to `8g`) caps the sandbox
   caches, including the Railpack builder's, enforced after every release
   and by dashboard cleanup.
 - **Cold start** — the first Railpack build on a server pulls the builder,

@@ -1049,21 +1049,22 @@ func (p *Pipeline) trimReleaseImages(ctx context.Context, sink io.Writer, app *d
 // this costs a short pause, not the warm cache. Best effort: failures fall
 // back to the GC job.
 func (p *Pipeline) boundBuildCache(ctx context.Context, sink io.Writer) {
-	if p.client == nil || p.buildCacheKeep <= 0 {
+	keep := p.effectiveCacheKeep(ctx)
+	if p.client == nil || keep <= 0 {
 		return
 	}
 	var reclaimed int64
-	if bytes, err := p.client.BuildCachePruneKeep(ctx, p.buildCacheKeep); err == nil {
+	if bytes, err := p.client.BuildCachePruneKeep(ctx, keep); err == nil {
 		reclaimed += bytes
 	}
-	if bytes, _, err := PruneSandbox(ctx, p.client, p.buildCacheKeep); err == nil {
+	if bytes, _, err := PruneSandbox(ctx, p.client, keep); err == nil {
 		reclaimed += bytes
 	}
 	// Trimming a few megabytes is noise; the hourly GC job runs the pass
 	// regardless.
 	if reclaimed > 64<<20 {
 		sink.Write([]byte(fmt.Sprintf("[ok] build cache bounded to %s (~%s reclaimed)\n",
-			formatBytes(p.buildCacheKeep), formatBytes(reclaimed))))
+			formatBytes(keep), formatBytes(reclaimed))))
 	}
 }
 

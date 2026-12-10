@@ -331,6 +331,34 @@ func (p *Pipeline) sandboxInfoOnce(ctx context.Context, containerName string) (i
 	return result.Wait(ctx)
 }
 
+// resolveSandboxLimits computes the sandbox CPU/memory caps from node facts
+// and any explicit BUILD_*_LIMIT values. Auto means half the node, clamped:
+// CPU to [1, 4] cores — a 2-core node gives builds ONE core so the panel
+// and apps keep the other (the previous bump-to-2 starved small VPSes) —
+// memory to [1 GiB, 8 GiB]. Pure by design: unit-tested per node size.
+func resolveSandboxLimits(ncpu int, memTotal int64, cpuLimit float64, memLimit int64) (float64, int64) {
+	cpu, memory := cpuLimit, memLimit
+	if cpu <= 0 {
+		cpu = float64(ncpu) / 2
+		if cpu < 1 {
+			cpu = 1
+		}
+		if cpu > 4 {
+			cpu = 4
+		}
+	}
+	if memory <= 0 {
+		memory = memTotal / 2
+		if memory < 1<<30 {
+			memory = 1 << 30
+		}
+		if memory > 8<<30 {
+			memory = 8 << 30
+		}
+	}
+	return cpu, memory
+}
+
 // sandboxLimits resolves the CPU and memory the sandbox may use. Unset values
 // mean "half of this node", so a build cannot starve what is running.
 func (p *Pipeline) sandboxLimits(ctx context.Context) (float64, int64) {
@@ -342,32 +370,42 @@ func (p *Pipeline) sandboxLimits(ctx context.Context) (float64, int64) {
 	if err != nil {
 		return cpu, memory
 	}
-	if cpu <= 0 {
-		cpu = float64(info.NCPU) / 2
-		// Small nodes: the panel idles at a few percent of a core and builds
-		// run one at a time (BUILD_CONCURRENCY), so giving the single active
-		// build the whole node beats dragging a half-core build out until the
-		// deployment timeout kills it.
-		if cpu < 2 && info.NCPU >= 2 {
-			cpu = 2
-		}
-		if cpu < 1 {
-			cpu = 1
-		}
-		if cpu > 4 {
-			cpu = 4
-		}
+	return resolveSandboxLimits(info.NCPU, info.MemTotal, cpu, memory)
+}
+
+// autoCacheKeepBytes sizes the default per-cache ceiling by node RAM, so
+// small VPSes get a proportionally small sandbox volume instead of a flat
+// 8 GB per cache (two caches live in the sandbox volume).
+func autoCacheKeepBytes(memTotal int64) int64 {
+	const giB = int64(1) << 30
+	switch {
+	case memTotal <= 4*giB:
+		return 2 * giB
+	case memTotal <= 8*giB:
+		return 4 * giB
+	case memTotal <= 16*giB:
+		return 6 * giB
+	default:
+		return 8 * giB
 	}
-	if memory <= 0 {
-		memory = info.MemTotal / 2
-		if memory < 1<<30 {
-			memory = 1 << 30
-		}
-		if memory > 8<<30 {
-			memory = 8 << 30
-		}
+}
+
+// EffectiveCacheKeep resolves BUILD_CACHE_KEEP for a cleanup pass: an
+// explicit positive ceiling wins, an explicit 0 (config sentinel -1) stays
+// unbounded, and unset (0) auto-sizes by node RAM.
+func EffectiveCacheKeep(ctx context.Context, client *docker.Client, configured int64) int64 {
+	if configured != 0 || client == nil {
+		return configured
 	}
-	return cpu, memory
+	info, err := client.Info(ctx)
+	if err != nil {
+		return 0
+	}
+	return autoCacheKeepBytes(info.MemTotal)
+}
+
+func (p *Pipeline) effectiveCacheKeep(ctx context.Context) int64 {
+	return EffectiveCacheKeep(ctx, p.client, p.buildCacheKeep)
 }
 
 // EffectiveBuildLimits resolves the CPU/memory the sandbox will be created

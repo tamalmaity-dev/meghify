@@ -110,8 +110,9 @@ type Config struct {
 	// and the engine), accepting suffix sizes like 512m or 8g. When the cache
 	// is larger the next cleanup pass prunes it back, keeping the most
 	// recently used entries; the bound only moves the newest builds' hot
-	// caches out later. Set to 0 to leave the cache unbounded.
-	BuildCacheKeep string `env:"BUILD_CACHE_KEEP" envDefault:"8g"`
+	// caches out later. Unset means auto-sized by node RAM (2g on small
+	// VPSes up to 8g on large nodes); set to 0 to leave the cache unbounded.
+	BuildCacheKeep string `env:"BUILD_CACHE_KEEP"`
 
 	// DeployTimeout bounds a whole deployment (queue wait excluded): build,
 	// image transfer, release and health checks. A stuck build is stopped and
@@ -239,7 +240,14 @@ func (c *Config) validate() error {
 		return errors.New("IMAGE_KEEP must be at least 1")
 	}
 	keep := int64(0)
-	if raw := strings.TrimSpace(c.BuildCacheKeep); raw != "" && raw != "0" {
+	switch raw := strings.TrimSpace(c.BuildCacheKeep); raw {
+	case "0":
+		// Explicit unbounded, kept distinct from unset (0 = auto-sized by
+		// node RAM at cleanup time) via the -1 sentinel.
+		keep = -1
+	case "":
+		// Unset: auto.
+	default:
 		value, err := units.RAMInBytes(raw)
 		if err != nil {
 			return fmt.Errorf("BUILD_CACHE_KEEP must be a size like 512m or 8g (got %q)", raw)
@@ -250,8 +258,9 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// BuildCacheKeepBytes returns the parsed BUILD_CACHE_KEEP value in bytes; 0
-// leaves the build cache unbounded.
+// BuildCacheKeepBytes returns the parsed BUILD_CACHE_KEEP value in bytes:
+// positive = explicit ceiling, 0 = unset (auto-sized by node RAM), -1 =
+// explicitly unbounded.
 func (c *Config) BuildCacheKeepBytes() int64 {
 	if c == nil || c.buildCacheKeepBytes == nil {
 		return 0
