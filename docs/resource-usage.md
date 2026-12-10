@@ -205,6 +205,24 @@ its cache volume kept.
 
 ---
 
+## Per-workload metrics & limits
+
+Every application and database page carries the same two cards: **Metrics**
+(CPU/memory history charts with time-range selection and live refresh,
+built from the resource guard's ~10s samples — the same data behind the
+guard itself) and **Resource limits** (the full Docker constraint set:
+CPU limit, CPU weight/shares, CPU set, memory limit, memory reservation,
+memory + swap limit, swappiness — each field explains itself via tooltip
+and links Docker's own constraint docs).
+
+Limits are stored on the record and applied whenever the container is
+(re)created; applications can also push CPU/memory to the running
+container immediately with **Apply limits** on the Runtime card, and
+database saves push live best-effort. Compose stacks express the same
+constraints in their YAML (`deploy.resources.limits`) — there is no
+separate per-service editor, and the Resources page's per-container
+table shows their live usage.
+
 ## ✅ Optimization checklist
 
 **RAM**

@@ -227,12 +227,25 @@ func (s *Server) applicationLogs(w http.ResponseWriter, r *http.Request) {
 // application Metrics charts. Ranges are fixed (5m..7d); the bucket size
 // targets ~240 points regardless of the underlying 10s sample cadence.
 func (s *Server) applicationMetrics(w http.ResponseWriter, r *http.Request) {
-	appID := chi.URLParam(r, "id")
-	app, err := s.store.Applications.ApplicationByID(r.Context(), appID)
+	app, err := s.store.Applications.ApplicationByID(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {
 		mapError(w, err)
 		return
 	}
+	s.workloadMetrics(w, r, db.GuardWorkloadApplication, app.ID, app.CPULimit, app.MemoryLimit)
+}
+
+// databaseMetrics is the same history for a database's Metrics section.
+func (s *Server) databaseMetrics(w http.ResponseWriter, r *http.Request) {
+	database, err := s.store.Resources.DatabaseByID(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	s.workloadMetrics(w, r, db.GuardWorkloadDatabase, database.ID, database.CPULimit, database.MemoryLimitBytes)
+}
+
+func (s *Server) workloadMetrics(w http.ResponseWriter, r *http.Request, kind, workloadID string, cpuLimit float64, memoryLimit int64) {
 	ranges := map[string]time.Duration{
 		"5m":  5 * time.Minute,
 		"15m": 15 * time.Minute,
@@ -255,7 +268,7 @@ func (s *Server) applicationMetrics(w http.ResponseWriter, r *http.Request) {
 		bucketSeconds = 10
 	}
 	points, err := s.store.ResourceGuard.ContainerMetricPoints(
-		r.Context(), db.GuardWorkloadApplication, appID, time.Now().UTC().Add(-window), bucketSeconds)
+		r.Context(), kind, workloadID, time.Now().UTC().Add(-window), bucketSeconds)
 	if err != nil {
 		mapError(w, err)
 		return
@@ -267,8 +280,8 @@ func (s *Server) applicationMetrics(w http.ResponseWriter, r *http.Request) {
 		"range":         raw,
 		"bucketSeconds": bucketSeconds,
 		"points":        points,
-		"cpuLimit":      app.CPULimit,
-		"memoryLimit":   app.MemoryLimit,
+		"cpuLimit":      cpuLimit,
+		"memoryLimit":   memoryLimit,
 	})
 }
 

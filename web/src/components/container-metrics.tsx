@@ -46,7 +46,7 @@ interface SeriesPoint {
  * per range), so short ranges refresh live every 5 seconds and long
  * ranges every minute.
  */
-export function ContainerMetrics({ applicationId }: { applicationId: string }) {
+export function ContainerMetrics({ endpoint }: { endpoint: string }) {
   const { resolvedTheme } = useTheme();
   const isLight = resolvedTheme === "light";
   const [range, setRange] = useState<RangeKey>("5m");
@@ -54,9 +54,8 @@ export function ContainerMetrics({ applicationId }: { applicationId: string }) {
   const liveMs = rangeSeconds <= 3600 ? 5_000 : 60_000;
 
   const metrics = useQuery({
-    queryKey: ["container-metrics", applicationId, range],
-    queryFn: () =>
-      api.get<MetricsResponse>(`/applications/${applicationId}/metrics?range=${range}`),
+    queryKey: ["workload-metrics", endpoint, range],
+    queryFn: () => api.get<MetricsResponse>(`${endpoint}?range=${range}`),
     refetchInterval: liveMs,
     retry: false,
   });

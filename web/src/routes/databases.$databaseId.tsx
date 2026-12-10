@@ -19,6 +19,8 @@ import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { DatabaseStartupLogsModal } from "@/components/database-startup-logs";
+import { ContainerMetrics } from "@/components/container-metrics";
+import { ResourceLimitsEditor } from "@/components/resource-limits";
 import { DATABASE_CARDS } from "@/routes/projects.$projectId";
 import { useSession } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -648,6 +650,30 @@ export function DatabaseDetailPage() {
             {save.isPending ? "Saving…" : "Save changes"}
           </Button>
         </div>
+
+        {db.data && (
+          <>
+            <ContainerMetrics endpoint={`/databases/${databaseId}/metrics`} />
+            <ResourceLimitsEditor
+              includePrimaryLimits
+              initial={{
+                cpuLimit: db.data.cpuLimit,
+                memoryLimitBytes: db.data.memoryLimitBytes,
+                cpuShares: db.data.cpuShares,
+                cpusetCpus: db.data.cpusetCpus,
+                memoryReservationBytes: db.data.memoryReservationBytes,
+                memorySwapBytes: db.data.memorySwapBytes,
+                swappiness: db.data.swappiness,
+              }}
+              note="Saved values are pushed to the running container live (best effort) and apply on every recreate."
+              onSave={async (values) => {
+                await api.put(`/databases/${databaseId}`, values);
+                toast.success("Resource limits saved");
+                await queryClient.invalidateQueries({ queryKey: ["databases", databaseId] });
+              }}
+            />
+          </>
+        )}
 
         <Card className="border-danger/25">
           <CardHeader>

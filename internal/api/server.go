@@ -277,6 +277,7 @@ func (s *Server) Router() http.Handler {
 			r.Get("/", s.listDatabases)
 			r.Get("/{id}", s.getDatabase)
 			r.Get("/{id}/backups", s.listBackups)
+			r.Get("/{id}/metrics", s.databaseMetrics)
 			r.Group(func(r chi.Router) {
 				r.Use(s.authMW.RequireAdmin)
 				r.Post("/", s.createDatabase)

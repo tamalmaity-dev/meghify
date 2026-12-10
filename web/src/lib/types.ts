@@ -161,6 +161,12 @@ export interface Application {
   cpuLimit: number;
   /** Bytes; zero keeps the engine default. */
   memoryLimit: number;
+  /** Advanced Docker constraints; zero/empty (swappiness -1) = engine default. */
+  cpuShares: number;
+  cpusetCpus: string;
+  memoryReservationBytes: number;
+  memorySwapBytes: number;
+  swappiness: number;
   /** Panel-wide protection is inherited unless this is switched off. */
   resourceGuardEnabled: boolean;
   /** Empty string inherits the panel policy. */
@@ -259,6 +265,13 @@ export interface Database {
   description?: string;
   status: string;
   publicPort: number;
+  cpuLimit: number;
+  memoryLimitBytes: number;
+  cpuShares: number;
+  cpusetCpus: string;
+  memoryReservationBytes: number;
+  memorySwapBytes: number;
+  swappiness: number;
   createdAt: string;
   updatedAt: string;
 }

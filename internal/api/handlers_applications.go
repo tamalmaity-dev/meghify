@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tamalmaity-dev/meghify/internal/db"
 	"github.com/tamalmaity-dev/meghify/internal/deploy"
+	"github.com/tamalmaity-dev/meghify/internal/docker"
 	"github.com/tamalmaity-dev/meghify/internal/github"
 )
 
@@ -44,6 +46,11 @@ type applicationRequest struct {
 	ResourceGuardMemoryPercent int    `json:"resourceGuardMemoryPercent"`
 	PreDeployCommand           string `json:"preDeployCommand"`
 	PostDeployCommand          string `json:"postDeployCommand"`
+	CPUShares                  int64  `json:"cpuShares"`
+	CpusetCpus                 string `json:"cpusetCpus"`
+	MemoryReservationBytes     int64  `json:"memoryReservationBytes"`
+	MemorySwapBytes            int64  `json:"memorySwapBytes"`
+	Swappiness                 *int64 `json:"swappiness"`
 	// Railpack command overrides; empty keeps Railpack's auto-detection.
 	InstallCommand string `json:"installCommand"`
 	BuildCommand   string `json:"buildCommand"`
@@ -93,6 +100,9 @@ func (req applicationRequest) validate() error {
 	if _, err := parsePortMappings(req.PortMappings); err != nil {
 		return err
 	}
+	if err := validateResourceConstraints(req.CPUShares, strings.TrimSpace(req.CpusetCpus), req.MemoryReservationBytes, req.MemorySwapBytes, swappinessValue(req.Swappiness), req.MemoryLimit); err != nil {
+		return err
+	}
 	for _, cmd := range []string{req.InstallCommand, req.BuildCommand, req.StartCommand} {
 		if len(strings.TrimSpace(cmd)) > 1000 {
 			return errValidation("railpack command overrides must be at most 1000 characters")
@@ -108,6 +118,55 @@ func validateGuardCPUAction(action string) error {
 	default:
 		return errValidation("resource guard CPU action must be notify, throttle or stop")
 	}
+}
+
+var cpusetPattern = regexp.MustCompile(`^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$`)
+
+// validateResourceConstraints checks the advanced Docker constraint fields
+// shared by applications and databases. Zero means the engine default;
+// swappiness -1 means unset.
+func validateResourceConstraints(cpuShares int64, cpuset string, memoryReservation, memorySwap, swappiness, memoryLimit int64) error {
+	if cpuShares != 0 && (cpuShares < 2 || cpuShares > 262144) {
+		return errValidation("cpuShares must be 0 (auto) or between 2 and 262144")
+	}
+	if cpuset != "" && !cpusetPattern.MatchString(cpuset) {
+		return errValidation("cpusetCpus must look like 0-2 or 0,2,4")
+	}
+	if memoryReservation < 0 {
+		return errValidation("memoryReservationBytes cannot be negative")
+	}
+	if memorySwap < 0 {
+		return errValidation("memorySwapBytes cannot be negative")
+	}
+	if memorySwap > 0 && memoryLimit > 0 && memorySwap < memoryLimit {
+		return errValidation("memorySwapBytes must be at least the memory limit when both are set")
+	}
+	if swappiness < -1 || swappiness > 100 {
+		return errValidation("swappiness must be -1 (auto) or between 0 and 100")
+	}
+	return nil
+}
+
+func swappinessValue(v *int64) int64 {
+	if v == nil {
+		return -1
+	}
+	return *v
+}
+
+func specCPUSharesFor(v int64) int64 {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+func specSwappinessFor(v int64) *int64 {
+	if v < 0 {
+		return nil
+	}
+	value := v
+	return &value
 }
 
 func validateGuardMemoryAction(action string) error {
@@ -261,6 +320,11 @@ func (s *Server) createApplication(w http.ResponseWriter, r *http.Request) {
 		ResourceGuardMemoryPercent: req.ResourceGuardMemoryPercent,
 		PreDeployCommand:           strings.TrimSpace(req.PreDeployCommand),
 		PostDeployCommand:          strings.TrimSpace(req.PostDeployCommand),
+		CPUShares:                  req.CPUShares,
+		CpusetCpus:                 strings.TrimSpace(req.CpusetCpus),
+		MemoryReservationBytes:     req.MemoryReservationBytes,
+		MemorySwapBytes:            req.MemorySwapBytes,
+		Swappiness:                 swappinessValue(req.Swappiness),
 		InstallCommand:             strings.TrimSpace(req.InstallCommand),
 		BuildCommand:               strings.TrimSpace(req.BuildCommand),
 		StartCommand:               strings.TrimSpace(req.StartCommand),
@@ -364,6 +428,11 @@ type applicationPatchRequest struct {
 	ResourceGuardMemoryPercent *int     `json:"resourceGuardMemoryPercent"`
 	PreDeployCommand           *string  `json:"preDeployCommand"`
 	PostDeployCommand          *string  `json:"postDeployCommand"`
+	CPUShares                  *int64   `json:"cpuShares"`
+	CpusetCpus                 *string  `json:"cpusetCpus"`
+	MemoryReservationBytes     *int64   `json:"memoryReservationBytes"`
+	MemorySwapBytes            *int64   `json:"memorySwapBytes"`
+	Swappiness                 *int64   `json:"swappiness"`
 	InstallCommand             *string  `json:"installCommand"`
 	BuildCommand               *string  `json:"buildCommand"`
 	StartCommand               *string  `json:"startCommand"`
@@ -551,6 +620,25 @@ func (s *Server) updateApplication(w http.ResponseWriter, r *http.Request) {
 	if req.PostDeployCommand != nil {
 		existing.PostDeployCommand = strings.TrimSpace(*req.PostDeployCommand)
 	}
+	if req.CPUShares != nil {
+		existing.CPUShares = *req.CPUShares
+	}
+	if req.CpusetCpus != nil {
+		existing.CpusetCpus = strings.TrimSpace(*req.CpusetCpus)
+	}
+	if req.MemoryReservationBytes != nil {
+		existing.MemoryReservationBytes = *req.MemoryReservationBytes
+	}
+	if req.MemorySwapBytes != nil {
+		existing.MemorySwapBytes = *req.MemorySwapBytes
+	}
+	if req.Swappiness != nil {
+		existing.Swappiness = *req.Swappiness
+	}
+	if err := validateResourceConstraints(existing.CPUShares, existing.CpusetCpus, existing.MemoryReservationBytes, existing.MemorySwapBytes, existing.Swappiness, existing.MemoryLimit); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	for _, cmd := range []struct {
 		value *string
 		set   func(string)
@@ -705,7 +793,15 @@ func (s *Server) pushApplicationResources(ctx context.Context, app *db.Applicati
 	if container == nil {
 		return errNoContainer
 	}
-	return client.UpdateContainerResources(ctx, container.ID, app.CPULimit, app.MemoryLimit)
+	return client.UpdateContainerResourcesFull(ctx, container.ID, docker.ResourceLimits{
+		CPULimit:          app.CPULimit,
+		MemoryLimit:       app.MemoryLimit,
+		CPUShares:         specCPUSharesFor(app.CPUShares),
+		CpusetCpus:        app.CpusetCpus,
+		MemoryReservation: app.MemoryReservationBytes,
+		MemorySwap:        app.MemorySwapBytes,
+		Swappiness:        specSwappinessFor(app.Swappiness),
+	})
 }
 
 // syncRoutes pushes the application's routing file to the proxy; failures are

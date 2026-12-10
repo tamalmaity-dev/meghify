@@ -354,6 +354,14 @@ type dockerSpec struct {
 	Ports   map[int]int
 	Restart string
 	Volumes []mountSpec
+	// Resource constraints; zero/empty/nil keeps the engine default.
+	CPULimit          float64
+	MemoryLimit       int64
+	CPUShares         int64
+	CpusetCpus        string
+	MemoryReservation int64
+	MemorySwap        int64
+	Swappiness        *int64
 }
 
 type mountSpec struct {
@@ -367,14 +375,21 @@ func (d dockerSpec) toDocker() *docker.ContainerSpec {
 		mounts = append(mounts, docker.Mount{Source: v.Source, Target: v.Target})
 	}
 	return &docker.ContainerSpec{
-		Name:          d.Name,
-		Image:         d.Image,
-		Env:           d.Env,
-		Cmd:           d.Cmd,
-		Labels:        d.Labels,
-		Ports:         d.Ports,
-		Volumes:       mounts,
-		RestartPolicy: "unless-stopped",
+		Name:              d.Name,
+		Image:             d.Image,
+		Env:               d.Env,
+		Cmd:               d.Cmd,
+		Labels:            d.Labels,
+		Ports:             d.Ports,
+		Volumes:           mounts,
+		RestartPolicy:     "unless-stopped",
+		CPULimit:          d.CPULimit,
+		MemoryLimit:       d.MemoryLimit,
+		CPUShares:         d.CPUShares,
+		CpusetCpus:        d.CpusetCpus,
+		MemoryReservation: d.MemoryReservation,
+		MemorySwap:        d.MemorySwap,
+		Swappiness:        d.Swappiness,
 	}
 }
 
@@ -503,17 +518,24 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Name            *string `json:"name"`
-		Description     *string `json:"description"`
-		Image           *string `json:"image"`
-		Username        *string `json:"username"`
-		Password        *string `json:"password"`
-		InitialDatabase *string `json:"initialDatabase"`
-		InitArgs        *string `json:"initArgs"`
-		HostAuthMethod  *string `json:"hostAuthMethod"`
-		SSLEnabled      *bool   `json:"sslEnabled"`
-		SSLMode         *string `json:"sslMode"`
-		PublicPort      *int    `json:"publicPort"`
+		Name                   *string  `json:"name"`
+		Description            *string  `json:"description"`
+		Image                  *string  `json:"image"`
+		Username               *string  `json:"username"`
+		Password               *string  `json:"password"`
+		InitialDatabase        *string  `json:"initialDatabase"`
+		InitArgs               *string  `json:"initArgs"`
+		HostAuthMethod         *string  `json:"hostAuthMethod"`
+		SSLEnabled             *bool    `json:"sslEnabled"`
+		SSLMode                *string  `json:"sslMode"`
+		PublicPort             *int     `json:"publicPort"`
+		CPULimit               *float64 `json:"cpuLimit"`
+		MemoryLimitBytes       *int64   `json:"memoryLimitBytes"`
+		CPUShares              *int64   `json:"cpuShares"`
+		CpusetCpus             *string  `json:"cpusetCpus"`
+		MemoryReservationBytes *int64   `json:"memoryReservationBytes"`
+		MemorySwapBytes        *int64   `json:"memorySwapBytes"`
+		Swappiness             *int64   `json:"swappiness"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -671,6 +693,44 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	limitsChanged := false
+	if req.CPULimit != nil && *req.CPULimit != database.CPULimit {
+		limitsChanged = true
+		database.CPULimit = *req.CPULimit
+	}
+	if req.MemoryLimitBytes != nil && *req.MemoryLimitBytes != database.MemoryLimitBytes {
+		limitsChanged = true
+		database.MemoryLimitBytes = *req.MemoryLimitBytes
+	}
+	if req.CPUShares != nil && *req.CPUShares != database.CPUShares {
+		limitsChanged = true
+		database.CPUShares = *req.CPUShares
+	}
+	if req.CpusetCpus != nil && strings.TrimSpace(*req.CpusetCpus) != database.CpusetCpus {
+		limitsChanged = true
+		database.CpusetCpus = strings.TrimSpace(*req.CpusetCpus)
+	}
+	if req.MemoryReservationBytes != nil && *req.MemoryReservationBytes != database.MemoryReservationBytes {
+		limitsChanged = true
+		database.MemoryReservationBytes = *req.MemoryReservationBytes
+	}
+	if req.MemorySwapBytes != nil && *req.MemorySwapBytes != database.MemorySwapBytes {
+		limitsChanged = true
+		database.MemorySwapBytes = *req.MemorySwapBytes
+	}
+	if req.Swappiness != nil && *req.Swappiness != database.Swappiness {
+		limitsChanged = true
+		database.Swappiness = *req.Swappiness
+	}
+	if err := validateResourceConstraints(database.CPUShares, database.CpusetCpus, database.MemoryReservationBytes, database.MemorySwapBytes, database.Swappiness, database.MemoryLimitBytes); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if database.CPULimit < 0 {
+		writeError(w, http.StatusBadRequest, "cpuLimit cannot be negative")
+		return
+	}
+
 	needsRecreate := imageChanged || portChanged
 	var op *databaseOperationRun
 	opErrText := ""
@@ -742,6 +802,24 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 		database.Status = db.StatusStopped
 	}
 
+	// Live-push changed limits to the running container (best
+	// effort; the stored record applies on recreate regardless).
+	if wasRunning && !needsRecreate && limitsChanged {
+		if client, cerr := s.clientForNode(r.Context(), database.NodeID); cerr == nil {
+			if container, cerr := client.ContainerByName(r.Context(), databaseContainerName(database)); cerr == nil && container != nil {
+				_ = client.UpdateContainerResourcesFull(r.Context(), container.ID, docker.ResourceLimits{
+					CPULimit:          database.CPULimit,
+					MemoryLimit:       database.MemoryLimitBytes,
+					CPUShares:         specCPUSharesFor(database.CPUShares),
+					CpusetCpus:        database.CpusetCpus,
+					MemoryReservation: database.MemoryReservationBytes,
+					MemorySwap:        database.MemorySwapBytes,
+					Swappiness:        specSwappinessFor(database.Swappiness),
+				})
+			}
+		}
+	}
+
 	s.audit(r.Context(), r, "database.update", "database", database.ID, map[string]any{
 		"imageChanged": imageChanged, "portChanged": portChanged,
 	})
@@ -755,18 +833,25 @@ func (s *Server) updateDatabase(w http.ResponseWriter, r *http.Request) {
 // exactly once so the user can store it in their app config.
 func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name            string `json:"name"`
-		Kind            string `json:"kind"`
-		Version         string `json:"version"`
-		Image           string `json:"image"`
-		Description     string `json:"description"`
-		Username        string `json:"username"`
-		Password        string `json:"password"`
-		InitialDatabase string `json:"initialDatabase"`
-		InitArgs        string `json:"initArgs"`
-		HostAuthMethod  string `json:"hostAuthMethod"`
-		EnvironmentID   string `json:"environmentId"`
-		NodeID          string `json:"nodeId"`
+		Name                   string  `json:"name"`
+		Kind                   string  `json:"kind"`
+		Version                string  `json:"version"`
+		Image                  string  `json:"image"`
+		Description            string  `json:"description"`
+		Username               string  `json:"username"`
+		Password               string  `json:"password"`
+		InitialDatabase        string  `json:"initialDatabase"`
+		InitArgs               string  `json:"initArgs"`
+		HostAuthMethod         string  `json:"hostAuthMethod"`
+		EnvironmentID          string  `json:"environmentId"`
+		NodeID                 string  `json:"nodeId"`
+		CPULimit               float64 `json:"cpuLimit"`
+		MemoryLimitBytes       int64   `json:"memoryLimitBytes"`
+		CPUShares              int64   `json:"cpuShares"`
+		CpusetCpus             string  `json:"cpusetCpus"`
+		MemoryReservationBytes int64   `json:"memoryReservationBytes"`
+		MemorySwapBytes        int64   `json:"memorySwapBytes"`
+		Swappiness             *int64  `json:"swappiness"`
 	}
 	if err := decode(r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -847,6 +932,14 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "description is too long")
 		return
 	}
+	if req.CPULimit < 0 {
+		writeError(w, http.StatusBadRequest, "cpuLimit cannot be negative")
+		return
+	}
+	if err := validateResourceConstraints(req.CPUShares, strings.TrimSpace(req.CpusetCpus), req.MemoryReservationBytes, req.MemorySwapBytes, swappinessValue(req.Swappiness), req.MemoryLimitBytes); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	defaults := databaseSpec(kind, req.Version, imageRef)
 	password := req.Password
@@ -880,15 +973,22 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 
 	database := &db.Database{
-		ID:            db.NewID(),
-		EnvironmentID: req.EnvironmentID,
-		NodeID:        strings.TrimSpace(req.NodeID),
-		Name:          strings.TrimSpace(req.Name),
-		Kind:          kind,
-		Version:       defaults.Version,
-		Image:         defaults.Image,
-		Description:   description,
-		Status:        db.StatusDeploying,
+		ID:                     db.NewID(),
+		EnvironmentID:          req.EnvironmentID,
+		NodeID:                 strings.TrimSpace(req.NodeID),
+		Name:                   strings.TrimSpace(req.Name),
+		Kind:                   kind,
+		Version:                defaults.Version,
+		Image:                  defaults.Image,
+		Description:            description,
+		Status:                 db.StatusDeploying,
+		CPULimit:               req.CPULimit,
+		MemoryLimitBytes:       req.MemoryLimitBytes,
+		CPUShares:              req.CPUShares,
+		CpusetCpus:             strings.TrimSpace(req.CpusetCpus),
+		MemoryReservationBytes: req.MemoryReservationBytes,
+		MemorySwapBytes:        req.MemorySwapBytes,
+		Swappiness:             swappinessValue(req.Swappiness),
 	}
 	if err := s.store.Resources.CreateDatabase(r.Context(), database); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
@@ -1309,14 +1409,21 @@ func (s *Server) createDatabaseContainer(ctx context.Context, database *db.Datab
 	}
 	creds := s.databaseStoredCredentials(ctx, database)
 	containerID, err := client.CreateContainer(ctx, dockerSpec{
-		Name:    databaseContainerName(database),
-		Image:   defaults.Image,
-		Env:     databaseEnv(database.Kind, creds),
-		Cmd:     databaseCmd(database.Kind, creds),
-		Labels:  map[string]string{"meghify.resource": "database", "meghify.database": database.ID},
-		Ports:   map[int]int{defaults.Port: database.PublicPort},
-		Restart: "unless-stopped",
-		Volumes: []mountSpec{{Source: databaseVolumeName(database), Target: defaults.DataPath}},
+		Name:              databaseContainerName(database),
+		Image:             defaults.Image,
+		Env:               databaseEnv(database.Kind, creds),
+		Cmd:               databaseCmd(database.Kind, creds),
+		Labels:            map[string]string{"meghify.resource": "database", "meghify.database": database.ID},
+		Ports:             map[int]int{defaults.Port: database.PublicPort},
+		Restart:           "unless-stopped",
+		Volumes:           []mountSpec{{Source: databaseVolumeName(database), Target: defaults.DataPath}},
+		CPULimit:          database.CPULimit,
+		MemoryLimit:       database.MemoryLimitBytes,
+		CPUShares:         specCPUSharesFor(database.CPUShares),
+		CpusetCpus:        database.CpusetCpus,
+		MemoryReservation: database.MemoryReservationBytes,
+		MemorySwap:        database.MemorySwapBytes,
+		Swappiness:        specSwappinessFor(database.Swappiness),
 	}.toDocker())
 	if err != nil {
 		return err

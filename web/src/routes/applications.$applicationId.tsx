@@ -42,6 +42,7 @@ import { XTerminal } from "@/components/terminal";
 import { ApplicationResourceGuardCard } from "@/components/resource-guard";
 import { EnvPanel } from "@/components/env-panel";
 import { ContainerMetrics } from "@/components/container-metrics";
+import { ResourceLimitsEditor, type ResourceLimitValues } from "@/components/resource-limits";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
@@ -402,6 +403,34 @@ export function ApplicationDetailPage() {
           {section === "runtime" && application && (
             <div className="space-y-3">
               <RuntimeCard app={application} applicationId={applicationId} />
+              <ResourceLimitsEditor
+                initial={{
+                  cpuLimit: application.cpuLimit,
+                  memoryLimitBytes: application.memoryLimit,
+                  cpuShares: application.cpuShares,
+                  cpusetCpus: application.cpusetCpus,
+                  memoryReservationBytes: application.memoryReservationBytes,
+                  memorySwapBytes: application.memorySwapBytes,
+                  swappiness: application.swappiness,
+                }}
+                note="Advanced Docker constraints. Applies from the next deploy; use Apply limits on the Runtime card to push CPU/memory to the running container now."
+                onSave={async (values: ResourceLimitValues) => {
+                  await api.put<Application>(
+                    `/applications/${applicationId}`,
+                    applicationPayload(application, {
+                      cpuShares: values.cpuShares,
+                      cpusetCpus: values.cpusetCpus,
+                      memoryReservationBytes: values.memoryReservationBytes,
+                      memorySwapBytes: values.memorySwapBytes,
+                      swappiness: values.swappiness,
+                    }),
+                  );
+                  toast.success("Resource limits saved — applied from the next deploy");
+                  await queryClient.invalidateQueries({
+                    queryKey: ["applications", applicationId],
+                  });
+                }}
+              />
               <ApplicationResourceGuardCard app={application} applicationId={applicationId} />
             </div>
           )}
@@ -446,7 +475,9 @@ export function ApplicationDetailPage() {
             />
           )}
 
-          {section === "metrics" && <ContainerMetrics applicationId={applicationId} />}
+          {section === "metrics" && (
+            <ContainerMetrics endpoint={`/applications/${applicationId}/metrics`} />
+          )}
         </div>
       </div>
     </>
@@ -2759,6 +2790,11 @@ function applicationPayload(app: Application, overrides: Record<string, unknown>
     redirectHttps: app.redirectHttps,
     cpuLimit: app.cpuLimit,
     memoryLimit: app.memoryLimit,
+    cpuShares: app.cpuShares,
+    cpusetCpus: app.cpusetCpus,
+    memoryReservationBytes: app.memoryReservationBytes,
+    memorySwapBytes: app.memorySwapBytes,
+    swappiness: app.swappiness,
     resourceGuardEnabled: app.resourceGuardEnabled,
     resourceGuardCpuAction: app.resourceGuardCpuAction,
     resourceGuardMemoryAction: app.resourceGuardMemoryAction,

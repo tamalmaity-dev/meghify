@@ -149,7 +149,13 @@ type ContainerSpec struct {
 	HealthCheck   *container.HealthConfig
 	MemoryLimit   int64
 	CPULimit      float64
-	Exposed       []int
+	// Advanced resource constraints; zero/empty/nil keeps the engine default.
+	CPUShares         int64
+	CpusetCpus        string
+	MemoryReservation int64
+	MemorySwap        int64
+	Swappiness        *int64
+	Exposed           []int
 	// Privileged is required by the build sandbox: Docker-in-Docker needs its
 	// own kernel namespaces (the build never touches the host engine).
 	Privileged bool
@@ -229,6 +235,26 @@ func (c *Client) CreateContainer(ctx context.Context, spec *ContainerSpec) (stri
 		portBindings[proto] = []nat.PortBinding{{HostPort: fmt.Sprint(hPort), HostIP: "0.0.0.0"}}
 	}
 
+	resources := container.Resources{
+		Memory:   spec.MemoryLimit,
+		NanoCPUs: int64(spec.CPULimit * 1e9),
+	}
+	if spec.CPUShares > 0 {
+		resources.CPUShares = spec.CPUShares
+	}
+	if spec.CpusetCpus != "" {
+		resources.CpusetCpus = spec.CpusetCpus
+	}
+	if spec.MemoryReservation > 0 {
+		resources.MemoryReservation = spec.MemoryReservation
+	}
+	if spec.MemorySwap > 0 {
+		resources.MemorySwap = spec.MemorySwap
+	}
+	if spec.Swappiness != nil {
+		resources.MemorySwappiness = spec.Swappiness
+	}
+
 	resp, err := c.cli.ContainerCreate(ctx,
 		&container.Config{
 			Hostname:     containerHostname(spec.Name),
@@ -245,10 +271,7 @@ func (c *Client) CreateContainer(ctx context.Context, spec *ContainerSpec) (stri
 			RestartPolicy: container.RestartPolicy{Name: restartPolicy(spec.RestartPolicy)},
 			Privileged:    spec.Privileged,
 			ShmSize:       spec.ShmSize,
-			Resources: container.Resources{
-				Memory:   spec.MemoryLimit,
-				NanoCPUs: int64(spec.CPULimit * 1e9),
-			},
+			Resources:     resources,
 		},
 		nil, nil, containerName(spec.Name),
 	)
@@ -421,20 +444,44 @@ func usageFromStats(stats *container.StatsResponse) *ContainerUsage {
 	return usage
 }
 
+// ResourceLimits carries the full Docker constraint set for live updates.
+// Zero/empty (and nil Swappiness) resets that constraint to the engine
+// default, matching ContainerSpec semantics.
+type ResourceLimits struct {
+	CPULimit          float64
+	MemoryLimit       int64
+	CPUShares         int64
+	CpusetCpus        string
+	MemoryReservation int64
+	MemorySwap        int64
+	Swappiness        *int64
+}
+
 // UpdateContainerResources changes CPU and memory limits on a live container.
 // Zero removes the corresponding limit, matching ContainerSpec.
 func (c *Client) UpdateContainerResources(ctx context.Context, id string, cpuLimit float64, memoryLimit int64) error {
+	return c.UpdateContainerResourcesFull(ctx, id, ResourceLimits{CPULimit: cpuLimit, MemoryLimit: memoryLimit})
+}
+
+// UpdateContainerResourcesFull pushes the full constraint set to a live
+// container (the apply-limits path for applications and databases).
+func (c *Client) UpdateContainerResourcesFull(ctx context.Context, id string, limits ResourceLimits) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 
 	var nanoCPUs int64
-	if cpuLimit > 0 {
-		nanoCPUs = int64(cpuLimit * 1e9)
+	if limits.CPULimit > 0 {
+		nanoCPUs = int64(limits.CPULimit * 1e9)
 	}
 	_, err := c.cli.ContainerUpdate(ctx, id, container.UpdateConfig{
 		Resources: container.Resources{
-			Memory:   memoryLimit,
-			NanoCPUs: nanoCPUs,
+			Memory:            limits.MemoryLimit,
+			NanoCPUs:          nanoCPUs,
+			CPUShares:         limits.CPUShares,
+			CpusetCpus:        limits.CpusetCpus,
+			MemoryReservation: limits.MemoryReservation,
+			MemorySwap:        limits.MemorySwap,
+			MemorySwappiness:  limits.Swappiness,
 		},
 	})
 	if err != nil {

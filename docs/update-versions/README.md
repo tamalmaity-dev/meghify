@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.35.0](0.35.0.md) | 2026-12-10 | Feature: per-database Metrics (GET /databases/{id}/metrics, shared workload handler + generalized charts) and full Docker resource limits for applications and databases (CPU shares/set, memory reservation, memory+swap, swappiness migration 023; shared ResourceLimitsEditor with Docker-docs tooltips; live apply for apps, live push on DB save) |
 | [0.34.0](0.34.0.md) | 2026-12-10 | Feature: Servers → Build sandbox section — detected node facts, auto/override/effective limits table for sandbox CPU, RAM and cache ceiling with live warnings, persisted DB overrides (migration 022) taking precedence over env and auto across sandbox creation, drift, cache bounding and cleanup; stop/reset actions |
 | [0.33.3](0.33.3.md) | 2026-12-10 | Auto-arrange for small VPSes: sandbox CPU is now half the cores clamped [1,4] with no 2-core bump (2-core nodes give builds 1 core), and the build-cache ceiling auto-sizes by node RAM (2g ≤4GB → 4g at 8GB → 8g large) via EffectiveCacheKeep across pipeline/cleanup/GC/limits; explicit env values still win, explicit 0 stays unbounded |
 | [0.33.2](0.33.2.md) | 2026-12-10 | Clarification: idle-stopped sandbox is detected and the *same* container restarted at deploy time (now logged as "restarting idle build sandbox") — recreation happens only when it truly cannot start; stopped again automatically when idle via BUILD_SANDBOX_IDLE_TIMEOUT |

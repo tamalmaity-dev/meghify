@@ -915,14 +915,19 @@ func (p *Pipeline) release(ctx context.Context, sink io.Writer, app *db.Applicat
 			"meghify.environment": app.EnvironmentID,
 			"meghify.port":        fmt.Sprint(app.Port),
 		},
-		Ports:         ports,
-		Exposed:       []int{app.Port},
-		Volumes:       toMounts(volumes),
-		Networks:      networks,
-		RestartPolicy: "unless-stopped",
-		HealthCheck:   healthCheckFor(app),
-		MemoryLimit:   app.MemoryLimit,
-		CPULimit:      app.CPULimit,
+		Ports:             ports,
+		Exposed:           []int{app.Port},
+		Volumes:           toMounts(volumes),
+		Networks:          networks,
+		RestartPolicy:     "unless-stopped",
+		HealthCheck:       healthCheckFor(app),
+		MemoryLimit:       app.MemoryLimit,
+		CPULimit:          app.CPULimit,
+		CPUShares:         specCPUShares(app.CPUShares),
+		CpusetCpus:        app.CpusetCpus,
+		MemoryReservation: app.MemoryReservationBytes,
+		MemorySwap:        app.MemorySwapBytes,
+		Swappiness:        specSwappiness(app.Swappiness),
 	})
 	if err != nil {
 		return err
@@ -1002,6 +1007,24 @@ func (p *Pipeline) release(ctx context.Context, sink io.Writer, app *db.Applicat
 	// can push the cache past it between two passes.
 	p.boundBuildCache(ctx, sink)
 	return nil
+}
+
+// specCPUShares converts the stored CPU-weight setting (0 = engine default)
+// for a container spec.
+func specCPUShares(v int64) int64 {
+	if v < 0 {
+		return 0
+	}
+	return v
+}
+
+// specSwappiness converts the stored swappiness (-1 = unset) for a spec.
+func specSwappiness(v int64) *int64 {
+	if v < 0 {
+		return nil
+	}
+	value := v
+	return &value
 }
 
 // trimReleaseImages prunes old tagged releases of the application's

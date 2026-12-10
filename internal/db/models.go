@@ -227,6 +227,13 @@ type Application struct {
 	// container. Zero keeps the engine default.
 	CPULimit    float64 `json:"cpuLimit"`
 	MemoryLimit int64   `json:"memoryLimit"`
+	// Advanced Docker resource constraints (Resource limits section).
+	// Zero/empty means the engine default; Swappiness -1 means unset.
+	CPUShares              int64  `json:"cpuShares"`
+	CpusetCpus             string `json:"cpusetCpus"`
+	MemoryReservationBytes int64  `json:"memoryReservationBytes"`
+	MemorySwapBytes        int64  `json:"memorySwapBytes"`
+	Swappiness             int64  `json:"swappiness"`
 	// Resource guard overrides. The panel-wide defaults apply when an action
 	// or percentage is empty/zero; Enabled=false opts this application out.
 	ResourceGuardEnabled       bool   `json:"resourceGuardEnabled"`
@@ -280,12 +287,21 @@ type Database struct {
 	// Image is the full container image reference (repo:tag) chosen at
 	// creation. Empty on rows provisioned before image selection existed;
 	// those reconstruct from Kind+Version.
-	Image       string    `json:"image,omitempty"`
-	Description string    `json:"description,omitempty"`
-	Status      string    `json:"status"`
-	PublicPort  int       `json:"publicPort"`
-	CreatedAt   time.Time `json:"createdAt"`
-	UpdatedAt   time.Time `json:"updatedAt"`
+	Image       string `json:"image,omitempty"`
+	Description string `json:"description,omitempty"`
+	Status      string `json:"status"`
+	PublicPort  int    `json:"publicPort"`
+	// Resource constraints (Resource limits section); zero/empty (and
+	// Swappiness -1) means the engine default.
+	CPULimit               float64   `json:"cpuLimit"`
+	MemoryLimitBytes       int64     `json:"memoryLimitBytes"`
+	CPUShares              int64     `json:"cpuShares"`
+	CpusetCpus             string    `json:"cpusetCpus"`
+	MemoryReservationBytes int64     `json:"memoryReservationBytes"`
+	MemorySwapBytes        int64     `json:"memorySwapBytes"`
+	Swappiness             int64     `json:"swappiness"`
+	CreatedAt              time.Time `json:"createdAt"`
+	UpdatedAt              time.Time `json:"updatedAt"`
 }
 
 // Database operation actions and states.
