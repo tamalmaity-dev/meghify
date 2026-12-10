@@ -111,7 +111,11 @@ func (p *Pipeline) newBuilder(ctx context.Context, sink io.Writer, app *db.Appli
 		}
 	}
 
-	if !sandboxed && hostSocket && p.helperSocket != "" {
+	// Compose stacks always build against the engine that runs them; the
+	// sandbox-unavailable fallback must mount the socket too — without it
+	// the helper has no Docker at all and every buildpack build fails
+	// confusingly instead of building on the host engine.
+	if !sandboxed && p.helperSocket != "" {
 		spec.Volumes = append(spec.Volumes, docker.Mount{Source: p.helperSocket, Target: "/var/run/docker.sock"})
 	}
 

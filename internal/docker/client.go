@@ -909,15 +909,33 @@ func (c *Client) PruneVolumes(ctx context.Context) (int64, int, error) {
 	return int64(report.SpaceReclaimed), len(report.VolumesDeleted), nil
 }
 
-// PruneNetworks removes unused panel-created networks.
+// PruneNetworks removes panel-created networks with no containers attached.
+// Membership is checked explicitly instead of delegating to the daemon's
+// prune: stopped containers (the idle build sandbox, stopped apps) must
+// keep their networks, and the daemon happily deletes a network whose only
+// endpoints belong to stopped containers — stranding those containers
+// unable to ever start again ("network <id> not found").
 func (c *Client) PruneNetworks(ctx context.Context) (int, error) {
-	report, err := c.cli.NetworksPrune(ctx, filters.NewArgs(
+	list, err := c.cli.NetworkList(ctx, network.ListOptions{Filters: filters.NewArgs(
 		filters.Arg("label", "meghify.managed=true"),
-	))
+	)})
 	if err != nil {
-		return 0, fmt.Errorf("prune networks: %w", err)
+		return 0, fmt.Errorf("list networks: %w", err)
 	}
-	return len(report.NetworksDeleted), nil
+	removed := 0
+	for _, n := range list {
+		inspected, err := c.cli.NetworkInspect(ctx, n.ID, network.InspectOptions{})
+		if err != nil {
+			continue
+		}
+		if len(inspected.Containers) > 0 {
+			continue
+		}
+		if err := c.RemoveNetwork(ctx, n.Name); err == nil {
+			removed++
+		}
+	}
+	return removed, nil
 }
 
 // --- networks ---

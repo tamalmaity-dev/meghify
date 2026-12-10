@@ -77,11 +77,11 @@ func (p *Pipeline) ensureSandbox(ctx context.Context, sink io.Writer) (*sandboxI
 		_ = p.client.RemoveContainer(ctx, container.ID)
 		container = nil
 	}
-	if container == nil {
+	createAndStart := func() error {
 		if ok, _ := p.client.ImageExists(ctx, p.sandboxImage); !ok {
 			sink.Write([]byte("[*] pulling the build sandbox image " + p.sandboxImage + "\n"))
 			if err := p.client.PullImageRetry(ctx, p.sandboxImage, sink); err != nil {
-				return nil, fmt.Errorf("pull sandbox image: %w", err)
+				return fmt.Errorf("pull sandbox image: %w", err)
 			}
 		}
 		cpu, memory := p.sandboxLimits(ctx)
@@ -102,16 +102,31 @@ func (p *Pipeline) ensureSandbox(ctx context.Context, sink io.Writer) (*sandboxI
 			CPULimit:      cpu,
 		})
 		if err != nil {
-			return nil, fmt.Errorf("create sandbox: %w", err)
+			return fmt.Errorf("create sandbox: %w", err)
 		}
 		if err := p.client.StartContainer(ctx, id); err != nil {
 			_ = p.client.RemoveContainer(ctx, id)
-			return nil, fmt.Errorf("start sandbox: %w", err)
+			return fmt.Errorf("start sandbox: %w", err)
 		}
 		sink.Write([]byte("[*] build sandbox started: " + sandboxLimitText(cpu, memory) + " reserved for builds\n"))
+		return nil
+	}
+	if container == nil {
+		if err := createAndStart(); err != nil {
+			return nil, err
+		}
 	} else if container.State != "running" {
 		if err := p.client.StartContainer(ctx, container.ID); err != nil {
-			return nil, fmt.Errorf("restart sandbox: %w", err)
+			// A stopped sandbox whose network was pruned while it slept can
+			// never start again (its endpoints reference a deleted network
+			// ID). Recreate the container — the build cache volume survives —
+			// instead of failing every deploy until an operator intervenes.
+			sink.Write([]byte("[!] build sandbox failed to start (" + err.Error() + ") — recreating it (build cache is kept)\n"))
+			_ = p.client.StopContainer(ctx, container.ID, 10*time.Second)
+			_ = p.client.RemoveContainer(ctx, container.ID)
+			if err := createAndStart(); err != nil {
+				return nil, fmt.Errorf("recreate sandbox: %w", err)
+			}
 		}
 	}
 

@@ -69,6 +69,13 @@ panel ──> helper container ──> build sandbox (meghify-buildd, limited CP
   it at startup, when no build can be running. The next deployment starts it
   again and reuses the `meghify-build-cache` volume, so the first build after
   an idle period is not a cold build. Set `0` to keep it running continuously.
+- **The sandbox heals itself at deploy time.** If a stopped sandbox cannot
+  start — e.g. its network was pruned while it slept, stranding its
+  endpoints — the deployment recreates the container automatically (the
+  build-cache volume survives) instead of failing every build until an
+  operator intervenes. Network cleanup likewise never removes a network a
+  stopped container is still attached to, and the host-engine fallback
+  mounts the engine socket so builds can still proceed there.
 - **Builds can reach sibling services by name.** A build process cannot use
   user-defined-network DNS (there is no network attached to a build), so
   `next build` running against a database service would fail to resolve its
