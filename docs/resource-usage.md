@@ -226,8 +226,11 @@ page layout with a section sidebar — **General · Metrics · Resource
 limits · Danger zone** — so metrics and limits live in their own
 sections instead of one long scroll. Both page kinds also carry
 **Terminal** (shell inside the running container) and **Files**
-(browse the container filesystem, open a text file, edit and save it
-back — 2 MiB text limit, writes admin-only) sections.
+(browse the container filesystem with perms/owner/group, open a
+text file, edit and save it back — 2 MiB text limit, writes
+admin-only — plus **Upload** (max 64 MiB into the current folder),
+**New file / New folder**, per-row Download (max 256 MiB) and Delete)
+sections.
 
 ## ✅ Optimization checklist
 

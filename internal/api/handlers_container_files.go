@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"path"
 	"sort"
@@ -40,6 +41,9 @@ type containerFileEntry struct {
 	Dir        bool   `json:"dir"`
 	Size       int64  `json:"size"`
 	ModifiedAt int64  `json:"modifiedAt"`
+	Perms      string `json:"perms"`
+	Owner      string `json:"owner"`
+	Group      string `json:"group"`
 }
 
 type containerFilesTarget struct {
@@ -118,7 +122,8 @@ for f in * .[!.]* ..?*; do
   if [ -L "$f" ]; then t=link; elif [ -d "$f" ]; then t=dir; else t=file; fi
   s=$(stat -c %s -- "$f" 2>/dev/null || wc -c < "$f" 2>/dev/null || echo 0)
   m=$(stat -c %Y -- "$f" 2>/dev/null || date -r "$f" +%s 2>/dev/null || echo 0)
-  printf '%s\t%s\t%s\t%s\n' "$t" "$s" "$m" "$f"
+  o=$(stat -c '%A|%U|%G' -- "$f" 2>/dev/null)
+  printf '%s\t%s\t%s\t%s\t%s\n' "$t" "$s" "$m" "$o" "$f"
 done`
 	result, err := target.client.RunExec(ctx, target.containerID, []string{"sh", "-c", script, "sh", dir}, nil)
 	if err != nil {
@@ -141,17 +146,24 @@ done`
 		if line == "" {
 			continue
 		}
-		parts := strings.SplitN(line, "\t", 4)
-		if len(parts) != 4 {
+		parts := strings.SplitN(line, "\t", 5)
+		if len(parts) != 5 {
 			continue
 		}
 		size, _ := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
 		mtime, _ := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
+		meta := strings.Split(parts[3], "|")
+		for len(meta) < 3 {
+			meta = append(meta, "")
+		}
 		entries = append(entries, containerFileEntry{
-			Name:       parts[3],
+			Name:       parts[4],
 			Dir:        parts[0] == "dir",
 			Size:       size,
 			ModifiedAt: mtime,
+			Perms:      meta[0],
+			Owner:      meta[1],
+			Group:      meta[2],
 		})
 	}
 	sort.Slice(entries, func(i, j int) bool {
@@ -266,6 +278,12 @@ func (s *Server) writeContainerFileHandler(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "path must name a file")
 		return
 	}
+	if r.URL.Query().Get("create") == "1" {
+		if code, err := runContainerExec(r.Context(), target, "test", "-e", filePath); err == nil && code == 0 {
+			writeError(w, http.StatusConflict, "file already exists: "+filePath)
+			return
+		}
+	}
 	var body struct {
 		Content string `json:"content"`
 	}
@@ -314,4 +332,189 @@ func (s *Server) databaseFileRead(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) databaseFileWrite(w http.ResponseWriter, r *http.Request) {
 	s.writeContainerFileHandler(w, r, "database")
+}
+
+// runContainerExec runs one argv command in the container, discarding its
+// output, and returns the exit code.
+func runContainerExec(ctx context.Context, target *containerFilesTarget, cmd ...string) (int, error) {
+	result, err := target.client.RunExec(ctx, target.containerID, cmd, nil)
+	if err != nil {
+		return -1, err
+	}
+	_, _ = io.Copy(io.Discard, result.Output)
+	result.Output.Close()
+	return result.Wait(ctx)
+}
+
+func (s *Server) mkdirContainerFile(w http.ResponseWriter, r *http.Request, kind string) {
+	target, ok := s.containerFilesTargetFor(w, r, kind, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	dir := cleanContainerPath(r.URL.Query().Get("path"))
+	if dir == "/" {
+		writeError(w, http.StatusBadRequest, "path must name a new folder")
+		return
+	}
+	code, err := runContainerExec(r.Context(), target, "mkdir", "--", dir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if code != 0 {
+		writeError(w, http.StatusConflict, "could not create folder (already exists, or parent directory missing): "+dir)
+		return
+	}
+	s.audit(r.Context(), r, "container.folder_create", kind, chi.URLParam(r, "id"), map[string]any{"path": dir})
+	writeJSON(w, http.StatusOK, map[string]any{"path": dir})
+}
+
+func (s *Server) deleteContainerFile(w http.ResponseWriter, r *http.Request, kind string) {
+	target, ok := s.containerFilesTargetFor(w, r, kind, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	filePath := cleanContainerPath(r.URL.Query().Get("path"))
+	if filePath == "/" {
+		writeError(w, http.StatusBadRequest, "refusing to delete the container root")
+		return
+	}
+	code, err := runContainerExec(r.Context(), target, "rm", "-rf", "--", filePath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if code != 0 {
+		writeError(w, http.StatusInternalServerError, "delete failed: "+filePath)
+		return
+	}
+	s.audit(r.Context(), r, "container.file_delete", kind, chi.URLParam(r, "id"), map[string]any{"path": filePath})
+	writeJSON(w, http.StatusOK, map[string]any{"path": filePath})
+}
+
+const containerUploadMaxBytes = 64 << 20
+
+func (s *Server) uploadContainerFile(w http.ResponseWriter, r *http.Request, kind string) {
+	target, ok := s.containerFilesTargetFor(w, r, kind, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	dir := cleanContainerPath(r.URL.Query().Get("path"))
+	r.Body = http.MaxBytesReader(w, r.Body, containerUploadMaxBytes+(1<<20))
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "expected a multipart file upload")
+		return
+	}
+	defer file.Close()
+	name := path.Base(strings.ReplaceAll(header.Filename, "\\", "/"))
+	if name == "" || name == "." || name == "/" {
+		writeError(w, http.StatusBadRequest, "invalid file name")
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(file, containerUploadMaxBytes+1))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "could not read upload")
+		return
+	}
+	if len(data) > containerUploadMaxBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "upload too large (max 64 MiB)")
+		return
+	}
+	dest := cleanContainerPath(path.Join(dir, name))
+	if err := writeContainerFile(r.Context(), target, dest, data); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit(r.Context(), r, "container.file_upload", kind, chi.URLParam(r, "id"), map[string]any{
+		"path": dest, "bytes": len(data),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"path": dest, "size": len(data)})
+}
+
+const containerDownloadMaxBytes = 256 << 20
+
+func (s *Server) downloadContainerFile(w http.ResponseWriter, r *http.Request, kind string) {
+	target, ok := s.containerFilesTargetFor(w, r, kind, chi.URLParam(r, "id"))
+	if !ok {
+		return
+	}
+	filePath := cleanContainerPath(r.URL.Query().Get("path"))
+	if filePath == "/" {
+		writeError(w, http.StatusBadRequest, "path must name a file")
+		return
+	}
+	ctx := r.Context()
+	if code, err := runContainerExec(ctx, target, "test", "-d", filePath); err == nil && code == 0 {
+		writeError(w, http.StatusBadRequest, "path is a directory: "+filePath)
+		return
+	}
+	statResult, err := target.client.RunExec(ctx, target.containerID, []string{"stat", "-c", "%s", "--", filePath}, nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	rawSize, _ := io.ReadAll(io.LimitReader(statResult.Output, 64))
+	statResult.Output.Close()
+	code, err := statResult.Wait(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if code != 0 {
+		writeError(w, http.StatusNotFound, "file not found: "+filePath)
+		return
+	}
+	size, _ := strconv.ParseInt(strings.TrimSpace(string(rawSize)), 10, 64)
+	if size > containerDownloadMaxBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "file too large to download here (max 256 MiB)")
+		return
+	}
+	result, err := target.client.RunExec(ctx, target.containerID, []string{"cat", filePath}, nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer result.Output.Close()
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{
+		"filename": path.Base(filePath),
+	}))
+	if size > 0 {
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	}
+	_, _ = io.Copy(w, io.LimitReader(result.Output, containerDownloadMaxBytes+1))
+	_, _ = result.Wait(ctx)
+}
+
+func (s *Server) applicationFileDownload(w http.ResponseWriter, r *http.Request) {
+	s.downloadContainerFile(w, r, "application")
+}
+
+func (s *Server) databaseFileDownload(w http.ResponseWriter, r *http.Request) {
+	s.downloadContainerFile(w, r, "database")
+}
+
+func (s *Server) applicationFileMkdir(w http.ResponseWriter, r *http.Request) {
+	s.mkdirContainerFile(w, r, "application")
+}
+
+func (s *Server) databaseFileMkdir(w http.ResponseWriter, r *http.Request) {
+	s.mkdirContainerFile(w, r, "database")
+}
+
+func (s *Server) applicationFileUpload(w http.ResponseWriter, r *http.Request) {
+	s.uploadContainerFile(w, r, "application")
+}
+
+func (s *Server) databaseFileUpload(w http.ResponseWriter, r *http.Request) {
+	s.uploadContainerFile(w, r, "database")
+}
+
+func (s *Server) applicationFileDelete(w http.ResponseWriter, r *http.Request) {
+	s.deleteContainerFile(w, r, "application")
+}
+
+func (s *Server) databaseFileDelete(w http.ResponseWriter, r *http.Request) {
+	s.deleteContainerFile(w, r, "database")
 }
