@@ -199,7 +199,32 @@ func databaseSpec(kind, version, image string) databaseDefaults {
 	}
 	spec.Image = ref
 	spec.Version = imageTag(ref)
+	// PostgreSQL 18+ images changed their data layout: PGDATA defaults to
+	// /var/lib/postgresql/<major>/docker and the entrypoint REFUSES to start
+	// (exit 1, restart loop) when a volume is mounted at the pre-18 path
+	// /var/lib/postgresql/data. Mounting one level up at /var/lib/postgresql
+	// is the supported layout for 18+; <=17 keeps the classic path so
+	// existing volumes with data in .../data stay untouched.
+	if kind == db.DBPostgres && postgresMajorVersion(ref) >= 18 {
+		spec.DataPath = "/var/lib/postgresql"
+	}
 	return spec
+}
+
+// postgresMajorVersion extracts the major version from a postgres-family
+// image reference: "postgres:18-alpine" -> 18, "pgvector/pgvector:pg17" -> 17,
+// "postgis/postgis:17-3.5" -> 17.
+func postgresMajorVersion(ref string) int {
+	tag := strings.TrimLeft(imageTag(ref), "pg")
+	end := 0
+	for end < len(tag) && tag[end] >= '0' && tag[end] <= '9' {
+		end++
+	}
+	if end == 0 {
+		return 0
+	}
+	major, _ := strconv.Atoi(tag[:end])
+	return major
 }
 
 // specForDatabase resolves a stored record, preferring its exact image.
@@ -1069,6 +1094,16 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 	}
 	op.log("Database started.")
 	op.log("  Container " + databaseContainerName(database) + " Started")
+	if err := confirmDatabaseStartup(r.Context(), client, containerID); err != nil {
+		errText = "container failed to stay running: " + err.Error()
+		op.log(errText)
+		if tail, terr := client.TailContainerLogs(r.Context(), containerID, "40", 8*1024); terr == nil && strings.TrimSpace(tail) != "" {
+			op.log("Recent container output:\n" + tail)
+		}
+		s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusError)
+		writeError(w, http.StatusInternalServerError, errText+" (see Startup logs)")
+		return
+	}
 	s.store.Resources.PatchDatabaseStatus(r.Context(), database.ID, db.StatusRunning)
 
 	// Store the credentials encrypted so a recreated container (and linked
@@ -1456,8 +1491,61 @@ func (s *Server) createDatabaseContainer(ctx context.Context, database *db.Datab
 		op.log("Database started.")
 		op.log("  Container " + databaseContainerName(database) + " Started")
 	}
+	// StartContainer returning only means the process launched — an image
+	// whose entrypoint rejects its configuration (e.g. Postgres 18 with a
+	// pre-18 volume path) exits a moment later and restart-loops, which used
+	// to leave the record claiming "running" while Terminal/Files/Metrics
+	// all (correctly) reported a dead container. Verify briefly and fail
+	// loudly with the container's own output instead.
+	if err := confirmDatabaseStartup(ctx, client, containerID); err != nil {
+		if op != nil {
+			op.log("Container failed to stay running: " + err.Error())
+			if tail, terr := client.TailContainerLogs(ctx, containerID, "40", 8*1024); terr == nil && strings.TrimSpace(tail) != "" {
+				op.log("Recent container output:\n" + tail)
+			}
+		}
+		s.store.Resources.PatchDatabaseStatus(ctx, database.ID, db.StatusError)
+		return fmt.Errorf("container failed to stay running: %w (see Startup logs)", err)
+	}
 	s.store.Resources.PatchDatabaseStatus(ctx, database.ID, db.StatusRunning)
 	return nil
+}
+
+// confirmDatabaseStartup polls the freshly started container for a short
+// window, failing on exit/death/restart-loop. Mirrors the deploy pipeline's
+// confirmStartup, with a shorter window suited to synchronous start actions.
+func confirmDatabaseStartup(ctx context.Context, client *docker.Client, containerID string) error {
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		info, err := client.InspectContainer(ctx, containerID)
+		if err != nil {
+			return err
+		}
+		if info.State != nil {
+			status := info.State.Status
+			if status == "exited" || status == "dead" || status == "restarting" || info.RestartCount > 0 {
+				reason := status
+				if info.RestartCount > 0 {
+					reason = fmt.Sprintf("restart loop (%d restarts)", info.RestartCount)
+				}
+				if info.State.OOMKilled {
+					reason += "; killed because its memory limit was reached"
+				}
+				if info.State.ExitCode != 0 && status == "exited" {
+					reason += fmt.Sprintf(" (exit %d)", info.State.ExitCode)
+				}
+				return fmt.Errorf("container %s", reason)
+			}
+		}
+		if time.Now().After(deadline) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(400 * time.Millisecond):
+		}
+	}
 }
 
 // removeDatabaseContainer stops and deletes the container (never the data

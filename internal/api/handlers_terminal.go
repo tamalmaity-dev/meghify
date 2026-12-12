@@ -85,6 +85,10 @@ func (s *Server) databaseTerminalSession(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusNotFound, "container is not running")
 		return
 	}
+	if container.State != "running" {
+		writeError(w, http.StatusConflict, "container is not running (state: "+container.State+") — check Startup logs")
+		return
+	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return

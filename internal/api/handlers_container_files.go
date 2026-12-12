@@ -105,7 +105,7 @@ func (s *Server) containerFilesTargetFor(w http.ResponseWriter, r *http.Request,
 		return nil, false
 	}
 	if container.State != "running" {
-		writeError(w, http.StatusConflict, "container is not running")
+		writeError(w, http.StatusConflict, "container is not running (state: "+container.State+") — check Startup logs, or Restart the database to recreate it")
 		return nil, false
 	}
 	return &containerFilesTarget{client: client, containerID: container.ID}, true

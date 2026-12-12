@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.37.1](0.37.1.md) | 2026-12-12 | Fix: PostgreSQL 18 databases never started but showed "running" — the 18 entrypoint rejects the pre-18 volume path `/var/lib/postgresql/data`. Mounts are now version-aware (≥18 at `/var/lib/postgresql`), startup is verified (~4s, failures land in `error` state with log tail in Startup logs), and Files/Terminal name the real container state. Existing PG18 databases: click Restart after updating |
 | [0.37.0](0.37.0.md) | 2026-12-12 | Feature: Files sections (apps + databases) gain Upload (≤64MiB into current folder), New ▾ file/folder (create-guard, no overwrite), a Perms/Owner/Group/Size/Modified listing table, and per-row Open/Download (≤256MiB)/Delete actions — admin-only writes, audited |
 | [0.36.1](0.36.1.md) | 2026-12-12 | Fix: Files listing failed on `/` (tar of a real rootfs exits non-zero on proc/sys/dev) — now a portable depth-1 sh/stat scan; database detail page gains a Project → Environment → Database breadcrumb (names enriched in GET /databases/{id}) so databases read as part of their project, which the project page already lists them under |
 | [0.36.0](0.36.0.md) | 2026-12-12 | Feature: database pages gain Terminal (admin WS shell in DB container) and Files sections; applications gain Files — shared container file browser/editor (tar listing, cat read ≤2MiB text-only, tar-upload write, admin-only writes) for the live container filesystem |

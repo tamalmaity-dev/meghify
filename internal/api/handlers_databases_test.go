@@ -45,6 +45,40 @@ func TestGenerateStrongPassword(t *testing.T) {
 	}
 }
 
+// PostgreSQL 18+ images refuse to start when the volume is mounted at the
+// pre-18 path /var/lib/postgresql/data (their PGDATA moved to
+// /var/lib/postgresql/<major>/docker). The spec must mount one level up for
+// 18+ and keep the classic path for older majors.
+func TestPostgresDataPathByMajorVersion(t *testing.T) {
+	cases := []struct {
+		image    string
+		wantPath string
+	}{
+		{"postgres:18-alpine", "/var/lib/postgresql"},
+		{"postgres:18", "/var/lib/postgresql"},
+		{"postgres:19-alpine", "/var/lib/postgresql"},
+		{"postgres:17-alpine", "/var/lib/postgresql/data"},
+		{"postgres:16-alpine", "/var/lib/postgresql/data"},
+		{"postgis/postgis:17-3.5", "/var/lib/postgresql/data"},
+		{"pgvector/pgvector:pg17", "/var/lib/postgresql/data"},
+		{"pgvector/pgvector:pg18", "/var/lib/postgresql"},
+	}
+	for _, tc := range cases {
+		spec := databaseSpec(db.DBPostgres, "", tc.image)
+		if spec.DataPath != tc.wantPath {
+			t.Errorf("%s: DataPath = %q, want %q", tc.image, spec.DataPath, tc.wantPath)
+		}
+	}
+	// Non-postgres kinds are unaffected.
+	if spec := databaseSpec(db.DBMySQL, "", "mysql:8.4"); spec.DataPath != "/var/lib/mysql" {
+		t.Errorf("mysql DataPath = %q, want /var/lib/mysql", spec.DataPath)
+	}
+	// The default catalog image (PostgreSQL 18) must use the 18+ layout.
+	if spec := databaseSpec(db.DBPostgres, "", ""); spec.DataPath != "/var/lib/postgresql" {
+		t.Errorf("default postgres DataPath = %q, want /var/lib/postgresql", spec.DataPath)
+	}
+}
+
 func TestDatabaseCatalogConsistency(t *testing.T) {
 	for kind, variants := range databaseCatalog {
 		if _, ok := databaseKindDefaults[kind]; !ok {
