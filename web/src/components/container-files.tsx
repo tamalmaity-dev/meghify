@@ -61,12 +61,14 @@ function joinPath(dir: string, name: string): string {
 export function ContainerFiles({
   basePath,
   readOnly = false,
+  initialDir = "/",
 }: {
   basePath: string;
   readOnly?: boolean;
+  initialDir?: string;
 }) {
   const queryClient = useQueryClient();
-  const [dir, setDir] = useState("/");
+  const [dir, setDir] = useState(initialDir);
   const [editing, setEditing] = useState<{ path: string; content: string } | null>(null);
   const [draft, setDraft] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);

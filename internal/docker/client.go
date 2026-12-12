@@ -1045,6 +1045,20 @@ func (c *Client) EnsureVolume(ctx context.Context, name string) error {
 	return nil
 }
 
+// VolumeInfo reports whether a named volume exists and where the engine
+// keeps it on disk (mountpoint). Used by the database Persistent storage
+// section; a missing volume is (false, "", nil), not an error.
+func (c *Client) VolumeInfo(ctx context.Context, name string) (bool, string, error) {
+	info, err := c.cli.VolumeInspect(ctx, name)
+	if err != nil {
+		if isNotFound(err) {
+			return false, "", nil
+		}
+		return false, "", fmt.Errorf("inspect volume %s: %w", name, err)
+	}
+	return true, info.Mountpoint, nil
+}
+
 // RemoveVolume deletes a named volume. A missing volume is not an error: the
 // caller is usually tearing down an application that may have failed before
 // its volume was created.

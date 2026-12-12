@@ -8,8 +8,11 @@ import {
   Copy,
   Eye,
   EyeOff,
+  FileText,
   FolderOpen,
   Gauge,
+  HardDrive,
+  History,
   Minus,
   Play,
   Plus,
@@ -29,6 +32,11 @@ import { PageHeader } from "@/components/app-shell";
 import { DatabaseStartupLogsModal } from "@/components/database-startup-logs";
 import { ContainerMetrics } from "@/components/container-metrics";
 import { ContainerFiles } from "@/components/container-files";
+import {
+  DatabaseDeploymentLogs,
+  DatabasePersistentStorage,
+} from "@/components/database-panels";
+import { RuntimeLogs } from "@/components/runtime-logs";
 import { XTerminal } from "@/components/terminal";
 import { ResourceLimitsEditor } from "@/components/resource-limits";
 import { DATABASE_CARDS } from "@/routes/projects.$projectId";
@@ -47,6 +55,9 @@ const SECTIONS = [
   { key: "general", label: "General", icon: Settings },
   { key: "terminal", label: "Terminal", icon: TerminalSquare },
   { key: "files", label: "Files", icon: FolderOpen },
+  { key: "storage", label: "Persistent storage", icon: HardDrive },
+  { key: "deploymentLogs", label: "Deployment logs", icon: History },
+  { key: "runtimeLogs", label: "Runtime logs", icon: FileText },
   { key: "metrics", label: "Metrics", icon: Activity },
   { key: "limits", label: "Resource limits", icon: Gauge },
   { key: "danger", label: "Danger zone", icon: ShieldAlert },
@@ -97,6 +108,7 @@ export function DatabaseDetailPage() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
   const [section, setSection] = useState<Section>("general");
+  const [filesStartDir, setFilesStartDir] = useState("/");
 
   const db = useQuery({
     queryKey: ["databases", databaseId],
@@ -760,7 +772,36 @@ export function DatabaseDetailPage() {
           )}
 
           {section === "files" && (
-            <ContainerFiles basePath={`/databases/${databaseId}`} readOnly={!isAdmin} />
+            <ContainerFiles
+              key={`${databaseId}-${filesStartDir}`}
+              basePath={`/databases/${databaseId}`}
+              readOnly={!isAdmin}
+              initialDir={filesStartDir}
+            />
+          )}
+
+          {section === "storage" && (
+            <DatabasePersistentStorage
+              databaseId={databaseId}
+              readOnly={!isAdmin}
+              onBrowseFiles={(destination) => {
+                setFilesStartDir(destination);
+                setSection("files");
+              }}
+            />
+          )}
+
+          {section === "deploymentLogs" && (
+            <DatabaseDeploymentLogs databaseId={databaseId} />
+          )}
+
+          {section === "runtimeLogs" && (
+            <RuntimeLogs
+              logsPath={`/api/databases/${databaseId}/logs`}
+              running={database.status === "running"}
+              downloadName={`database-${databaseId.slice(0, 8)}-runtime.log`}
+              notRunningLabel="container is not running — showing its last output"
+            />
           )}
 
           {section === "metrics" && (

@@ -334,6 +334,22 @@ func (s *Server) databaseFileWrite(w http.ResponseWriter, r *http.Request) {
 	s.writeContainerFileHandler(w, r, "database")
 }
 
+// runContainerExecOutput runs one argv command in the container and returns
+// its captured stdout (capped) with the exit code.
+func runContainerExecOutput(ctx context.Context, target *containerFilesTarget, cmd ...string) (string, int, error) {
+	result, err := target.client.RunExec(ctx, target.containerID, cmd, nil)
+	if err != nil {
+		return "", -1, err
+	}
+	data, err := io.ReadAll(io.LimitReader(result.Output, 64<<10))
+	result.Output.Close()
+	if err != nil {
+		return "", -1, err
+	}
+	code, err := result.Wait(ctx)
+	return string(data), code, err
+}
+
 // runContainerExec runs one argv command in the container, discarding its
 // output, and returns the exit code.
 func runContainerExec(ctx context.Context, target *containerFilesTarget, cmd ...string) (int, error) {

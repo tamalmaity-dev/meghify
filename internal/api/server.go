@@ -285,6 +285,8 @@ func (s *Server) Router() http.Handler {
 			r.Get("/{id}", s.getDatabase)
 			r.Get("/{id}/backups", s.listBackups)
 			r.Get("/{id}/metrics", s.databaseMetrics)
+			r.Get("/{id}/logs", s.databaseLogs)
+			r.Get("/{id}/storage", s.databaseStorage)
 			r.Get("/{id}/files", s.databaseFilesList)
 			r.Get("/{id}/files/read", s.databaseFileRead)
 			r.Get("/{id}/files/download", s.databaseFileDownload)

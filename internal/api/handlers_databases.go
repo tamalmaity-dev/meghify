@@ -1563,6 +1563,135 @@ func (s *Server) removeDatabaseContainer(ctx context.Context, database *db.Datab
 	return client.RemoveContainer(ctx, container.ID)
 }
 
+// databaseLogs streams the database container's log output (Postgres
+// notices, slow-query lines, crash reasons). Docker logs stay readable
+// after the container stops, so any existing container serves requests —
+// unlike the terminal/files endpoints which require a running process.
+func (s *Server) databaseLogs(w http.ResponseWriter, r *http.Request) {
+	database, err := s.store.Resources.DatabaseByID(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	client, err := s.clientForNode(r.Context(), database.NodeID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	container, err := client.ContainerByName(r.Context(), databaseContainerName(database))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if container == nil {
+		writeError(w, http.StatusNotFound, "container not found (start the database to create it)")
+		return
+	}
+
+	tail := r.URL.Query().Get("tail")
+	if tail == "" {
+		tail = "500"
+	}
+	follow := r.URL.Query().Get("follow") == "1"
+	timestamps := r.URL.Query().Get("timestamps") == "1"
+	reader, err := client.ContainerLogs(r.Context(), container.ID, tail, follow, timestamps)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer reader.Close()
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	streamDockerLogs(w, reader)
+}
+
+type databaseLastBackup struct {
+	Status    string    `json:"status"`
+	At        time.Time `json:"at"`
+	SizeBytes int64     `json:"sizeBytes"`
+}
+
+type databaseStorageInfo struct {
+	Name        string              `json:"name"`
+	Destination string              `json:"destination"`
+	Exists      bool                `json:"exists"`
+	Mountpoint  string              `json:"mountpoint,omitempty"`
+	SizeBytes   *int64              `json:"sizeBytes"`
+	BackupCount int                 `json:"backupCount"`
+	LastBackup  *databaseLastBackup `json:"lastBackup,omitempty"`
+}
+
+// databaseStorage describes the volume holding this database's data for the
+// Persistent storage section: engine volume name, in-container destination,
+// on-disk size while the container runs (best effort), and backup rollup.
+func (s *Server) databaseStorage(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	database, err := s.store.Resources.DatabaseByID(ctx, chi.URLParam(r, "id"))
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	client, err := s.clientForNode(ctx, database.NodeID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	defaults := specForDatabase(database)
+	info := databaseStorageInfo{
+		Name:        databaseVolumeName(database),
+		Destination: defaults.DataPath,
+	}
+	exists, mountpoint, err := client.VolumeInfo(ctx, info.Name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	info.Exists = exists
+	info.Mountpoint = mountpoint
+
+	if backups, err := s.store.Resources.BackupsByTarget(ctx, db.TargetDatabase, database.ID); err == nil {
+		info.BackupCount = len(backups)
+		for _, backup := range backups {
+			if backup == nil {
+				continue
+			}
+			at := backup.CreatedAt
+			if backup.LastRunAt != nil {
+				at = *backup.LastRunAt
+			}
+			if info.LastBackup == nil || at.After(info.LastBackup.At) {
+				info.LastBackup = &databaseLastBackup{Status: backup.Status, At: at, SizeBytes: backup.SizeBytes}
+			}
+		}
+	}
+
+	// On-disk size via du inside the running container (best effort: any
+	// failure just leaves sizeBytes null). -sb is bytes on GNU du; BusyBox
+	// du may reject it, so fall back to KiB units.
+	if container, err := client.ContainerByName(ctx, databaseContainerName(database)); err == nil && container != nil && container.State == "running" {
+		target := &containerFilesTarget{client: client, containerID: container.ID}
+		if out, code, err := runContainerExecOutput(ctx, target, "du", "-sb", "--", defaults.DataPath); err == nil && code == 0 {
+			if n, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64); err == nil {
+				info.SizeBytes = &n
+			}
+		}
+		if info.SizeBytes == nil {
+			if out, code, err := runContainerExecOutput(ctx, target, "du", "-sk", "--", defaults.DataPath); err == nil && code == 0 {
+				if fields := strings.Fields(out); len(fields) > 0 {
+					if kib, err := strconv.ParseInt(fields[0], 10, 64); err == nil {
+						size := kib * 1024
+						info.SizeBytes = &size
+					}
+				}
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, info)
+}
+
 // --- backups ---
 
 func (s *Server) listBackups(w http.ResponseWriter, r *http.Request) {

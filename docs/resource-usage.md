@@ -224,7 +224,14 @@ separate per-service editor, and the Resources page's per-container
 table shows their live usage. Database pages mirror the application
 page layout with a section sidebar — **General · Metrics · Resource
 limits · Danger zone** — so metrics and limits live in their own
-sections instead of one long scroll. Both page kinds also carry
+sections instead of one long scroll. Database pages additionally
+carry **Persistent storage** (the data volume: name, destination
+path, on-disk size, backup rollup, Create/View backups and
+Browse-data-files actions), **Deployment logs** (recorded
+create/start/stop/restart operations with a picker, status and
+download) and **Runtime logs** (the container's own streamed output
+with search/timestamps/download, readable even after the container
+stops). Both page kinds also carry
 **Terminal** (shell inside the running container) and **Files**
 (browse the container filesystem with perms/owner/group, open a
 text file, edit and save it back — 2 MiB text limit, writes
