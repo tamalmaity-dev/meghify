@@ -11,6 +11,7 @@ import {
   FileSymlink,
   FileText,
   Folder,
+  FolderOpen,
   Github,
   Globe,
   HardDrive,
@@ -43,6 +44,7 @@ import { ApplicationResourceGuardCard } from "@/components/resource-guard";
 import { EnvPanel } from "@/components/env-panel";
 import { ContainerMetrics } from "@/components/container-metrics";
 import { ResourceLimitsEditor, type ResourceLimitValues } from "@/components/resource-limits";
+import { ContainerFiles } from "@/components/container-files";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
@@ -66,6 +68,7 @@ import { createFileRoute } from "@tanstack/react-router";
 const SECTIONS = [
   { key: "general", label: "General", icon: Settings },
   { key: "terminal", label: "Terminal", icon: Terminal },
+  { key: "files", label: "Files", icon: FolderOpen },
   { key: "domains", label: "Domains", icon: Globe },
   { key: "environment", label: "Environment", icon: KeyRound },
   { key: "volumes", label: "Persistent storage", icon: HardDrive },
@@ -394,6 +397,13 @@ export function ApplicationDetailPage() {
                 )}
               </CardContent>
             </Card>
+          )}
+
+          {section === "files" && application && (
+            <ContainerFiles
+              basePath={`/applications/${applicationId}`}
+              readOnly={!isAdmin}
+            />
           )}
 
           {section === "networking" && application && (

@@ -7,6 +7,7 @@ import {
   Copy,
   Eye,
   EyeOff,
+  FolderOpen,
   Gauge,
   Minus,
   Play,
@@ -16,6 +17,7 @@ import {
   Settings,
   ShieldAlert,
   Square,
+  TerminalSquare,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
@@ -25,6 +27,8 @@ import { api, ApiError } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { DatabaseStartupLogsModal } from "@/components/database-startup-logs";
 import { ContainerMetrics } from "@/components/container-metrics";
+import { ContainerFiles } from "@/components/container-files";
+import { XTerminal } from "@/components/terminal";
 import { ResourceLimitsEditor } from "@/components/resource-limits";
 import { DATABASE_CARDS } from "@/routes/projects.$projectId";
 import { useSession } from "@/lib/session";
@@ -40,6 +44,8 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 const SECTIONS = [
   { key: "general", label: "General", icon: Settings },
+  { key: "terminal", label: "Terminal", icon: TerminalSquare },
+  { key: "files", label: "Files", icon: FolderOpen },
   { key: "metrics", label: "Metrics", icon: Activity },
   { key: "limits", label: "Resource limits", icon: Gauge },
   { key: "danger", label: "Danger zone", icon: ShieldAlert },
@@ -695,6 +701,42 @@ export function DatabaseDetailPage() {
         </div>
 
             </>
+          )}
+
+          {section === "terminal" && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Terminal</CardTitle>
+                <span className="text-[11px] text-faint">
+                  {database.status === "running"
+                    ? "shell inside the running container"
+                    : "container is not running"}
+                </span>
+              </CardHeader>
+              <CardContent className="p-0">
+                {database.status === "running" ? (
+                  <div className="h-[26rem] overflow-hidden">
+                    <XTerminal
+                      url={`${
+                        window.location.protocol === "https:" ? "wss" : "ws"
+                      }://${window.location.host}/api/databases/${databaseId}/terminal`}
+                      className="h-full"
+                      title={database.name}
+                      subtitle="database container shell"
+                      banner="\r\nConnected to database container.\r\n"
+                    />
+                  </div>
+                ) : (
+                  <p className="px-4 py-10 text-center text-[12px] text-muted">
+                    The container is not running — start the database to open a shell.
+                  </p>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {section === "files" && (
+            <ContainerFiles basePath={`/databases/${databaseId}`} readOnly={!isAdmin} />
           )}
 
           {section === "metrics" && (

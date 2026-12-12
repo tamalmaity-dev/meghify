@@ -224,7 +224,10 @@ separate per-service editor, and the Resources page's per-container
 table shows their live usage. Database pages mirror the application
 page layout with a section sidebar — **General · Metrics · Resource
 limits · Danger zone** — so metrics and limits live in their own
-sections instead of one long scroll.
+sections instead of one long scroll. Both page kinds also carry
+**Terminal** (shell inside the running container) and **Files**
+(browse the container filesystem, open a text file, edit and save it
+back — 2 MiB text limit, writes admin-only) sections.
 
 ## ✅ Optimization checklist
 

@@ -63,6 +63,47 @@ func (s *Server) terminalSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// databaseTerminalSession is terminalSession's twin for databases: a shell
+// inside the database container from its detail page.
+func (s *Server) databaseTerminalSession(w http.ResponseWriter, r *http.Request) {
+	database, err := s.store.Resources.DatabaseByID(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "database not found")
+		return
+	}
+	client, err := s.clientForNode(r.Context(), database.NodeID)
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	container, err := client.ContainerByName(r.Context(), databaseContainerName(database))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if container == nil {
+		writeError(w, http.StatusNotFound, "container is not running")
+		return
+	}
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+
+	ctx := r.Context()
+	session, err := client.ExecInteractive(ctx, docker.ExecOptions{ContainerID: container.ID})
+	if err != nil {
+		conn.Close(websocket.StatusInternalError, err.Error())
+		return
+	}
+	defer session.Conn.Close()
+
+	pumpTerminal(ctx, conn, session.Conn, func(rows, cols uint) {
+		_ = client.ResizeExec(ctx, session.ID, rows, cols)
+	})
+}
+
 // containerTerminal attaches a shell to any container on a server. The
 // application-scoped terminal above hides the container name; the global
 // Terminal page needs to open the exact container the operator picked.

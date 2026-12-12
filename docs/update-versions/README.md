@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.36.0](0.36.0.md) | 2026-12-12 | Feature: database pages gain Terminal (admin WS shell in DB container) and Files sections; applications gain Files — shared container file browser/editor (tar listing, cat read ≤2MiB text-only, tar-upload write, admin-only writes) for the live container filesystem |
 | [0.35.1](0.35.1.md) | 2026-12-12 | UI: database detail page restructured into a sidebar-section layout matching application pages — General (details/credentials/init/access), Metrics, Resource limits, Danger zone; header actions unchanged |
 | [0.35.0](0.35.0.md) | 2026-12-10 | Feature: per-database Metrics (GET /databases/{id}/metrics, shared workload handler + generalized charts) and full Docker resource limits for applications and databases (CPU shares/set, memory reservation, memory+swap, swappiness migration 023; shared ResourceLimitsEditor with Docker-docs tooltips; live apply for apps, live push on DB save) |
 | [0.34.0](0.34.0.md) | 2026-12-10 | Feature: Servers → Build sandbox section — detected node facts, auto/override/effective limits table for sandbox CPU, RAM and cache ceiling with live warnings, persisted DB overrides (migration 022) taking precedence over env and auto across sandbox creation, drift, cache bounding and cleanup; stop/reset actions |
