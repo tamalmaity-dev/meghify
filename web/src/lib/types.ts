@@ -272,6 +272,10 @@ export interface Database {
   memoryReservationBytes: number;
   memorySwapBytes: number;
   swappiness: number;
+  /** Breadcrumb context (Project -> Environment), enriched server-side. */
+  projectId?: string;
+  projectName?: string;
+  environmentName?: string;
   createdAt: string;
   updatedAt: string;
 }

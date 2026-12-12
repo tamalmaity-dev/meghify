@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
   Activity,
   ChevronLeft,
+  ChevronRight,
   Copy,
   Eye,
   EyeOff,
@@ -245,13 +246,36 @@ export function DatabaseDetailPage() {
 
   return (
     <>
-      <Link
-        to="/databases"
-        className="mb-2 inline-flex items-center gap-1 text-[11.5px] text-muted transition-colors hover:text-ink"
-      >
-        <ChevronLeft className="h-3.5 w-3.5" />
-        All databases
-      </Link>
+      {database.projectId ? (
+        <nav
+          aria-label="Breadcrumb"
+          className="mb-2 flex flex-wrap items-center gap-1 text-[11.5px] text-muted"
+        >
+          <Link to="/projects" className="transition-colors hover:text-ink">
+            Projects
+          </Link>
+          <ChevronRight className="h-3 w-3 text-faint" />
+          <Link
+            to="/projects/$projectId"
+            params={{ projectId: database.projectId }}
+            className="transition-colors hover:text-ink"
+          >
+            {database.projectName ?? "Project"}
+          </Link>
+          <ChevronRight className="h-3 w-3 text-faint" />
+          <span>{database.environmentName ?? "Environment"}</span>
+          <ChevronRight className="h-3 w-3 text-faint" />
+          <span className="text-ink">{database.name}</span>
+        </nav>
+      ) : (
+        <Link
+          to="/databases"
+          className="mb-2 inline-flex items-center gap-1 text-[11.5px] text-muted transition-colors hover:text-ink"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+          All databases
+        </Link>
+      )}
 
       <PageHeader
         title={database.name}

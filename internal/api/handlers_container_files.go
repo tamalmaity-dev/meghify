@@ -14,10 +14,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"path"
+	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
@@ -106,12 +107,24 @@ func (s *Server) containerFilesTargetFor(w http.ResponseWriter, r *http.Request,
 	return &containerFilesTarget{client: client, containerID: container.ID}, true
 }
 
+// listContainerDir scans one directory level with a portable sh loop
+// (stat with wc/date fallbacks) emitting TSV rows: type, size, mtime, name.
+// Archiving the whole directory with tar was tried first and fails on
+// real root filesystems (proc/sys/dev entries make tar exit non-zero).
 func listContainerDir(ctx context.Context, target *containerFilesTarget, dir string) ([]containerFileEntry, error) {
-	result, err := target.client.RunExec(ctx, target.containerID, []string{"tar", "-cf", "-", "-C", dir, "."}, nil)
+	script := `cd "$1" || exit 1
+for f in * .[!.]* ..?*; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  if [ -L "$f" ]; then t=link; elif [ -d "$f" ]; then t=dir; else t=file; fi
+  s=$(stat -c %s -- "$f" 2>/dev/null || wc -c < "$f" 2>/dev/null || echo 0)
+  m=$(stat -c %Y -- "$f" 2>/dev/null || date -r "$f" +%s 2>/dev/null || echo 0)
+  printf '%s\t%s\t%s\t%s\n' "$t" "$s" "$m" "$f"
+done`
+	result, err := target.client.RunExec(ctx, target.containerID, []string{"sh", "-c", script, "sh", dir}, nil)
 	if err != nil {
 		return nil, err
 	}
-	data, err := io.ReadAll(io.LimitReader(result.Output, 64<<20))
+	data, err := io.ReadAll(io.LimitReader(result.Output, 4<<20))
 	result.Output.Close()
 	if err != nil {
 		return nil, err
@@ -124,27 +137,29 @@ func listContainerDir(ctx context.Context, target *containerFilesTarget, dir str
 		return nil, errContainerFileNotFound
 	}
 	entries := []containerFileEntry{}
-	tr := tar.NewReader(bytes.NewReader(data))
-	for {
-		header, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
+	for _, line := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		if line == "" {
+			continue
 		}
-		if err != nil {
-			return nil, fmt.Errorf("parse container listing: %w", err)
+		parts := strings.SplitN(line, "\t", 4)
+		if len(parts) != 4 {
+			continue
 		}
-		name := strings.TrimPrefix(header.Name, "./")
-		name = strings.TrimSuffix(name, "/")
-		if name == "" || name == "." || strings.Contains(name, "/") {
-			continue // root entry and anything below depth 1; dirs appear themselves
-		}
+		size, _ := strconv.ParseInt(strings.TrimSpace(parts[1]), 10, 64)
+		mtime, _ := strconv.ParseInt(strings.TrimSpace(parts[2]), 10, 64)
 		entries = append(entries, containerFileEntry{
-			Name:       name,
-			Dir:        header.Typeflag == tar.TypeDir,
-			Size:       header.Size,
-			ModifiedAt: header.ModTime.Unix(),
+			Name:       parts[3],
+			Dir:        parts[0] == "dir",
+			Size:       size,
+			ModifiedAt: mtime,
 		})
 	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Dir != entries[j].Dir {
+			return entries[i].Dir
+		}
+		return entries[i].Name < entries[j].Name
+	})
 	return entries, nil
 }
 

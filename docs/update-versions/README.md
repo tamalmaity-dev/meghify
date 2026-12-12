@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.36.1](0.36.1.md) | 2026-12-12 | Fix: Files listing failed on `/` (tar of a real rootfs exits non-zero on proc/sys/dev) — now a portable depth-1 sh/stat scan; database detail page gains a Project → Environment → Database breadcrumb (names enriched in GET /databases/{id}) so databases read as part of their project, which the project page already lists them under |
 | [0.36.0](0.36.0.md) | 2026-12-12 | Feature: database pages gain Terminal (admin WS shell in DB container) and Files sections; applications gain Files — shared container file browser/editor (tar listing, cat read ≤2MiB text-only, tar-upload write, admin-only writes) for the live container filesystem |
 | [0.35.1](0.35.1.md) | 2026-12-12 | UI: database detail page restructured into a sidebar-section layout matching application pages — General (details/credentials/init/access), Metrics, Resource limits, Danger zone; header actions unchanged |
 | [0.35.0](0.35.0.md) | 2026-12-10 | Feature: per-database Metrics (GET /databases/{id}/metrics, shared workload handler + generalized charts) and full Docker resource limits for applications and databases (CPU shares/set, memory reservation, memory+swap, swappiness migration 023; shared ResourceLimitsEditor with Docker-docs tooltips; live apply for apps, live push on DB save) |

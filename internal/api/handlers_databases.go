@@ -419,7 +419,22 @@ func (s *Server) getDatabase(w http.ResponseWriter, r *http.Request) {
 		mapError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, database)
+	// Breadcrumb context: databases live inside Project -> Environment, and
+	// the detail page shows that trail like application pages do.
+	payload := struct {
+		*db.Database
+		ProjectID       string `json:"projectId,omitempty"`
+		ProjectName     string `json:"projectName,omitempty"`
+		EnvironmentName string `json:"environmentName,omitempty"`
+	}{Database: database}
+	if env, err := s.store.Projects.EnvironmentByID(r.Context(), database.EnvironmentID); err == nil && env != nil {
+		payload.EnvironmentName = env.Name
+		payload.ProjectID = env.ProjectID
+		if project, err := s.store.Projects.ProjectByID(r.Context(), env.ProjectID); err == nil && project != nil {
+			payload.ProjectName = project.Name
+		}
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 // getDatabaseCredentials returns the stored login material for the detail
