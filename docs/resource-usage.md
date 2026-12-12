@@ -221,7 +221,10 @@ container immediately with **Apply limits** on the Runtime card, and
 database saves push live best-effort. Compose stacks express the same
 constraints in their YAML (`deploy.resources.limits`) — there is no
 separate per-service editor, and the Resources page's per-container
-table shows their live usage.
+table shows their live usage. Database pages mirror the application
+page layout with a section sidebar — **General · Metrics · Resource
+limits · Danger zone** — so metrics and limits live in their own
+sections instead of one long scroll.
 
 ## ✅ Optimization checklist
 

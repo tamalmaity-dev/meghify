@@ -2,20 +2,25 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
+  Activity,
   ChevronLeft,
   Copy,
   Eye,
   EyeOff,
+  Gauge,
   Minus,
   Play,
   Plus,
   RefreshCw,
   ScrollText,
+  Settings,
+  ShieldAlert,
   Square,
   Trash2,
   TriangleAlert,
 } from "lucide-react";
 import { toast } from "sonner";
+import { cn } from "@/lib/utils";
 import { api, ApiError } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { DatabaseStartupLogsModal } from "@/components/database-startup-logs";
@@ -32,6 +37,15 @@ import type { Database, DatabaseCredentials } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const SECTIONS = [
+  { key: "general", label: "General", icon: Settings },
+  { key: "metrics", label: "Metrics", icon: Activity },
+  { key: "limits", label: "Resource limits", icon: Gauge },
+  { key: "danger", label: "Danger zone", icon: ShieldAlert },
+] as const;
+
+type Section = (typeof SECTIONS)[number]["key"];
 
 interface DbForm {
   name: string;
@@ -75,6 +89,7 @@ export function DatabaseDetailPage() {
   const [showExternal, setShowExternal] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [logsOpen, setLogsOpen] = useState(false);
+  const [section, setSection] = useState<Section>("general");
 
   const db = useQuery({
     queryKey: ["databases", databaseId],
@@ -283,7 +298,35 @@ export function DatabaseDetailPage() {
         </p>
       )}
 
-      <div className="space-y-4">
+      <div className="grid gap-4 lg:grid-cols-[210px_minmax(0,1fr)]">
+        <nav className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
+          {SECTIONS.map((item) => {
+            const Icon = item.icon;
+            const activeTab = section === item.key;
+            return (
+              <button
+                key={item.key}
+                onClick={() => setSection(item.key)}
+                className={cn(
+                  "flex h-8.5 items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] whitespace-nowrap transition-colors cursor-pointer",
+                  activeTab
+                    ? item.key === "danger"
+                      ? "bg-danger/12 font-medium text-danger"
+                      : "bg-brand/12 font-medium text-brand"
+                    : "text-muted hover:bg-recessed hover:text-ink",
+                  item.key === "danger" && !activeTab && "text-danger/80 hover:bg-danger/8 hover:text-danger",
+                )}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="min-w-0 space-y-4">
+          {section === "general" && (
+            <>
         <Card>
           <CardHeader>
             <CardTitle>Database details</CardTitle>
@@ -651,19 +694,24 @@ export function DatabaseDetailPage() {
           </Button>
         </div>
 
-        {db.data && (
-          <>
+            </>
+          )}
+
+          {section === "metrics" && (
             <ContainerMetrics endpoint={`/databases/${databaseId}/metrics`} />
+          )}
+
+          {section === "limits" && (
             <ResourceLimitsEditor
               includePrimaryLimits
               initial={{
-                cpuLimit: db.data.cpuLimit,
-                memoryLimitBytes: db.data.memoryLimitBytes,
-                cpuShares: db.data.cpuShares,
-                cpusetCpus: db.data.cpusetCpus,
-                memoryReservationBytes: db.data.memoryReservationBytes,
-                memorySwapBytes: db.data.memorySwapBytes,
-                swappiness: db.data.swappiness,
+                cpuLimit: database.cpuLimit,
+                memoryLimitBytes: database.memoryLimitBytes,
+                cpuShares: database.cpuShares,
+                cpusetCpus: database.cpusetCpus,
+                memoryReservationBytes: database.memoryReservationBytes,
+                memorySwapBytes: database.memorySwapBytes,
+                swappiness: database.swappiness,
               }}
               note="Saved values are pushed to the running container live (best effort) and apply on every recreate."
               onSave={async (values) => {
@@ -672,9 +720,9 @@ export function DatabaseDetailPage() {
                 await queryClient.invalidateQueries({ queryKey: ["databases", databaseId] });
               }}
             />
-          </>
-        )}
+          )}
 
+          {section === "danger" && (
         <Card className="border-danger/25">
           <CardHeader>
             <CardTitle className="text-danger">Danger zone</CardTitle>
@@ -693,6 +741,8 @@ export function DatabaseDetailPage() {
             </Button>
           </CardContent>
         </Card>
+          )}
+        </div>
       </div>
 
       <DatabaseStartupLogsModal
