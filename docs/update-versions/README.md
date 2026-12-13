@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.39.4](0.39.4.md) | 2026-12-14 | Fix: SeaweedFS deploy restart-looped with "permission denied" reading s3.json — engine configs were copied 0600 root-only while the process runs as non-root `weed`; now 0644 (panel-only config volume). Affected storages recover via Start after updating. Successful deploys now land on the Configure section |
 | [0.39.3](0.39.3.md) | 2026-12-14 | UI parity: SeaweedFS/Garage resource cards now say **Configure →** like database cards — the configure dialog opens first, Deploy happens inside it |
 | [0.39.2](0.39.2.md) | 2026-12-14 | Fix: deploy failed with "no such volume" — the docker not-found check missed lowercase daemon wording (now case-insensitive); SeaweedFS deploys Coolify-style as two healthy services (master `weed server` + `weed admin` UI on its own volume, pinned 4.53, `s3-admin-…` public route), Garage gets a `garage status` healthcheck; Compose resources table + secret-redacted View-compose modal on General, SERVICE_USER_S3/SERVICE_PASSWORD_S3 reveal rows in Configure |
 | [0.39.1](0.39.1.md) | 2026-12-13 | Fix: S3 storage creation failed on the local server (`NOT NULL constraint failed: s3_storages.node_id`) — empty node ID now inserts correctly (regression test); new Configure section on the storage detail page: editable public endpoint host, region, loopback port, force-path-style, auto-set env table + editable extra env vars applied to the engine container (migration 025) |

@@ -220,7 +220,7 @@ func (s *Server) createS3Container(ctx context.Context, st *db.S3Storage, pull b
 	if err != nil {
 		return err
 	}
-	if err := client.CopyFileToContainer(ctx, containerID, s3ConfigDir, configName, []byte(configContent), 0o600); err != nil {
+	if err := client.CopyFileToContainer(ctx, containerID, s3ConfigDir, configName, []byte(configContent), s3ConfigPerm); err != nil {
 		return fmt.Errorf("write engine config: %w", err)
 	}
 	logf("Container " + s3ContainerName(st) + " starting")
@@ -366,7 +366,7 @@ func (s *Server) applyEngineConfig(ctx context.Context, st *db.S3Storage) error 
 		if serr != nil {
 			return serr
 		}
-		return client2.CopyFileToContainer(ctx, existing.ID, s3ConfigDir, configName, []byte(content), 0o600)
+		return client2.CopyFileToContainer(ctx, existing.ID, s3ConfigDir, configName, []byte(content), s3ConfigPerm)
 	}
 	_ = client.StopContainer(ctx, container.ID, 20*time.Second)
 	keys, err := s.s3ActiveKeys(ctx, st)
@@ -381,7 +381,7 @@ func (s *Server) applyEngineConfig(ctx context.Context, st *db.S3Storage) error 
 	if err != nil {
 		return err
 	}
-	if err := client.CopyFileToContainer(ctx, container.ID, s3ConfigDir, configName, []byte(content), 0o600); err != nil {
+	if err := client.CopyFileToContainer(ctx, container.ID, s3ConfigDir, configName, []byte(content), s3ConfigPerm); err != nil {
 		return err
 	}
 	if err := client.StartContainer(ctx, container.ID); err != nil {

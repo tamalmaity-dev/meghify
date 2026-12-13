@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import {
   Activity,
   Ban,
@@ -111,7 +111,10 @@ export function S3StorageDetailPage() {
   const queryClient = useQueryClient();
   const { user } = useSession();
   const isAdmin = user?.role === "admin";
-  const [section, setSection] = useState<Section>("general");
+  const { section: initialSection } = useSearch({ from: "/s3-storages/$storageId" });
+  const [section, setSection] = useState<Section>(() =>
+    SECTIONS.some((s) => s.key === initialSection) ? (initialSection as Section) : "general",
+  );
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [composeOpen, setComposeOpen] = useState(false);
 
@@ -1619,5 +1622,8 @@ function BucketsPanel({ storage, isAdmin }: { storage: S3Storage; isAdmin: boole
 }
 
 export const Route = createFileRoute("/s3-storages/$storageId")({
+  validateSearch: (search: Record<string, unknown>) => ({
+    section: typeof search.section === "string" ? search.section : undefined,
+  }),
   component: S3StorageDetailPage,
 });

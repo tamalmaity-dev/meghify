@@ -93,6 +93,14 @@ func s3HealthCheckShell(url string) *docker.HealthConfig {
 
 const s3ConfigDir = "/etc/meghify-s3"
 
+// s3ConfigPerm is the mode for generated engine config files copied
+// into the config volume. 0600 (root-only) breaks SeaweedFS, whose
+// process runs as the non-root `weed` user and FATALs with
+// "permission denied" reading s3.json — the volume itself is
+// panel-only storage, so group/world-read inside the container is
+// the right trade-off (same as Coolify's bind-mounted config).
+const s3ConfigPerm = 0o644
+
 // s3LoopbackPort deterministically picks the host loopback port the S3
 // API publishes to (panel-side calls on the local server). Multiple
 // storages on one node get different ports; the container also joins

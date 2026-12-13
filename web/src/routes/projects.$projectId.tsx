@@ -583,7 +583,11 @@ export function ProjectDetailPage() {
       await queryClient.invalidateQueries({ queryKey: ["s3-storages"] });
       setS3Form(null);
       toast.success(`${created.name} deployed`);
-      void navigate({ to: "/s3-storages/$storageId", params: { storageId: created.id } });
+      void navigate({
+        to: "/s3-storages/$storageId",
+        params: { storageId: created.id },
+        search: { section: "configure" },
+      });
     },
     onError: (error) => toast.error(errorText(error)),
   });

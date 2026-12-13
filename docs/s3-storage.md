@@ -222,3 +222,7 @@ audited (`s3.storage_create`, `s3.bucket_create`, `s3.key_create`,
   Terminal/Files sections then error gracefully; Runtime logs and
   `garage json-api` exec (which needs no shell) still work.
 - Env overrides: `S3_SEAWEED_IMAGE`, `S3_GARAGE_IMAGE`.
+- Generated config files are copied with mode `0644`: the SeaweedFS
+  process runs as the non-root `weed` user and fatal-exits
+  (`permission denied` reading `s3.json`) if the file is `0600`
+  root-only. The config volume itself is panel-only storage.
