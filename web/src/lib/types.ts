@@ -292,6 +292,8 @@ export interface S3Storage {
   endpointHost?: string;
   region?: string;
   loopbackPort?: number;
+  forcePathStyle: boolean;
+  extraEnv?: S3EnvVar[];
   lastOperationLog?: string;
   lastOperationAt?: string;
   cpuLimit: number;
@@ -313,6 +315,11 @@ export interface S3Storage {
   enginePort?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface S3EnvVar {
+  key: string;
+  value: string;
 }
 
 export interface S3Bucket {

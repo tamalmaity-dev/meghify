@@ -32,7 +32,9 @@ multi-node clusters). **Deploy** opens a one-click dialog (name +
 server); the storage deploys immediately and lands on its detail
 page. The detail page mirrors database pages section for section:
 **General** (name, engine, endpoints, public host) · **Terminal** ·
-**Files** · **Buckets & keys** · **Persistent storage** (volumes) ·
+**Files** · **Configure** (public endpoint host, region, loopback
+port, force-path-style, auto-set env vars table and editable extra
+env vars for the container) · **Buckets & keys** · **Persistent storage** (volumes) ·
 **Deployment logs** · **Runtime logs** · **Metrics** · **Resource
 limits** · **Danger zone**, with Start/Stop/Restart in the header.
 Engine choice is fixed at creation (like a database image); moving

@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -18,9 +19,28 @@ type ObjectStorageRepo struct {
 
 const s3StorageColumns = `id, environment_id, node_id, name, engine, image, status,
 	description, endpoint_host, region, admin_access_key, admin_secret_enc,
-	loopback_port, last_operation_log, last_operation_at, cpu_limit,
+	loopback_port, force_path_style, extra_env, last_operation_log, last_operation_at, cpu_limit,
 	memory_limit_bytes, cpu_shares, cpuset_cpus, memory_reservation_bytes,
 	memory_swap_bytes, swappiness, created_at, updated_at`
+
+func marshalS3ExtraEnv(vars []S3EnvVar) string {
+	if len(vars) == 0 {
+		return "[]"
+	}
+	raw, err := json.Marshal(vars)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+func unmarshalS3ExtraEnv(raw string) []S3EnvVar {
+	var vars []S3EnvVar
+	if raw == "" || json.Unmarshal([]byte(raw), &vars) != nil {
+		return []S3EnvVar{}
+	}
+	return vars
+}
 
 func (r *ObjectStorageRepo) CreateS3Storage(ctx context.Context, s *S3Storage) error {
 	now := Text(time.Now().UTC())
@@ -30,10 +50,11 @@ func (r *ObjectStorageRepo) CreateS3Storage(ctx context.Context, s *S3Storage) e
 	}
 	if _, err := r.db.ExecContext(ctx,
 		`INSERT INTO s3_storages (`+s3StorageColumns+`)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.ID, s.EnvironmentID, NullString(s.NodeID), s.Name, s.Engine, s.Image, s.Status,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.ID, s.EnvironmentID, s.NodeID, s.Name, s.Engine, s.Image, s.Status,
 		s.Description, s.EndpointHost, s.Region, s.AdminAccessKey, s.AdminSecretEnc,
-		s.LoopbackPort, s.LastOperationLog, lastOp, s.CPULimit, s.MemoryLimitBytes,
+		s.LoopbackPort, boolToInt(s.ForcePathStyle), marshalS3ExtraEnv(s.ExtraEnv),
+		s.LastOperationLog, lastOp, s.CPULimit, s.MemoryLimitBytes,
 		s.CPUShares, s.CpusetCpus, s.MemoryReservationBytes, s.MemorySwapBytes,
 		s.Swappiness, now, now); err != nil {
 		return fmt.Errorf("insert s3 storage: %w", err)
@@ -45,9 +66,12 @@ func (r *ObjectStorageRepo) CreateS3Storage(ctx context.Context, s *S3Storage) e
 func scanS3Storage(scanner interface{ Scan(...any) error }) (*S3Storage, error) {
 	var s S3Storage
 	var nodeID, createdAt, updatedAt, lastOpAt sql.NullString
+	var forcePathStyle int64
+	var extraEnv string
 	err := scanner.Scan(&s.ID, &s.EnvironmentID, &nodeID, &s.Name, &s.Engine, &s.Image,
 		&s.Status, &s.Description, &s.EndpointHost, &s.Region, &s.AdminAccessKey,
-		&s.AdminSecretEnc, &s.LoopbackPort, &s.LastOperationLog, &lastOpAt, &s.CPULimit,
+		&s.AdminSecretEnc, &s.LoopbackPort, &forcePathStyle, &extraEnv,
+		&s.LastOperationLog, &lastOpAt, &s.CPULimit,
 		&s.MemoryLimitBytes, &s.CPUShares, &s.CpusetCpus, &s.MemoryReservationBytes,
 		&s.MemorySwapBytes, &s.Swappiness, &createdAt, &updatedAt)
 	switch {
@@ -57,6 +81,8 @@ func scanS3Storage(scanner interface{ Scan(...any) error }) (*S3Storage, error) 
 		return nil, err
 	}
 	s.NodeID = nullString(nodeID)
+	s.ForcePathStyle = forcePathStyle != 0
+	s.ExtraEnv = unmarshalS3ExtraEnv(extraEnv)
 	if lastOpAt.Valid {
 		at := Parse(nullString(lastOpAt))
 		s.LastOperationAt = &at
@@ -114,17 +140,21 @@ func (r *ObjectStorageRepo) S3StoragesByEnvironment(ctx context.Context, envID s
 }
 
 // UpdateS3Storage writes the editable fields (name, description, public
-// endpoint host and resource constraints). Engine, environment and node
-// are immutable after creation.
+// endpoint host, region, loopback port, force-path-style, extra env and
+// resource constraints). Engine, environment and node are immutable
+// after creation.
 func (r *ObjectStorageRepo) UpdateS3Storage(ctx context.Context, s *S3Storage) error {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE s3_storages
-		    SET name = ?, description = ?, endpoint_host = ?,
+		    SET name = ?, description = ?, endpoint_host = ?, region = ?,
+		        loopback_port = ?, force_path_style = ?, extra_env = ?,
 		        cpu_limit = ?, memory_limit_bytes = ?, cpu_shares = ?,
 		        cpuset_cpus = ?, memory_reservation_bytes = ?,
 		        memory_swap_bytes = ?, swappiness = ?, updated_at = ?
 		  WHERE id = ?`,
-		s.Name, s.Description, s.EndpointHost, s.CPULimit, s.MemoryLimitBytes,
+		s.Name, s.Description, s.EndpointHost, s.Region, s.LoopbackPort,
+		boolToInt(s.ForcePathStyle), marshalS3ExtraEnv(s.ExtraEnv),
+		s.CPULimit, s.MemoryLimitBytes,
 		s.CPUShares, s.CpusetCpus, s.MemoryReservationBytes, s.MemorySwapBytes,
 		s.Swappiness, Text(time.Now().UTC()), s.ID)
 	if err != nil {

@@ -15,6 +15,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -226,10 +228,12 @@ func (s *Server) s3BucketNames(ctx context.Context, st *db.S3Storage) (map[strin
 	return names, nil
 }
 
-// applySeaweedKeys rewrites s3.json from DB state and restarts the
-// engine container so the running gateway picks up the new identities.
-// Called after every SeaweedFS key/bucket change.
-func (s *Server) applySeaweedKeys(ctx context.Context, st *db.S3Storage) error {
+// applyEngineConfig rewrites the generated engine config from DB state
+// and restarts the engine container so it picks the file up (SeaweedFS
+// identities, Garage region/public endpoint). Called after SeaweedFS
+// key/bucket changes and Garage configure changes. A stopped container
+// just gets the new file copied for its next start.
+func (s *Server) applyEngineConfig(ctx context.Context, st *db.S3Storage) error {
 	client, container, err := s.s3RunningContainer(ctx, st)
 	if err != nil {
 		// Container exists but stopped: just rewrite its config file;
@@ -346,16 +350,17 @@ func (s *Server) createS3Storage(w http.ResponseWriter, r *http.Request) {
 		name = req.Engine + "-storage"
 	}
 	st := &db.S3Storage{
-		ID:            db.NewID(),
-		EnvironmentID: req.EnvironmentID,
-		NodeID:        req.NodeID,
-		Name:          name,
-		Engine:        req.Engine,
-		Image:         s3EngineImage(req.Engine),
-		Status:        db.StatusDeploying,
-		Description:   strings.TrimSpace(req.Description),
-		Region:        s3DefaultRegion(req.Engine),
-		Swappiness:    -1,
+		ID:             db.NewID(),
+		EnvironmentID:  req.EnvironmentID,
+		NodeID:         req.NodeID,
+		Name:           name,
+		Engine:         req.Engine,
+		Image:          s3EngineImage(req.Engine),
+		Status:         db.StatusDeploying,
+		Description:    strings.TrimSpace(req.Description),
+		Region:         s3DefaultRegion(req.Engine),
+		ForcePathStyle: true,
+		Swappiness:     -1,
 	}
 	st.LoopbackPort = s3LoopbackPort(st.ID)
 	st.EndpointHost = s.s3DefaultEndpointHost(ctx, name)
@@ -410,17 +415,62 @@ func (s *Server) createS3Storage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, s.s3Payload(ctx, st))
 }
 
+var s3RegionPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+var s3EnvKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+// cleanS3ExtraEnv validates operator env vars for the engine container:
+// shell-style keys, no duplicates, never the reserved Garage config key.
+func cleanS3ExtraEnv(vars []db.S3EnvVar) ([]db.S3EnvVar, error) {
+	out := []db.S3EnvVar{}
+	seen := map[string]bool{}
+	for _, v := range vars {
+		key := strings.TrimSpace(v.Key)
+		if key == "" && v.Value == "" {
+			continue
+		}
+		if !s3EnvKeyPattern.MatchString(key) {
+			return nil, fmt.Errorf("invalid env var name %q", v.Key)
+		}
+		if key == "GARAGE_CONFIG_FILE" {
+			return nil, fmt.Errorf("GARAGE_CONFIG_FILE is managed by Meghify and cannot be overridden")
+		}
+		if seen[key] {
+			return nil, fmt.Errorf("duplicate env var %q", key)
+		}
+		seen[key] = true
+		out = append(out, db.S3EnvVar{Key: key, Value: v.Value})
+	}
+	return out, nil
+}
+
+func s3EnvEqual(a, b []db.S3EnvVar) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 type updateS3StorageRequest struct {
-	Name              *string  `json:"name"`
-	Description       *string  `json:"description"`
-	EndpointHost      *string  `json:"endpointHost"`
-	CPULimit          *float64 `json:"cpuLimit"`
-	MemoryLimitBytes  *int64   `json:"memoryLimitBytes"`
-	CPUShares         *int64   `json:"cpuShares"`
-	CpusetCpus        *string  `json:"cpusetCpus"`
-	MemoryReservation *int64   `json:"memoryReservationBytes"`
-	MemorySwap        *int64   `json:"memorySwapBytes"`
-	Swappiness        *int64   `json:"swappiness"`
+	Name              *string        `json:"name"`
+	Description       *string        `json:"description"`
+	EndpointHost      *string        `json:"endpointHost"`
+	Region            *string        `json:"region"`
+	LoopbackPort      *int           `json:"loopbackPort"`
+	ForcePathStyle    *bool          `json:"forcePathStyle"`
+	ExtraEnv          *[]db.S3EnvVar `json:"extraEnv"`
+	CPULimit          *float64       `json:"cpuLimit"`
+	MemoryLimitBytes  *int64         `json:"memoryLimitBytes"`
+	CPUShares         *int64         `json:"cpuShares"`
+	CpusetCpus        *string        `json:"cpusetCpus"`
+	MemoryReservation *int64         `json:"memoryReservationBytes"`
+	MemorySwap        *int64         `json:"memorySwapBytes"`
+	Swappiness        *int64         `json:"swappiness"`
 }
 
 func (s *Server) updateS3Storage(w http.ResponseWriter, r *http.Request) {
@@ -436,6 +486,48 @@ func (s *Server) updateS3Storage(w http.ResponseWriter, r *http.Request) {
 	}
 	endpointChanged := false
 	limitsChanged := false
+	regionChanged := false
+	portChanged := false
+	envChanged := false
+	if req.Region != nil {
+		region := strings.ToLower(strings.TrimSpace(*req.Region))
+		if region != "" && !s3RegionPattern.MatchString(region) {
+			writeError(w, http.StatusBadRequest, "region may contain lowercase letters, digits and hyphens only")
+			return
+		}
+		if region != "" && region != st.Region {
+			st.Region = region
+			regionChanged = true
+		}
+	}
+	if req.LoopbackPort != nil {
+		port := *req.LoopbackPort
+		if port == 0 {
+			port = s3LoopbackPort(st.ID)
+		}
+		if port < 1024 || port > 65535 {
+			writeError(w, http.StatusBadRequest, "loopback port must be between 1024 and 65535")
+			return
+		}
+		if port != st.LoopbackPort {
+			st.LoopbackPort = port
+			portChanged = true
+		}
+	}
+	if req.ForcePathStyle != nil {
+		st.ForcePathStyle = *req.ForcePathStyle
+	}
+	if req.ExtraEnv != nil {
+		cleaned, err := cleanS3ExtraEnv(*req.ExtraEnv)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if !s3EnvEqual(cleaned, st.ExtraEnv) {
+			st.ExtraEnv = cleaned
+			envChanged = true
+		}
+	}
 	if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
 		st.Name = strings.TrimSpace(*req.Name)
 	}
@@ -480,6 +572,46 @@ func (s *Server) updateS3Storage(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.ObjectStorage.UpdateS3Storage(ctx, st); err != nil {
 		mapError(w, err)
 		return
+	}
+	// Configuration application: port mappings and container env are
+	// create-time facts (recreate), Garage's region/public endpoint live
+	// in garage.toml (config restart). A stopped storage just records
+	// the values and applies them at its next start/recreate.
+	if portChanged || envChanged || ((regionChanged || endpointChanged) && st.Engine == db.S3EngineGarage) {
+		if client, cerr := s.clientForNode(ctx, st.NodeID); cerr == nil && client != nil {
+			if existing, cerr := client.ContainerByName(ctx, s3ContainerName(st)); cerr == nil && existing != nil {
+				log := &s3OpLog{}
+				log.add("Applying configuration changes.")
+				var applyErr error
+				switch {
+				case (portChanged || envChanged) && existing.State == "running":
+					applyErr = s.createS3Container(ctx, st, false, log.add)
+				case existing.State == "running":
+					applyErr = s.applyEngineConfig(ctx, st)
+					if applyErr == nil {
+						log.add("Configuration applied (engine restarted).")
+					}
+				default:
+					// Stopped: copy the fresh config in for the next start.
+					applyErr = s.applyEngineConfig(ctx, st)
+					if applyErr == nil {
+						log.add("Configuration saved; it applies on the next start.")
+					}
+				}
+				if applyErr != nil {
+					log.add("Failed: " + applyErr.Error())
+					log.save(ctx, s.store, st.ID)
+					_ = s.store.ObjectStorage.PatchS3StorageStatus(ctx, st.ID, db.StatusError)
+					writeError(w, http.StatusInternalServerError, "configuration saved but applying it failed: "+applyErr.Error())
+					return
+				}
+				if existing.State == "running" {
+					_ = s.store.ObjectStorage.PatchS3StorageStatus(ctx, st.ID, db.StatusRunning)
+					st.Status = db.StatusRunning
+				}
+				log.save(ctx, s.store, st.ID)
+			}
+		}
 	}
 	if endpointChanged {
 		s.s3SyncRoutes(ctx, st)
@@ -581,11 +713,11 @@ func (s *Server) s3StorageAction(w http.ResponseWriter, r *http.Request, action 
 			// Refresh the generated config from DB state (revoked keys
 			// must not survive a restart) before starting.
 			if st.Engine == db.S3EngineSeaweedFS {
-				if err := s.applySeaweedKeys(ctx, st); err != nil {
+				if err := s.applyEngineConfig(ctx, st); err != nil {
 					fail(err)
 					return
 				}
-				// applySeaweedKeys may have started it already.
+				// applyEngineConfig may have started it already.
 				if fresh, err := client.ContainerByName(ctx, s3ContainerName(st)); err == nil && fresh != nil && fresh.State == "running" {
 					_ = s.store.ObjectStorage.PatchS3StorageStatus(ctx, st.ID, db.StatusRunning)
 					st.Status = db.StatusRunning
@@ -861,7 +993,7 @@ func (s *Server) deleteS3Bucket(w http.ResponseWriter, r *http.Request) {
 	}
 	if running && st.Engine == db.S3EngineSeaweedFS {
 		// Drop the bucket's identities from the generated config.
-		_ = s.applySeaweedKeys(ctx, st)
+		_ = s.applyEngineConfig(ctx, st)
 	}
 	s.audit(ctx, r, "s3.bucket_delete", "s3_bucket", bucket.ID, map[string]any{"bucket": bucket.Name, "force": force})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -971,7 +1103,7 @@ func (s *Server) createS3Key(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st.Engine == db.S3EngineSeaweedFS {
-		if err := s.applySeaweedKeys(ctx, st); err != nil {
+		if err := s.applyEngineConfig(ctx, st); err != nil {
 			_ = s.store.ObjectStorage.RevokeS3AccessKey(ctx, key.ID)
 			writeError(w, http.StatusInternalServerError, "key created in the panel but the engine failed to apply it: "+err.Error())
 			return
@@ -1028,7 +1160,7 @@ func (s *Server) revokeS3Key(w http.ResponseWriter, r *http.Request) {
 			mapError(w, err)
 			return
 		}
-		_ = s.applySeaweedKeys(ctx, st)
+		_ = s.applyEngineConfig(ctx, st)
 	}
 	s.audit(ctx, r, "s3.key_revoke", "s3_access_key", key.ID, map[string]any{"bucket": bucket.Name})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -1125,7 +1257,7 @@ func (s *Server) attachS3Key(w http.ResponseWriter, r *http.Request) {
 		{"S3_REGION", st.Region, false},
 		{"AWS_ACCESS_KEY_ID", key.AccessKeyID, false},
 		{"AWS_SECRET_ACCESS_KEY", secret, true},
-		{"S3_FORCE_PATH_STYLE", "true", false},
+		{"S3_FORCE_PATH_STYLE", strconv.FormatBool(st.ForcePathStyle), false},
 	}
 	names := make([]string, 0, len(vars))
 	for _, v := range vars {

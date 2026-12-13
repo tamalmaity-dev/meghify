@@ -311,6 +311,13 @@ const (
 	S3EngineGarage    = "garage"
 )
 
+// S3EnvVar is one operator-defined environment variable applied to the
+// engine container (Configure page). Stored as a JSON array.
+type S3EnvVar struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+}
+
 // S3Storage is a provisioned S3-compatible engine container (SeaweedFS or
 // Garage) inside an environment. AdminSecretEnc holds the sealed panel
 // admin credential for engine operations and is never serialized.
@@ -329,9 +336,13 @@ type S3Storage struct {
 	Region       string `json:"region,omitempty"`
 	// LoopbackPort is the host loopback port the S3 API publishes to for
 	// panel-side calls on the local server (0 = not published).
-	LoopbackPort   int    `json:"loopbackPort,omitempty"`
-	AdminAccessKey string `json:"-"`
-	AdminSecretEnc string `json:"-"`
+	LoopbackPort int `json:"loopbackPort,omitempty"`
+	// ForcePathStyle is the S3_FORCE_PATH_STYLE value written by Attach.
+	ForcePathStyle bool `json:"forcePathStyle"`
+	// ExtraEnv holds operator-defined env vars applied to the container.
+	ExtraEnv       []S3EnvVar `json:"extraEnv,omitempty"`
+	AdminAccessKey string     `json:"-"`
+	AdminSecretEnc string     `json:"-"`
 	// LastOperationLog is the captured provisioning/lifecycle log shown
 	// by the Deployment logs section.
 	LastOperationLog string     `json:"lastOperationLog,omitempty"`

@@ -272,6 +272,11 @@ func (s *Server) s3EngineSpec(st *db.S3Storage, keys []db.S3AccessKey, bucketNam
 		content := garageConfigTOML(st.AdminAccessKey, adminToken, st.Region, st.EndpointHost)
 		spec.Cmd = []string{"server", "--single-node"}
 		spec.Env = []string{"GARAGE_CONFIG_FILE=" + s3ConfigDir + "/garage.toml"}
+		for _, extra := range st.ExtraEnv {
+			if extra.Key != "" {
+				spec.Env = append(spec.Env, extra.Key+"="+extra.Value)
+			}
+		}
 		return spec, "garage.toml", content, nil
 	default: // seaweedfs
 		adminSecret, err := s.auth.Open(st.AdminSecretEnc)
@@ -291,6 +296,11 @@ func (s *Server) s3EngineSpec(st *db.S3Storage, keys []db.S3AccessKey, bucketNam
 			return spec, "", "", err
 		}
 		spec.Cmd = []string{"server", "-dir=/data", "-s3", "-s3.config=" + s3ConfigDir + "/s3.json"}
+		for _, extra := range st.ExtraEnv {
+			if extra.Key != "" {
+				spec.Env = append(spec.Env, extra.Key+"="+extra.Value)
+			}
+		}
 		return spec, "s3.json", string(content), nil
 	}
 }
