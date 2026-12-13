@@ -13,6 +13,11 @@ import (
 // so the proxy can route to any app regardless of its private network.
 const proxyNetwork = "meghify"
 
+// ProxyNetwork is the shared app/proxy network name, exported for other
+// panel-managed containers that must be reachable from applications
+// (S3 storage engines join it for their internal endpoint).
+const ProxyNetwork = proxyNetwork
+
 // ensureProxy makes sure a Traefik reverse proxy runs on the target engine and
 // on the shared network. Docker-compose installs ship one already; hosts
 // without it (systemd installs) get it created on the first deployment that

@@ -239,7 +239,7 @@ Full details live in the docs folder:
 | [docs/deployments.md](docs/deployments.md) | the build pipeline, the isolated build sandbox, build packs, deployment history and logs |
 | [docs/railpack.md](docs/railpack.md) | Railpack builds: deploy walkthrough, builder lifecycle, command overrides, railpack.json, SPA detection, variables, troubleshooting |
 | [docs/resource-usage.md](docs/resource-usage.md) | RAM/CPU/storage: per-component usage, auto-limit tables by node size, dashboard measurement, optimization checklist |
-| [docs/s3-storage.md](docs/s3-storage.md) | S3-compatible object storage (design): SeaweedFS/Garage engines per server, buckets per project+environment, scoped access keys, attach-to-app env injection |
+| [docs/s3-storage.md](docs/s3-storage.md) | S3-compatible object storage: SeaweedFS/Garage resources like databases, buckets per project+environment, scoped access keys, attach-to-app env injection, limits |
 | [docs/concepts.md](docs/concepts.md) | Core concepts: projects, environments, applications, images vs containers, volumes, lifecycle and glossary |
 | [docs/malware-removal.md](docs/malware-removal.md) | host malware scan, quarantine-first removal, the automatic-removal policy and its safety guards |
 | [docs/resource-guard.md](docs/resource-guard.md) | resource protection: sustained detection windows, throttle→stop escalation, leak projection, host emergencies and workload coverage |

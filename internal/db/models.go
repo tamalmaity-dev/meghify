@@ -304,6 +304,79 @@ type Database struct {
 	UpdatedAt              time.Time `json:"updatedAt"`
 }
 
+// S3 storage engines selectable at creation (one-click resources like
+// databases, living in a project environment).
+const (
+	S3EngineSeaweedFS = "seaweedfs"
+	S3EngineGarage    = "garage"
+)
+
+// S3Storage is a provisioned S3-compatible engine container (SeaweedFS or
+// Garage) inside an environment. AdminSecretEnc holds the sealed panel
+// admin credential for engine operations and is never serialized.
+type S3Storage struct {
+	ID            string `json:"id"`
+	EnvironmentID string `json:"environmentId"`
+	NodeID        string `json:"nodeId,omitempty"`
+	Name          string `json:"name"`
+	Engine        string `json:"engine"`
+	Image         string `json:"image,omitempty"`
+	Status        string `json:"status"`
+	Description   string `json:"description,omitempty"`
+	// EndpointHost is the public hostname routed through the proxy
+	// (e.g. s3-files.panelfield.example.com); empty means no public route.
+	EndpointHost string `json:"endpointHost,omitempty"`
+	Region       string `json:"region,omitempty"`
+	// LoopbackPort is the host loopback port the S3 API publishes to for
+	// panel-side calls on the local server (0 = not published).
+	LoopbackPort   int    `json:"loopbackPort,omitempty"`
+	AdminAccessKey string `json:"-"`
+	AdminSecretEnc string `json:"-"`
+	// LastOperationLog is the captured provisioning/lifecycle log shown
+	// by the Deployment logs section.
+	LastOperationLog string     `json:"lastOperationLog,omitempty"`
+	LastOperationAt  *time.Time `json:"lastOperationAt,omitempty"`
+	// Resource constraints (Resource limits section); zero/empty (and
+	// Swappiness -1) means the engine default.
+	CPULimit               float64   `json:"cpuLimit"`
+	MemoryLimitBytes       int64     `json:"memoryLimitBytes"`
+	CPUShares              int64     `json:"cpuShares"`
+	CpusetCpus             string    `json:"cpusetCpus"`
+	MemoryReservationBytes int64     `json:"memoryReservationBytes"`
+	MemorySwapBytes        int64     `json:"memorySwapBytes"`
+	Swappiness             int64     `json:"swappiness"`
+	CreatedAt              time.Time `json:"createdAt"`
+	UpdatedAt              time.Time `json:"updatedAt"`
+}
+
+// S3Bucket is one bucket on an S3Storage, scoped to a project+environment.
+type S3Bucket struct {
+	ID             string    `json:"id"`
+	StorageID      string    `json:"storageId"`
+	ProjectID      string    `json:"projectId"`
+	EnvironmentID  string    `json:"environmentId"`
+	Name           string    `json:"name"`
+	EngineBucketID string    `json:"engineBucketId,omitempty"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+// S3AccessKey is a scoped credential for one bucket. SecretEnc is sealed
+// and never serialized; the secret is returned only by the create and
+// admin-reveal endpoints.
+type S3AccessKey struct {
+	ID            string     `json:"id"`
+	BucketID      string     `json:"bucketId"`
+	ApplicationID string     `json:"applicationId,omitempty"`
+	Name          string     `json:"name"`
+	AccessKeyID   string     `json:"accessKeyId"`
+	SecretEnc     string     `json:"-"`
+	CanRead       bool       `json:"canRead"`
+	CanWrite      bool       `json:"canWrite"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	RevokedAt     *time.Time `json:"revokedAt,omitempty"`
+}
+
 // Database operation actions and states.
 const (
 	DBOpCreate   = "create"

@@ -280,6 +280,67 @@ export interface Database {
   updatedAt: string;
 }
 
+export interface S3Storage {
+  id: string;
+  environmentId: string;
+  nodeId?: string;
+  name: string;
+  engine: string;
+  image?: string;
+  status: string;
+  description?: string;
+  endpointHost?: string;
+  region?: string;
+  loopbackPort?: number;
+  lastOperationLog?: string;
+  lastOperationAt?: string;
+  cpuLimit: number;
+  memoryLimitBytes: number;
+  cpuShares: number;
+  cpusetCpus: string;
+  memoryReservationBytes: number;
+  memorySwapBytes: number;
+  swappiness: number;
+  /** Breadcrumb + computed endpoint context, enriched server-side. */
+  projectId?: string;
+  projectName?: string;
+  environmentName?: string;
+  containerName?: string;
+  dataVolume?: string;
+  configVolume?: string;
+  internalEndpoint?: string;
+  publicEndpoint?: string;
+  enginePort?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface S3Bucket {
+  id: string;
+  storageId: string;
+  projectId: string;
+  environmentId: string;
+  name: string;
+  engineBucketId?: string;
+  bytes?: number;
+  objects?: number;
+  keyCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface S3AccessKey {
+  id: string;
+  bucketId: string;
+  applicationId?: string;
+  name: string;
+  accessKeyId: string;
+  canRead: boolean;
+  canWrite: boolean;
+  createdAt: string;
+  revokedAt?: string;
+}
+
 export interface Service {
   id: string;
   environmentId: string;

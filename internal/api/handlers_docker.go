@@ -28,7 +28,11 @@ import (
 // groups these as protected system images, and the removal endpoint
 // refuses them server-side.
 func dockerSystemImageRefs(cfg *config.Config) map[string]bool {
-	refs := map[string]bool{terminalHelperImage: true}
+	refs := map[string]bool{
+		terminalHelperImage:                 true,
+		s3EngineImage(db.S3EngineSeaweedFS): true,
+		s3EngineImage(db.S3EngineGarage):    true,
+	}
 	if cfg != nil {
 		for _, ref := range []string{cfg.BuildSandboxImage, cfg.ProxyImage, cfg.EffectiveHelperImage()} {
 			if ref != "" {

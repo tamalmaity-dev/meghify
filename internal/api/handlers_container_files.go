@@ -87,6 +87,14 @@ func (s *Server) containerFilesTargetFor(w http.ResponseWriter, r *http.Request,
 		}
 		client, err = s.clientForNode(ctx, database.NodeID)
 		containerName = databaseContainerName(database)
+	case "s3storage":
+		storage, err := s.store.ObjectStorage.S3StorageByID(ctx, id)
+		if err != nil {
+			mapError(w, err)
+			return nil, false
+		}
+		client, err = s.clientForNode(ctx, storage.NodeID)
+		containerName = s3ContainerName(storage)
 	default:
 		writeError(w, http.StatusBadRequest, "unknown workload kind")
 		return nil, false

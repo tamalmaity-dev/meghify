@@ -11,6 +11,7 @@ import {
   FileText,
   GitBranch,
   Github,
+  HardDrive,
   Layers,
   Package,
   Plus,
@@ -42,11 +43,31 @@ import type {
   GitHubRepositoryList,
   Node,
   Project,
+  S3Storage,
 } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
 
 type SourceKind = "git" | "github" | "dockerfile" | "compose" | "image";
-type Category = "all" | "applications" | "databases";
+type Category = "all" | "applications" | "databases" | "storage";
+
+const S3_ENGINE_CARDS = [
+  {
+    engine: "seaweedfs",
+    title: "SeaweedFS",
+    description:
+      "S3-compatible object storage for a single server — buckets, scoped access keys and versioning, managed in one click.",
+    monogram: "Sw",
+    iconClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
+  },
+  {
+    engine: "garage",
+    title: "Garage",
+    description:
+      "Lightweight S3 storage that scales to multi-server clusters later — same buckets and keys, one-click deploy.",
+    monogram: "Gr",
+    iconClass: "bg-sky-500/15 text-sky-600 dark:text-sky-300",
+  },
+];
 
 interface SourceCard {
   kind: SourceKind;
@@ -410,6 +431,13 @@ export function ProjectDetailPage() {
     queryKey: ["databases"],
     queryFn: () => api.get<Database[]>("/databases"),
   });
+  const s3Storages = useQuery({
+    queryKey: ["s3-storages"],
+    queryFn: () => api.get<S3Storage[]>("/s3-storages"),
+  });
+  const [s3Form, setS3Form] = useState<{ engine: string; name: string; nodeId: string } | null>(
+    null,
+  );
   const environments = useQuery({
     queryKey: ["environments", projectId],
     queryFn: () => api.get<{ id: string; name: string }[]>(`/projects/${projectId}/environments`),
@@ -441,6 +469,7 @@ export function ProjectDetailPage() {
   const environmentId = envId || environments.data?.[0]?.id || "";
   const appList = (apps.data ?? []).filter((app) => app.environmentId === environmentId);
   const dbList = (databases.data ?? []).filter((db) => db.environmentId === environmentId);
+  const s3List = (s3Storages.data ?? []).filter((s) => s.environmentId === environmentId);
   const installationsFor = (appId: string) =>
     (githubInstallations.data ?? []).filter((installation) => installation.githubAppId === appId);
 
@@ -546,6 +575,19 @@ export function ProjectDetailPage() {
   });
 
   const navigate = useNavigate();
+
+  const createS3Storage = useMutation({
+    mutationFn: (payload: { environmentId: string; name: string; engine: string; nodeId: string }) =>
+      api.post<S3Storage>(`/projects/${projectId}/s3-storages`, payload),
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ["s3-storages"] });
+      setS3Form(null);
+      toast.success(`${created.name} deployed`);
+      void navigate({ to: "/s3-storages/$storageId", params: { storageId: created.id } });
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
+
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirmDeleteName, setConfirmDeleteName] = useState("");
 
@@ -641,6 +683,14 @@ export function ProjectDetailPage() {
   );
   const filteredDatabases = useMemo(
     () => DATABASE_CARDS.filter((card) => matches(card.title, card.description)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [query],
+  );
+  const filteredS3Engines = useMemo(
+    () =>
+      S3_ENGINE_CARDS.filter((card) =>
+        matches(card.title, `${card.description} S3 object storage buckets files`),
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [query],
   );
@@ -802,6 +852,59 @@ export function ProjectDetailPage() {
                         <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
                           {db.image || `${db.kind} ${db.version}`}
                           {db.publicPort ? ` Â· port ${db.publicPort}` : ""}
+                        </span>
+                      </span>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="mt-4">
+            <CardHeader>
+              <CardTitle>Object storage</CardTitle>
+              <span className="text-[11px] text-faint">
+                {s3List.length === 1 ? "1 storage" : `${s3List.length} storages`}
+              </span>
+            </CardHeader>
+            <CardContent className={s3List.length === 0 ? "p-0" : "p-3 pt-3"}>
+              {s3List.length === 0 ? (
+                <p className="px-4 py-6 text-center text-[12px] text-muted">
+                  {isAdmin ? (
+                    <>
+                      No S3 storage yet -{" "}
+                      <button className="font-medium text-brand hover:underline" onClick={() => setView("choose")}>
+                        add a resource
+                      </button>
+                      .
+                    </>
+                  ) : (
+                    "No S3 storage yet. An administrator can add one."
+                  )}
+                </p>
+              ) : (
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {s3List.map((storage) => (
+                    <Link
+                      key={storage.id}
+                      to="/s3-storages/$storageId"
+                      params={{ storageId: storage.id }}
+                      className="group flex items-center gap-3 rounded-lg border border-line/70 bg-recessed/40 px-3.5 py-3 transition-colors hover:border-brand/45"
+                    >
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                        <HardDrive className="h-4 w-4" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-2">
+                          <span className="truncate text-[13px] font-semibold text-ink group-hover:text-brand">
+                            {storage.name}
+                          </span>
+                          <StatusBadge status={storage.status} />
+                        </span>
+                        <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
+                          {storage.engine === "garage" ? "Garage" : "SeaweedFS"} · S3 object storage
                         </span>
                       </span>
                       <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
@@ -1635,6 +1738,7 @@ export function ProjectDetailPage() {
               <option value="all">All categories</option>
               <option value="applications">Applications</option>
               <option value="databases">Databases</option>
+              <option value="storage">Object storage (S3)</option>
             </Select>
           </div>
 
@@ -1747,8 +1851,130 @@ export function ProjectDetailPage() {
               </CardContent>
             </Card>
           )}
+
+          {category !== "applications" && category !== "databases" && filteredS3Engines.length > 0 && (
+            <Card className="mt-4">
+              <CardHeader>
+                <CardTitle>Object storage (S3)</CardTitle>
+                <span className="text-[11px] text-faint">
+                  One-click S3 buckets for uploads and files in this environment
+                </span>
+              </CardHeader>
+              <CardContent>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {filteredS3Engines.map((card) => (
+                    <div
+                      key={card.engine}
+                      className="flex flex-col rounded-xl border border-line/70 bg-recessed/35 p-3.5 transition-colors hover:border-brand/45"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[12px] font-bold ${card.iconClass}`}
+                        >
+                          {card.monogram}
+                        </span>
+                        <div className="truncate text-[13px] font-semibold text-ink">
+                          {card.title}
+                        </div>
+                      </div>
+                      <p className="mt-3 flex-1 text-[11.5px] leading-relaxed text-muted">
+                        {card.description}
+                      </p>
+                      <div className="mt-3 flex items-center justify-between border-t border-line/45 pt-3">
+                        <span className="flex items-center gap-2 text-faint">
+                          <HardDrive className="h-3.5 w-3.5" />
+                          <FileText className="h-3.5 w-3.5" />
+                        </span>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() =>
+                            setS3Form({ engine: card.engine, name: `${card.engine}-storage`, nodeId: "" })
+                          }
+                          title={environmentId === "" ? "No environment available yet" : undefined}
+                        >
+                          Deploy
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
         </>
       )}
+
+      <Modal
+        open={s3Form !== null}
+        onClose={() => setS3Form(null)}
+        title={s3Form?.engine === "garage" ? "Deploy Garage S3 storage" : "Deploy SeaweedFS S3 storage"}
+        description="One-click managed S3-compatible storage in this environment. Pick a name and server — buckets and access keys come next on its detail page."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setS3Form(null)} disabled={createS3Storage.isPending}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={
+                !s3Form || s3Form.name.trim() === "" || environmentId === "" || createS3Storage.isPending
+              }
+              onClick={() =>
+                s3Form &&
+                createS3Storage.mutate({
+                  environmentId,
+                  name: s3Form.name.trim(),
+                  engine: s3Form.engine,
+                  nodeId: s3Form.nodeId,
+                })
+              }
+            >
+              {createS3Storage.isPending ? "Deploying…" : "Deploy storage"}
+            </Button>
+          </>
+        }
+      >
+        {s3Form && (
+          <div className="space-y-3">
+            <div>
+              <Label htmlFor="s3-name">Name</Label>
+              <Input
+                id="s3-name"
+                value={s3Form.name}
+                onChange={(event) => setS3Form({ ...s3Form, name: event.target.value })}
+                placeholder="uploads-storage"
+              />
+            </div>
+            <div>
+              <Label htmlFor="s3-node">Server</Label>
+              <Select
+                id="s3-node"
+                value={s3Form.nodeId}
+                onChange={(event) => setS3Form({ ...s3Form, nodeId: event.target.value })}
+              >
+                <option value="">This server</option>
+                {(nodes.data ?? [])
+                  .filter((node) => node.id !== "local")
+                  .map((node) => (
+                    <option key={node.id} value={node.id}>
+                      {node.name}
+                      {node.address ? ` (${node.address})` : ""}
+                    </option>
+                  ))}
+              </Select>
+              <p className="mt-1 text-[10.5px] text-faint">
+                The server cannot be changed after deployment. Applications on the same server use
+                the fast internal endpoint automatically.
+              </p>
+            </div>
+            {createS3Storage.isError && (
+              <p className="text-[11px] text-danger">{errorText(createS3Storage.error)}</p>
+            )}
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={appSource !== null && !(appSource === "github" && githubStep !== null)}

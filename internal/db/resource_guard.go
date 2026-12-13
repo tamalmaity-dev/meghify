@@ -30,6 +30,7 @@ const (
 	GuardWorkloadDatabase    = "database"
 	GuardWorkloadService     = "service"
 	GuardWorkloadSandbox     = "sandbox"
+	GuardWorkloadS3Storage   = "s3_storage"
 	// GuardMetricMemoryGrowth is a leak-trend detection: steady memory
 	// growth projected to reach the limit soon, acted on before the
 	// percentage threshold itself is crossed.

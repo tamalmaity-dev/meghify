@@ -29,6 +29,7 @@ import { Route as NodesIndexRouteImport } from './routes/nodes.index'
 import { Route as NodesNodeIdRouteImport } from './routes/nodes.$nodeId'
 import { Route as ProjectsIndexRouteImport } from './routes/projects.index'
 import { Route as ProjectsProjectIdRouteImport } from './routes/projects.$projectId'
+import { Route as S3StoragesStorageIdRouteImport } from './routes/s3-storages.$storageId'
 import { Route as SettingsIndexRouteImport } from './routes/settings.index'
 import { Route as SettingsAccountRouteImport } from './routes/settings.account'
 import { Route as SettingsApiRouteImport } from './routes/settings.api'
@@ -141,6 +142,11 @@ const ProjectsProjectIdRoute = ProjectsProjectIdRouteImport.update({
   path: '/$projectId',
   getParentRoute: () => ProjectsRoute,
 } as any)
+const S3StoragesStorageIdRoute = S3StoragesStorageIdRouteImport.update({
+  id: '/s3-storages/$storageId',
+  path: '/s3-storages/$storageId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SettingsIndexRoute = SettingsIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -210,6 +216,7 @@ export interface FileRoutesByFullPath {
   '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/nodes/$nodeId': typeof NodesNodeIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
+  '/s3-storages/$storageId': typeof S3StoragesStorageIdRoute
   '/settings/account': typeof SettingsAccountRoute
   '/settings/api': typeof SettingsApiRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
@@ -237,6 +244,7 @@ export interface FileRoutesByTo {
   '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/nodes/$nodeId': typeof NodesNodeIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
+  '/s3-storages/$storageId': typeof S3StoragesStorageIdRoute
   '/settings/account': typeof SettingsAccountRoute
   '/settings/api': typeof SettingsApiRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
@@ -270,6 +278,7 @@ export interface FileRoutesById {
   '/databases/$databaseId': typeof DatabasesDatabaseIdRoute
   '/nodes/$nodeId': typeof NodesNodeIdRoute
   '/projects/$projectId': typeof ProjectsProjectIdRoute
+  '/s3-storages/$storageId': typeof S3StoragesStorageIdRoute
   '/settings/account': typeof SettingsAccountRoute
   '/settings/api': typeof SettingsApiRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
@@ -304,6 +313,7 @@ export interface FileRouteTypes {
     | '/databases/$databaseId'
     | '/nodes/$nodeId'
     | '/projects/$projectId'
+    | '/s3-storages/$storageId'
     | '/settings/account'
     | '/settings/api'
     | '/settings/appearance'
@@ -331,6 +341,7 @@ export interface FileRouteTypes {
     | '/databases/$databaseId'
     | '/nodes/$nodeId'
     | '/projects/$projectId'
+    | '/s3-storages/$storageId'
     | '/settings/account'
     | '/settings/api'
     | '/settings/appearance'
@@ -363,6 +374,7 @@ export interface FileRouteTypes {
     | '/databases/$databaseId'
     | '/nodes/$nodeId'
     | '/projects/$projectId'
+    | '/s3-storages/$storageId'
     | '/settings/account'
     | '/settings/api'
     | '/settings/appearance'
@@ -393,6 +405,7 @@ export interface RootRouteChildren {
   TeamRoute: typeof TeamRoute
   TerminalRoute: typeof TerminalRoute
   ApplicationsApplicationIdRoute: typeof ApplicationsApplicationIdRoute
+  S3StoragesStorageIdRoute: typeof S3StoragesStorageIdRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -536,6 +549,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/projects/$projectId'
       preLoaderRoute: typeof ProjectsProjectIdRouteImport
       parentRoute: typeof ProjectsRoute
+    }
+    '/s3-storages/$storageId': {
+      id: '/s3-storages/$storageId'
+      path: '/s3-storages/$storageId'
+      fullPath: '/s3-storages/$storageId'
+      preLoaderRoute: typeof S3StoragesStorageIdRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/settings/': {
       id: '/settings/'
@@ -704,6 +724,7 @@ const rootRouteChildren: RootRouteChildren = {
   TeamRoute: TeamRoute,
   TerminalRoute: TerminalRoute,
   ApplicationsApplicationIdRoute: ApplicationsApplicationIdRoute,
+  S3StoragesStorageIdRoute: S3StoragesStorageIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

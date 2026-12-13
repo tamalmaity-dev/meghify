@@ -235,6 +235,10 @@ func (g *Guard) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list services for resource guard: %w", err)
 	}
+	s3Storages, err := g.store.ObjectStorage.ListS3Storages(ctx)
+	if err != nil {
+		return fmt.Errorf("list s3 storages for resource guard: %w", err)
+	}
 	nodes, err := g.store.Nodes.ListNodes(ctx)
 	if err != nil {
 		return fmt.Errorf("list nodes for resource guard: %w", err)
@@ -262,6 +266,12 @@ func (g *Guard) Run(ctx context.Context) error {
 			servicesByNode[normalizeNodeID(service.NodeID)] = append(servicesByNode[normalizeNodeID(service.NodeID)], service)
 		}
 	}
+	s3ByNode := make(map[string][]*db.S3Storage)
+	for _, storage := range s3Storages {
+		if storage != nil {
+			s3ByNode[normalizeNodeID(storage.NodeID)] = append(s3ByNode[normalizeNodeID(storage.NodeID)], storage)
+		}
+	}
 	needsAllContainers := func(nodeID string) bool {
 		if len(servicesByNode[nodeID]) > 0 {
 			return true
@@ -287,6 +297,7 @@ func (g *Guard) Run(ctx context.Context) error {
 		nodeApps := appsByNode[nodeID]
 		nodeDatabases := databasesByNode[nodeID]
 		nodeServices := servicesByNode[nodeID]
+		nodeS3Storages := s3ByNode[nodeID]
 		// No early continue for workload-free nodes: the build sandbox may
 		// still be running (and eating the host) on an otherwise idle node.
 		client, err := g.resolve(ctx, nodeID)
@@ -426,6 +437,35 @@ func (g *Guard) Run(ctx context.Context) error {
 			t.policy = panelPolicy(settings, database.Status == db.StatusDeploying)
 			t.onStopped = func(ctx context.Context) error {
 				return g.store.Resources.PatchDatabaseStatus(ctx, dbID, db.StatusStopped)
+			}
+			addTarget(&t)
+		}
+
+		for _, storage := range nodeS3Storages {
+			if storage == nil {
+				continue
+			}
+			var container *docker.ContainerInfo
+			for _, candidate := range containers {
+				if candidate != nil && candidate.State == "running" &&
+					candidate.Labels["meghify.s3_storage"] == storage.ID {
+					container = candidate
+					break
+				}
+			}
+			if container == nil {
+				container = byName[docker.ManagedName("s3-"+storage.ID)]
+			}
+			if container == nil {
+				continue
+			}
+			storageID := storage.ID
+			t := base
+			t.kind, t.id, t.name = db.GuardWorkloadS3Storage, storage.ID, storage.Name
+			t.container = container
+			t.policy = panelPolicy(settings, storage.Status == db.StatusDeploying)
+			t.onStopped = func(ctx context.Context) error {
+				return g.store.ObjectStorage.PatchS3StorageStatus(ctx, storageID, db.StatusStopped)
 			}
 			addTarget(&t)
 		}

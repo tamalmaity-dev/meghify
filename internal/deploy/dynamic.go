@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"time"
@@ -340,9 +341,22 @@ func (p *Pipeline) ReconcileRoutes(parent context.Context, logf func(msg string,
 		group.apps = append(group.apps, app)
 		group.domains[app.ID] = domains
 	}
-	// An application-less panel keeps ports 80/443 free: the proxy is only
-	// provisioned for real routing work.
+	// An application-less panel with no S3 storage keeps ports 80/443 free:
+	// the proxy is only provisioned for real routing work.
 	if len(groups) == 0 {
+		storages, serr := p.store.ObjectStorage.ListS3Storages(ctx)
+		if serr != nil {
+			logf("proxy route reconcile could not list s3 storages", "error", serr)
+			return
+		}
+		for _, storage := range storages {
+			if storage == nil || strings.TrimSpace(storage.EndpointHost) == "" {
+				continue
+			}
+			if err := p.S3StorageRoutes(ctx, storage.NodeID, storage.ID, storage.EndpointHost, "s3-"+storage.ID, S3EnginePort(storage.Engine)); err != nil {
+				logf("proxy route reconcile failed for s3 storage", "storage", storage.ID, "error", err)
+			}
+		}
 		return
 	}
 
@@ -368,6 +382,24 @@ func (p *Pipeline) ReconcileRoutes(parent context.Context, logf func(msg string,
 	if synced > 0 {
 		logf("proxy routes reconciled", "applications", synced)
 	}
+	if storages, err := p.store.ObjectStorage.ListS3Storages(ctx); err == nil {
+		for _, storage := range storages {
+			if storage == nil || strings.TrimSpace(storage.EndpointHost) == "" {
+				continue
+			}
+			if err := p.S3StorageRoutes(ctx, storage.NodeID, storage.ID, storage.EndpointHost, "s3-"+storage.ID, S3EnginePort(storage.Engine)); err != nil {
+				logf("proxy route reconcile failed for s3 storage", "storage", storage.ID, "error", err)
+			}
+		}
+	}
+}
+
+// S3EnginePort is the in-container S3 API port per engine.
+func S3EnginePort(engine string) int {
+	if engine == db.S3EngineGarage {
+		return 3900
+	}
+	return 8333
 }
 
 // ACMEEmail resolves the address Traefik uses for Let's Encrypt. An explicit
@@ -432,6 +464,82 @@ func tarEntry(name string, mode int64, content string) *bytes.Buffer {
 	_, _ = writer.Write([]byte(content))
 	_ = writer.Close()
 	return &buffer
+}
+
+// S3DynamicConfigYAML renders the Traefik file-provider configuration for
+// one S3 storage's public endpoint: plain-HTTP and HTTPS routers for the
+// host, both serving the engine container directly (no redirects — S3
+// clients sign requests for the exact host and mishandle redirect hops).
+// An empty host renders a comment-only file, which removes every router.
+func S3DynamicConfigYAML(storageID, host, containerName string, port int, certResolver bool) string {
+	slug := "s3-" + sanitizeName(storageID)
+	out := &strings.Builder{}
+	out.WriteString("# Dynamic routing for S3 storage " + storageID + ", managed by meghify.\n")
+	host = strings.ToLower(strings.TrimSpace(strings.SplitN(host, ":", 2)[0]))
+	if host == "" || containerName == "" || port <= 0 {
+		return out.String()
+	}
+	backend := "http://" + docker.ManagedName(containerName) + ":" + fmt.Sprint(port)
+	out.WriteString("http:\n")
+	out.WriteString("  routers:\n")
+	out.WriteString("    https-" + slug + ":\n")
+	out.WriteString("      entryPoints:\n        - https\n")
+	out.WriteString("      rule: " + yamlString("Host(`"+host+"`)") + "\n")
+	out.WriteString("      service: " + slug + "\n")
+	if certResolver {
+		out.WriteString("      tls:\n        certResolver: letsencrypt\n")
+	} else {
+		out.WriteString("      tls: {}\n")
+	}
+	out.WriteString("    http-" + slug + ":\n")
+	out.WriteString("      entryPoints:\n        - http\n")
+	out.WriteString("      rule: " + yamlString("Host(`"+host+"`)") + "\n")
+	out.WriteString("      service: " + slug + "\n")
+	out.WriteString("  services:\n")
+	out.WriteString("    " + slug + ":\n")
+	out.WriteString("      loadBalancer:\n        passHostHeader: true\n        servers:\n")
+	out.WriteString("          - url: " + yamlString(backend) + "\n")
+	return out.String()
+}
+
+// S3StorageRoutes pushes one S3 storage's public-endpoint routing into the
+// running proxy on its node. An empty host clears the routes. Errors are
+// reported to the caller (handlers log them); the internal endpoint and
+// the engine itself keep working regardless.
+func (p *Pipeline) S3StorageRoutes(ctx context.Context, nodeID, storageID, host, containerName string, port int) error {
+	if p.proxyImage == "" {
+		return nil
+	}
+	target := p.forNode(ctx, nodeID)
+	if target.clientErr != nil {
+		return target.clientErr
+	}
+	if target.client == nil {
+		return errors.New("no docker engine is configured for the target node")
+	}
+	if err := target.client.EnsureVolume(ctx, proxyCfgVolume); err != nil {
+		return err
+	}
+	proxy, err := target.client.ContainerByName(ctx, "proxy")
+	if err != nil {
+		return err
+	}
+	if proxy == nil {
+		// A node hosting only S3 storage has no application deployment to
+		// provision the proxy for; create it on demand.
+		if err := target.ensureProxy(ctx, io.Discard); err != nil {
+			return err
+		}
+		proxy, err = target.client.ContainerByName(ctx, "proxy")
+		if err != nil {
+			return err
+		}
+		if proxy == nil {
+			return errors.New("the proxy container is missing")
+		}
+	}
+	content := S3DynamicConfigYAML(storageID, host, containerName, port, p.ACMEEmail(ctx) != "")
+	return target.client.CopyToContainer(ctx, proxy.ID, proxyDynDir+"/", tarEntry("s3-"+storageID+".yml", 0o644, content))
 }
 
 // containerLabel reads a label from a full container inspect.

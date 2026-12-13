@@ -23,6 +23,7 @@ type Store struct {
 	GitHub         *GitHubRepo
 	DockerCleanup  *DockerCleanupRepo
 	BuildResources *BuildResourceRepo
+	ObjectStorage  *ObjectStorageRepo
 	ResourceGuard  *ResourceGuardRepo
 	MalwareScans   *MalwareScanRepo
 	Patching       *PatchRepo
@@ -42,6 +43,7 @@ func OpenStore(handle *sql.DB) *Store {
 		GitHub:         &GitHubRepo{db: handle},
 		DockerCleanup:  &DockerCleanupRepo{db: handle},
 		BuildResources: &BuildResourceRepo{db: handle},
+		ObjectStorage:  &ObjectStorageRepo{db: handle},
 		ResourceGuard:  &ResourceGuardRepo{db: handle},
 		MalwareScans:   &MalwareScanRepo{db: handle},
 		Patching:       &PatchRepo{db: handle},

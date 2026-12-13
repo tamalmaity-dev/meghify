@@ -371,14 +371,18 @@ func connectionURLWithSSL(raw, kind string, creds databaseCredentials) string {
 
 // dockerSpec is the internal builder for a database container.
 type dockerSpec struct {
-	Name    string
-	Image   string
-	Env     []string
-	Cmd     []string
-	Labels  map[string]string
-	Ports   map[int]int
-	Restart string
-	Volumes []mountSpec
+	Name   string
+	Image  string
+	Env    []string
+	Cmd    []string
+	Labels map[string]string
+	Ports  map[int]int
+	// HostIP binds published ports to one host address (127.0.0.1 for
+	// panel-managed engines); empty means 0.0.0.0.
+	HostIP   string
+	Networks []string
+	Restart  string
+	Volumes  []mountSpec
 	// Resource constraints; zero/empty/nil keeps the engine default.
 	CPULimit          float64
 	MemoryLimit       int64
@@ -406,6 +410,8 @@ func (d dockerSpec) toDocker() *docker.ContainerSpec {
 		Cmd:               d.Cmd,
 		Labels:            d.Labels,
 		Ports:             d.Ports,
+		HostIP:            d.HostIP,
+		Networks:          d.Networks,
 		Volumes:           mounts,
 		RestartPolicy:     "unless-stopped",
 		CPULimit:          d.CPULimit,

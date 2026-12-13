@@ -137,12 +137,16 @@ func (c *Client) Info(ctx context.Context) (system.Info, error) {
 
 // ContainerSpec describes a container to create.
 type ContainerSpec struct {
-	Name          string
-	Image         string
-	Env           []string
-	Cmd           []string
-	Labels        map[string]string
-	Ports         map[int]int // container port -> host port
+	Name   string
+	Image  string
+	Env    []string
+	Cmd    []string
+	Labels map[string]string
+	Ports  map[int]int // container port -> host port
+	// HostIP is the host address published ports bind to; empty means
+	// 0.0.0.0. Loopback-only (127.0.0.1) suits panel-managed engines
+	// whose API the panel itself calls (S3 storage).
+	HostIP        string
 	Volumes       []Mount
 	Networks      []string
 	RestartPolicy container.RestartPolicyMode
@@ -227,12 +231,16 @@ func (c *Client) CreateContainer(ctx context.Context, spec *ContainerSpec) (stri
 	}
 
 	portBindings := nat.PortMap{}
+	hostIP := spec.HostIP
+	if hostIP == "" {
+		hostIP = "0.0.0.0"
+	}
 	for cPort, hPort := range spec.Ports {
 		if hPort <= 0 {
 			continue
 		}
 		proto := nat.Port(fmt.Sprintf("%d/tcp", cPort))
-		portBindings[proto] = []nat.PortBinding{{HostPort: fmt.Sprint(hPort), HostIP: "0.0.0.0"}}
+		portBindings[proto] = []nat.PortBinding{{HostPort: fmt.Sprint(hPort), HostIP: hostIP}}
 	}
 
 	resources := container.Resources{
