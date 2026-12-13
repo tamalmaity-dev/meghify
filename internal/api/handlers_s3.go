@@ -31,15 +31,28 @@ import (
 // the computed names/endpoints the detail page displays.
 type s3StoragePayload struct {
 	*db.S3Storage
-	ProjectID        string `json:"projectId,omitempty"`
-	ProjectName      string `json:"projectName,omitempty"`
-	EnvironmentName  string `json:"environmentName,omitempty"`
-	ContainerName    string `json:"containerName,omitempty"`
-	DataVolume       string `json:"dataVolume,omitempty"`
-	ConfigVolume     string `json:"configVolume,omitempty"`
-	InternalEndpoint string `json:"internalEndpoint,omitempty"`
-	PublicEndpoint   string `json:"publicEndpoint,omitempty"`
-	EnginePort       int    `json:"enginePort,omitempty"`
+	ProjectID         string `json:"projectId,omitempty"`
+	ProjectName       string `json:"projectName,omitempty"`
+	EnvironmentName   string `json:"environmentName,omitempty"`
+	ContainerName     string `json:"containerName,omitempty"`
+	DataVolume        string `json:"dataVolume,omitempty"`
+	ConfigVolume      string `json:"configVolume,omitempty"`
+	InternalEndpoint  string `json:"internalEndpoint,omitempty"`
+	PublicEndpoint    string `json:"publicEndpoint,omitempty"`
+	EnginePort        int    `json:"enginePort,omitempty"`
+	AdminVolume       string `json:"adminVolume,omitempty"`
+	AdminEndpoint     string `json:"adminEndpoint,omitempty"`
+	AdminLoopbackPort int    `json:"adminLoopbackPort,omitempty"`
+	// Containers mirrors the Coolify "Compose resources" table: the
+	// deployment's containers with their live engine state.
+	Containers []s3ContainerRow `json:"containers,omitempty"`
+}
+
+type s3ContainerRow struct {
+	Role  string `json:"role"`
+	Name  string `json:"name"`
+	Image string `json:"image"`
+	State string `json:"state"`
 }
 
 func (s *Server) s3Payload(ctx context.Context, st *db.S3Storage) s3StoragePayload {
@@ -53,6 +66,30 @@ func (s *Server) s3Payload(ctx context.Context, st *db.S3Storage) s3StoragePaylo
 	}
 	if st.EndpointHost != "" {
 		payload.PublicEndpoint = "https://" + st.EndpointHost
+	}
+	if st.Engine == db.S3EngineSeaweedFS {
+		payload.AdminVolume = s3AdminVolume(st)
+		payload.AdminLoopbackPort = s3AdminLoopbackPort(st)
+		if st.EndpointHost != "" {
+			payload.AdminEndpoint = "https://" + deploy.S3AdminHost(st.EndpointHost)
+		}
+	}
+	// Live container states (best effort — the Compose resources table).
+	if client, err := s.clientForNode(ctx, st.NodeID); err == nil && client != nil {
+		row := func(role, logicalName string) s3ContainerRow {
+			r := s3ContainerRow{Role: role, Name: docker.ManagedName(logicalName), Image: st.Image, State: "missing"}
+			if info, err := client.ContainerByName(ctx, logicalName); err == nil && info != nil {
+				r.State = info.State
+				if info.Image != "" {
+					r.Image = info.Image
+				}
+			}
+			return r
+		}
+		payload.Containers = []s3ContainerRow{row("master", s3ContainerName(st))}
+		if st.Engine == db.S3EngineSeaweedFS {
+			payload.Containers = append(payload.Containers, row("admin", s3AdminContainerName(st)))
+		}
 	}
 	if env, err := s.store.Projects.EnvironmentByID(ctx, st.EnvironmentID); err == nil && env != nil {
 		payload.ProjectID = env.ProjectID
@@ -127,6 +164,9 @@ func (s *Server) s3SyncRoutes(ctx context.Context, st *db.S3Storage) {
 		return
 	}
 	_ = s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID, st.EndpointHost, s3ContainerName(st), deploy.S3EnginePort(st.Engine))
+	if st.Engine == db.S3EngineSeaweedFS {
+		_ = s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID+"-admin", deploy.S3AdminHost(st.EndpointHost), s3AdminContainerName(st), deploy.S3AdminPort)
+	}
 }
 
 // createS3Container (re)creates and starts the engine container from
@@ -154,10 +194,12 @@ func (s *Server) createS3Container(ctx context.Context, st *db.S3Storage, pull b
 		return err
 	}
 
-	// Remove any previous container incarnation (restart path).
-	if existing, err := client.ContainerByName(ctx, s3ContainerName(st)); err == nil && existing != nil {
-		_ = client.StopContainer(ctx, existing.ID, 20*time.Second)
-		_ = client.RemoveContainer(ctx, existing.ID)
+	// Remove any previous container incarnations (restart path).
+	for _, name := range []string{s3ContainerName(st), s3AdminContainerName(st)} {
+		if existing, err := client.ContainerByName(ctx, name); err == nil && existing != nil {
+			_ = client.StopContainer(ctx, existing.ID, 20*time.Second)
+			_ = client.RemoveContainer(ctx, existing.ID)
+		}
 	}
 
 	keys, err := s.s3ActiveKeys(ctx, st)
@@ -192,7 +234,70 @@ func (s *Server) createS3Container(ctx context.Context, st *db.S3Storage, pull b
 		return fmt.Errorf("container failed to stay running: %w (see Runtime logs)", err)
 	}
 	logf("Storage started.")
+	if err := s.ensureS3AdminRunning(ctx, st, client, logf); err != nil {
+		return err
+	}
 	return nil
+}
+
+// createS3AdminContainer (re)creates the SeaweedFS admin UI container.
+func (s *Server) createS3AdminContainer(ctx context.Context, st *db.S3Storage, client *docker.Client, logf func(string)) error {
+	if err := client.EnsureVolume(ctx, s3AdminVolume(st)); err != nil {
+		return err
+	}
+	if existing, err := client.ContainerByName(ctx, s3AdminContainerName(st)); err == nil && existing != nil {
+		_ = client.StopContainer(ctx, existing.ID, 20*time.Second)
+		_ = client.RemoveContainer(ctx, existing.ID)
+	}
+	spec, err := s.s3AdminSpec(st)
+	if err != nil {
+		return err
+	}
+	logf("Admin UI container " + s3AdminContainerName(st) + " creating")
+	containerID, err := client.CreateContainer(ctx, spec.toDocker())
+	if err != nil {
+		return err
+	}
+	logf("Admin UI container " + s3AdminContainerName(st) + " starting")
+	if err := client.StartContainer(ctx, containerID); err != nil {
+		return err
+	}
+	if err := confirmDatabaseStartup(ctx, client, containerID); err != nil {
+		if tail, terr := client.TailContainerLogs(ctx, containerID, "40", 8*1024); terr == nil && strings.TrimSpace(tail) != "" {
+			logf("Recent admin container output:\n" + tail)
+		}
+		return fmt.Errorf("admin container failed to stay running: %w (see Runtime logs)", err)
+	}
+	logf("Admin UI started.")
+	return nil
+}
+
+// ensureS3AdminRunning makes sure the SeaweedFS admin UI container is
+// up (no-op for Garage). Existing stopped admins are started; missing
+// ones are created; running ones are left alone.
+func (s *Server) ensureS3AdminRunning(ctx context.Context, st *db.S3Storage, client *docker.Client, logf func(string)) error {
+	if st.Engine != db.S3EngineSeaweedFS {
+		return nil
+	}
+	existing, err := client.ContainerByName(ctx, s3AdminContainerName(st))
+	if err != nil {
+		return err
+	}
+	if existing != nil && existing.State == "running" {
+		return nil
+	}
+	if existing != nil {
+		logf("Admin UI container " + s3AdminContainerName(st) + " starting")
+		if err := client.StartContainer(ctx, existing.ID); err != nil {
+			return err
+		}
+		if err := confirmDatabaseStartup(ctx, client, existing.ID); err != nil {
+			return fmt.Errorf("admin container failed to stay running: %w", err)
+		}
+		logf("Admin UI started.")
+		return nil
+	}
+	return s.createS3AdminContainer(ctx, st, client, logf)
 }
 
 // s3ActiveKeys loads every non-revoked key of the storage's buckets.
@@ -642,14 +747,20 @@ func (s *Server) deleteS3Storage(w http.ResponseWriter, r *http.Request) {
 	// Clear public routes first, while the row still describes them.
 	if s.pipeline != nil {
 		_ = s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID, "", s3ContainerName(st), deploy.S3EnginePort(st.Engine))
+		if st.Engine == db.S3EngineSeaweedFS {
+			_ = s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID+"-admin", "", s3AdminContainerName(st), deploy.S3AdminPort)
+		}
 	}
 	if client, err := s.clientForNode(ctx, st.NodeID); err == nil && client != nil {
-		if container, err := client.ContainerByName(ctx, s3ContainerName(st)); err == nil && container != nil {
-			_ = client.StopContainer(ctx, container.ID, 20*time.Second)
-			_ = client.RemoveContainer(ctx, container.ID)
+		for _, name := range []string{s3ContainerName(st), s3AdminContainerName(st)} {
+			if container, err := client.ContainerByName(ctx, name); err == nil && container != nil {
+				_ = client.StopContainer(ctx, container.ID, 20*time.Second)
+				_ = client.RemoveContainer(ctx, container.ID)
+			}
 		}
 		_ = client.RemoveVolume(ctx, s3DataVolume(st))
 		_ = client.RemoveVolume(ctx, s3ConfigVolume(st))
+		_ = client.RemoveVolume(ctx, s3AdminVolume(st))
 	}
 	if err := s.store.ObjectStorage.DeleteS3Storage(ctx, st.ID); err != nil {
 		mapError(w, err)
@@ -687,6 +798,9 @@ func (s *Server) s3StorageAction(w http.ResponseWriter, r *http.Request, action 
 
 	switch action {
 	case "stop":
+		if admin, err := client.ContainerByName(ctx, s3AdminContainerName(st)); err == nil && admin != nil && admin.State == "running" {
+			_ = client.StopContainer(ctx, admin.ID, 20*time.Second)
+		}
 		if container != nil {
 			log.add("Container " + s3ContainerName(st) + " stopping")
 			if err := client.StopContainer(ctx, container.ID, 20*time.Second); err != nil {
@@ -702,6 +816,10 @@ func (s *Server) s3StorageAction(w http.ResponseWriter, r *http.Request, action 
 		return
 	case "start":
 		if container != nil && container.State == "running" {
+			if err := s.ensureS3AdminRunning(ctx, st, client, log.add); err != nil {
+				fail(err)
+				return
+			}
 			_ = s.store.ObjectStorage.PatchS3StorageStatus(ctx, st.ID, db.StatusRunning)
 			st.Status = db.StatusRunning
 			log.add("Storage already running.")
@@ -719,6 +837,10 @@ func (s *Server) s3StorageAction(w http.ResponseWriter, r *http.Request, action 
 				}
 				// applyEngineConfig may have started it already.
 				if fresh, err := client.ContainerByName(ctx, s3ContainerName(st)); err == nil && fresh != nil && fresh.State == "running" {
+					if err := s.ensureS3AdminRunning(ctx, st, client, log.add); err != nil {
+						fail(err)
+						return
+					}
 					_ = s.store.ObjectStorage.PatchS3StorageStatus(ctx, st.ID, db.StatusRunning)
 					st.Status = db.StatusRunning
 					log.add("Storage started.")
@@ -748,6 +870,10 @@ func (s *Server) s3StorageAction(w http.ResponseWriter, r *http.Request, action 
 			fail(err)
 			return
 		}
+	}
+	if err := s.ensureS3AdminRunning(ctx, st, client, log.add); err != nil {
+		fail(err)
+		return
 	}
 	_ = s.store.ObjectStorage.PatchS3StorageStatus(ctx, st.ID, db.StatusRunning)
 	st.Status = db.StatusRunning
@@ -855,6 +981,44 @@ func (s *Server) s3StorageTerminal(w http.ResponseWriter, r *http.Request) {
 	pumpTerminal(ctx, conn, session.Conn, func(rows, cols uint) {
 		_ = client.ResizeExec(ctx, session.ID, rows, cols)
 	})
+}
+
+// s3StorageCompose renders the effective deployment as Docker Compose
+// (the Coolify "Edit Compose File" view). Read-only and secret-redacted:
+// edits happen on the Configure page.
+func (s *Server) s3StorageCompose(w http.ResponseWriter, r *http.Request) {
+	st, ok := s.s3StorageFromParam(w, r)
+	if !ok {
+		return
+	}
+	compose, err := s.s3ComposeYAML(r.Context(), st)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"compose": compose})
+}
+
+// s3AdminSecret reveals the SeaweedFS panel admin credential pair
+// (admin-only, audited) for the Configure page's SERVICE_* rows.
+// Garage has no equivalent S3 credential pair to show.
+func (s *Server) s3StorageAdminSecret(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	st, ok := s.s3StorageFromParam(w, r)
+	if !ok {
+		return
+	}
+	if st.Engine != db.S3EngineSeaweedFS {
+		writeError(w, http.StatusBadRequest, "garage storages have no S3 admin credential pair")
+		return
+	}
+	secret, err := s.auth.Open(st.AdminSecretEnc)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.audit(ctx, r, "s3.admin_reveal", "s3_storage", st.ID, nil)
+	writeJSON(w, http.StatusOK, map[string]string{"accessKey": st.AdminAccessKey, "secret": secret})
 }
 
 // --- buckets ---

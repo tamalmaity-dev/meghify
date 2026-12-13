@@ -383,6 +383,8 @@ type dockerSpec struct {
 	Networks []string
 	Restart  string
 	Volumes  []mountSpec
+	// HealthCheck configures the container healthcheck (engines).
+	HealthCheck *docker.HealthConfig
 	// Resource constraints; zero/empty/nil keeps the engine default.
 	CPULimit          float64
 	MemoryLimit       int64
@@ -413,6 +415,7 @@ func (d dockerSpec) toDocker() *docker.ContainerSpec {
 		HostIP:            d.HostIP,
 		Networks:          d.Networks,
 		Volumes:           mounts,
+		HealthCheck:       d.HealthCheck,
 		RestartPolicy:     "unless-stopped",
 		CPULimit:          d.CPULimit,
 		MemoryLimit:       d.MemoryLimit,

@@ -113,6 +113,13 @@ export function S3StorageDetailPage() {
   const isAdmin = user?.role === "admin";
   const [section, setSection] = useState<Section>("general");
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [composeOpen, setComposeOpen] = useState(false);
+
+  const composeQuery = useQuery({
+    queryKey: ["s3-compose", storageId],
+    queryFn: () => api.get<{ compose: string }>(`/s3-storages/${storageId}/compose`),
+    enabled: composeOpen,
+  });
   const [form, setForm] = useState({ name: "", description: "", endpointHost: "" });
 
   const storageQuery = useQuery({
@@ -401,6 +408,56 @@ export function S3StorageDetailPage() {
                 </CardContent>
               </Card>
 
+              <Card>
+                <CardHeader>
+                  <CardTitle>Compose resources</CardTitle>
+                  <Button variant="neutral" size="sm" onClick={() => setComposeOpen(true)}>
+                    View compose file
+                  </Button>
+                </CardHeader>
+                <CardContent className="p-0">
+                  <Table
+                    head={
+                      <>
+                        <Th>Resource</Th>
+                        <Th>Image</Th>
+                        <Th>Status</Th>
+                      </>
+                    }
+                  >
+                    {(storage.containers ?? []).map((container) => (
+                      <Tr key={container.role}>
+                        <Td className="text-ink">
+                          {container.role === "admin"
+                            ? storage.engine === "garage"
+                              ? "Garage"
+                              : "Seaweedfs Admin"
+                            : storage.engine === "garage"
+                              ? "Garage"
+                              : "Seaweedfs Master"}
+                        </Td>
+                        <Td className="font-mono text-[12px] text-muted">{container.image}</Td>
+                        <Td>
+                          <span className="inline-flex items-center gap-1.5 text-[12px] text-muted">
+                            <span
+                              className={cn(
+                                "h-2 w-2 rounded-full",
+                                container.state === "running" && "bg-ok",
+                                container.state === "missing" && "bg-faint",
+                                container.state !== "running" &&
+                                  container.state !== "missing" &&
+                                  "bg-danger",
+                              )}
+                            />
+                            {container.state}
+                          </span>
+                        </Td>
+                      </Tr>
+                    ))}
+                  </Table>
+                </CardContent>
+              </Card>
+
               <div className="flex justify-end">
                 <Button
                   variant="primary"
@@ -410,6 +467,37 @@ export function S3StorageDetailPage() {
                   {save.isPending ? "Saving…" : "Save changes"}
                 </Button>
               </div>
+
+              <Modal
+                open={composeOpen}
+                onClose={() => setComposeOpen(false)}
+                title="Docker Compose (generated)"
+                description="Rendered from this storage's live configuration. Secrets are redacted — edit settings on the Configure page."
+                footer={
+                  <>
+                    <Button
+                      variant="neutral"
+                      onClick={() => composeQuery.data && void copyText("Compose file", composeQuery.data.compose)}
+                      disabled={!composeQuery.data}
+                    >
+                      <Copy className="h-3.5 w-3.5" /> Copy
+                    </Button>
+                    <Button variant="primary" onClick={() => setComposeOpen(false)}>
+                      Close
+                    </Button>
+                  </>
+                }
+              >
+                {composeQuery.isLoading ? (
+                  <p className="py-6 text-center text-[12px] text-muted">Rendering compose…</p>
+                ) : composeQuery.isError ? (
+                  <p className="text-[12px] text-danger">{errorText(composeQuery.error)}</p>
+                ) : (
+                  <pre className="max-h-[55vh] overflow-auto rounded-lg bg-[#0f1117] p-3.5 font-mono text-[11px] leading-relaxed whitespace-pre text-zinc-200">
+                    {composeQuery.data?.compose}
+                  </pre>
+                )}
+              </Modal>
             </>
           )}
 
@@ -485,6 +573,12 @@ export function S3StorageDetailPage() {
                     <Td className="font-mono text-[12px]">{storage.configVolume}</Td>
                     <Td className="font-mono text-[12px]">/etc/meghify-s3</Td>
                   </Tr>
+                  {storage.adminVolume && (
+                    <Tr>
+                      <Td className="font-mono text-[12px]">{storage.adminVolume}</Td>
+                      <Td className="font-mono text-[12px]">/admin-data</Td>
+                    </Tr>
+                  )}
                 </Table>
                 <p className="text-[11px] leading-relaxed text-faint">
                   The data volume holds every bucket's objects; the config volume holds the
@@ -664,6 +758,14 @@ function ConfigurePanel({
     onError: (error) => toast.error(errorText(error)),
   });
 
+  const [adminCreds, setAdminCreds] = useState<{ accessKey: string; secret: string } | null>(null);
+  const revealAdmin = useMutation({
+    mutationFn: () =>
+      api.get<{ accessKey: string; secret: string }>(`/s3-storages/${storage.id}/admin-secret`),
+    onSuccess: (creds) => setAdminCreds(creds),
+    onError: (error) => toast.error(errorText(error)),
+  });
+
   const originalExtra = JSON.stringify(storage.extraEnv ?? []);
   const nextExtra = JSON.stringify(extraEnv.filter((v) => v.key.trim() !== ""));
   const dirty =
@@ -684,6 +786,18 @@ function ConfigurePanel({
     { key: "S3_FORCE_PATH_STYLE", value: String(forcePathStyle) },
     ...(storage.engine === "garage"
       ? [{ key: "GARAGE_CONFIG_FILE", value: "/etc/meghify-s3/garage.toml" }]
+      : []),
+    ...(storage.engine === "seaweedfs"
+      ? [
+          {
+            key: "SERVICE_USER_S3 (admin access key)",
+            value: adminCreds ? adminCreds.accessKey : "•••••••• (reveal to view)",
+          },
+          {
+            key: "SERVICE_PASSWORD_S3 (admin secret)",
+            value: adminCreds ? adminCreds.secret : "•••••••• (reveal to view)",
+          },
+        ]
       : []),
   ];
 
@@ -750,6 +864,15 @@ function ConfigurePanel({
                 {storage.enginePort} · internal:{" "}
                 <span className="text-ink">{storage.internalEndpoint}</span>
               </p>
+              {storage.engine === "seaweedfs" && (
+                <p className="mt-1 text-[11px] text-faint">
+                  Admin UI:{" "}
+                  <span className="font-mono text-muted">
+                    {storage.adminEndpoint || `http://127.0.0.1:${storage.adminLoopbackPort}`}
+                  </span>{" "}
+                  (panel admin credentials below)
+                </p>
+              )}
             </div>
           </div>
           <label className="flex items-center gap-2 text-[12px] text-muted">
@@ -768,6 +891,17 @@ function ConfigurePanel({
         <CardHeader>
           <CardTitle>Environment variables</CardTitle>
           <span className="text-[11px] text-faint">auto-set from the fields above</span>
+          {isAdmin && storage.engine === "seaweedfs" && !adminCreds && (
+            <Button
+              variant="neutral"
+              size="sm"
+              disabled={revealAdmin.isPending}
+              onClick={() => revealAdmin.mutate()}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              {revealAdmin.isPending ? "Revealing…" : "Reveal admin credentials"}
+            </Button>
+          )}
         </CardHeader>
         <CardContent className="space-y-3 p-0">
           <Table

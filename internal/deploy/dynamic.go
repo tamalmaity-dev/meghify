@@ -356,6 +356,11 @@ func (p *Pipeline) ReconcileRoutes(parent context.Context, logf func(msg string,
 			if err := p.S3StorageRoutes(ctx, storage.NodeID, storage.ID, storage.EndpointHost, "s3-"+storage.ID, S3EnginePort(storage.Engine)); err != nil {
 				logf("proxy route reconcile failed for s3 storage", "storage", storage.ID, "error", err)
 			}
+			if storage.Engine == db.S3EngineSeaweedFS {
+				if err := p.S3StorageRoutes(ctx, storage.NodeID, storage.ID+"-admin", S3AdminHost(storage.EndpointHost), "s3-"+storage.ID+"-admin", S3AdminPort); err != nil {
+					logf("proxy route reconcile failed for s3 admin", "storage", storage.ID, "error", err)
+				}
+			}
 		}
 		return
 	}
@@ -390,6 +395,11 @@ func (p *Pipeline) ReconcileRoutes(parent context.Context, logf func(msg string,
 			if err := p.S3StorageRoutes(ctx, storage.NodeID, storage.ID, storage.EndpointHost, "s3-"+storage.ID, S3EnginePort(storage.Engine)); err != nil {
 				logf("proxy route reconcile failed for s3 storage", "storage", storage.ID, "error", err)
 			}
+			if storage.Engine == db.S3EngineSeaweedFS {
+				if err := p.S3StorageRoutes(ctx, storage.NodeID, storage.ID+"-admin", S3AdminHost(storage.EndpointHost), "s3-"+storage.ID+"-admin", S3AdminPort); err != nil {
+					logf("proxy route reconcile failed for s3 admin", "storage", storage.ID, "error", err)
+				}
+			}
 		}
 	}
 }
@@ -400,6 +410,26 @@ func S3EnginePort(engine string) int {
 		return 3900
 	}
 	return 8333
+}
+
+// S3AdminPort is the SeaweedFS admin UI port inside its container.
+const S3AdminPort = 23646
+
+// S3AdminHost derives the admin UI hostname from a storage's public
+// endpoint host: s3-files.example.com -> s3-admin-files.example.com,
+// anything else gets an s3-admin. subdomain prefix.
+func S3AdminHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(strings.SplitN(host, ":", 2)[0]))
+	if host == "" {
+		return ""
+	}
+	if strings.HasPrefix(host, "s3-") {
+		return "s3-admin-" + host[len("s3-"):]
+	}
+	if strings.HasPrefix(host, "s3.") {
+		return "s3-admin." + host[len("s3."):]
+	}
+	return "s3-admin." + host
 }
 
 // ACMEEmail resolves the address Traefik uses for Let's Encrypt. An explicit

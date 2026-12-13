@@ -86,7 +86,12 @@ Panel DB  ──▶ s3_storages · s3_buckets · s3_access_keys (secrets sealed)
   fake-running), protected from Cleanup deletion; Resource Guard
   samples it like a database (metrics + stop protection).
 - **Volumes:** per-storage `meghify-s3-<id>-data` and
-  `meghify-s3-<id>-config` (generated `s3.json` / `garage.toml`).
+  `meghify-s3-<id>-config` (generated `s3.json` / `garage.toml`), plus
+  `meghify-s3-<id>-admin-data` for the SeaweedFS admin UI. Both
+  engines carry Docker healthchecks (wget-spider probe for SeaweedFS,
+  `garage status` for Garage). The General page shows a **Compose
+  resources** table (master/admin with live state) and a read-only,
+  secret-redacted **View compose file** rendering of the deployment.
 - **Networking:** the engine container joins the application network
   (internal DNS name) and is routed publicly as `s3.<domain>` through
   the existing proxy — no host ports published for the S3 API.
@@ -116,7 +121,7 @@ type Engine interface {
 | | SeaweedFS | Garage |
 |---|---|---|
 | Image | `chrislusf/seaweedfs:latest` (env `S3_SEAWEED_IMAGE`) | `dxflrs/garage:v2.6.0` (env `S3_GARAGE_IMAGE`) |
-| Run mode | all-in-one `weed server -s3 -s3.config=/etc/meghify-s3/s3.json` (master/volume/filer/S3 in one container) | `garage server --single-node`, `replication_factor = 1` |
+| Run mode | **two containers** (Coolify template layout): master — all-in-one `weed server -s3 -s3.config=/etc/meghify-s3/s3.json` (master/volume/filer/S3) — plus `weed admin` UI container (port 23646, own volume, `depends_on: service_healthy`, routed at `s3-admin-…` host) | single `garage server --single-node`, `replication_factor = 1` |
 | S3 port | 8333 | 3900 |
 | Identities | generated `s3.json`: one identity per key with bucket-scoped actions (`Read:<bucket>`, `Write:<bucket>`, `List:<bucket>`, `Tagging:<bucket>`, `WriteAcp:<bucket>` — WriteAcp is required by clients that send canned ACLs) + a panel-only Admin identity | Admin API v2 via in-container `garage json-api` (RPC bridge, no HTTP admin exposure): `CreateKey`, `AllowBucketKey` (read/write), `CreateBucket`; also reports real bucket bytes/objects |
 | Key changes | regenerate `s3.json` and restart the engine container; filer-stored config (dynamic reload) is a later optimisation | live via json-api, no restart |

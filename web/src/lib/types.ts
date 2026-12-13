@@ -313,8 +313,19 @@ export interface S3Storage {
   internalEndpoint?: string;
   publicEndpoint?: string;
   enginePort?: number;
+  adminVolume?: string;
+  adminEndpoint?: string;
+  adminLoopbackPort?: number;
+  containers?: S3ContainerRow[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface S3ContainerRow {
+  role: string;
+  name: string;
+  image: string;
+  state: string;
 }
 
 export interface S3EnvVar {

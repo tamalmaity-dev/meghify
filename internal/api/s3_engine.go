@@ -43,7 +43,7 @@ func s3EngineImage(engine string) string {
 	if v := strings.TrimSpace(os.Getenv("S3_SEAWEED_IMAGE")); v != "" {
 		return v
 	}
-	return "chrislusf/seaweedfs:latest"
+	return "chrislusf/seaweedfs:4.53"
 }
 
 func s3DefaultRegion(engine string) string {
@@ -58,6 +58,38 @@ func s3DefaultRegion(engine string) string {
 func s3ContainerName(s *db.S3Storage) string { return "s3-" + s.ID }
 func s3DataVolume(s *db.S3Storage) string    { return "meghify-s3-" + s.ID + "-data" }
 func s3ConfigVolume(s *db.S3Storage) string  { return "meghify-s3-" + s.ID + "-config" }
+
+// SeaweedFS deployments mirror Coolify's two-service template: the
+// master (all-in-one weed server with the S3 gateway) plus the `weed
+// admin` web UI. Garage stays a single container.
+func s3AdminContainerName(s *db.S3Storage) string { return "s3-" + s.ID + "-admin" }
+func s3AdminVolume(s *db.S3Storage) string        { return "meghify-s3-" + s.ID + "-admin-data" }
+
+func s3AdminLoopbackPort(s *db.S3Storage) int {
+	if s.LoopbackPort <= 0 {
+		return 0
+	}
+	p := s.LoopbackPort + 10000
+	if p > 65535 {
+		p = s.LoopbackPort - 10000
+	}
+	if p < 1024 {
+		return s.LoopbackPort
+	}
+	return p
+}
+
+// s3HealthCheckShell mirrors the Coolify template's wget-spider probe:
+// the S3 gateway answers 403 unauthenticated on /, which wget reports
+// as exit 8 — anything <= 8 means the server is responding.
+func s3HealthCheckShell(url string) *docker.HealthConfig {
+	return &docker.HealthConfig{
+		Test:     []string{"CMD-SHELL", "wget --spider -q " + url + "; [ $? -le 8 ]"},
+		Interval: 10 * time.Second,
+		Timeout:  5 * time.Second,
+		Retries:  10,
+	}
+}
 
 const s3ConfigDir = "/etc/meghify-s3"
 
@@ -270,6 +302,12 @@ func (s *Server) s3EngineSpec(st *db.S3Storage, keys []db.S3AccessKey, bucketNam
 		}
 		// For Garage the AdminAccessKey column carries the rpc secret.
 		content := garageConfigTOML(st.AdminAccessKey, adminToken, st.Region, st.EndpointHost)
+		spec.HealthCheck = &docker.HealthConfig{
+			Test:     []string{"CMD", "/garage", "status"},
+			Interval: 10 * time.Second,
+			Timeout:  5 * time.Second,
+			Retries:  10,
+		}
 		spec.Cmd = []string{"server", "--single-node"}
 		spec.Env = []string{"GARAGE_CONFIG_FILE=" + s3ConfigDir + "/garage.toml"}
 		for _, extra := range st.ExtraEnv {
@@ -295,6 +333,7 @@ func (s *Server) s3EngineSpec(st *db.S3Storage, keys []db.S3AccessKey, bucketNam
 		if err != nil {
 			return spec, "", "", err
 		}
+		spec.HealthCheck = s3HealthCheckShell("http://127.0.0.1:8333")
 		spec.Cmd = []string{"server", "-dir=/data", "-s3", "-s3.config=" + s3ConfigDir + "/s3.json"}
 		for _, extra := range st.ExtraEnv {
 			if extra.Key != "" {
@@ -440,6 +479,153 @@ func extractJSON(s string) string {
 		return strings.TrimSpace(s)
 	}
 	return s[start : end+1]
+}
+
+// s3AdminSpec builds the SeaweedFS admin UI container (`weed admin`),
+// mirroring the Coolify template's second service.
+func (s *Server) s3AdminSpec(st *db.S3Storage) (dockerSpec, error) {
+	var spec dockerSpec
+	secret, err := s.auth.Open(st.AdminSecretEnc)
+	if err != nil {
+		return spec, fmt.Errorf("open seaweedfs admin secret: %w", err)
+	}
+	spec = dockerSpec{
+		Name:  s3AdminContainerName(st),
+		Image: st.Image,
+		Cmd: []string{
+			"admin",
+			"-master=" + docker.ManagedName(s3ContainerName(st)) + ":9333",
+			"-adminUser=" + st.AdminAccessKey,
+			"-adminPassword=" + secret,
+			"-port=23646",
+			"-dataDir=/admin-data",
+		},
+		Ports:       map[int]int{deploy.S3AdminPort: s3AdminLoopbackPort(st)},
+		HostIP:      "127.0.0.1",
+		Networks:    []string{deploy.ProxyNetwork},
+		Volumes:     []mountSpec{{Source: s3AdminVolume(st), Target: "/admin-data"}},
+		Restart:     "unless-stopped",
+		HealthCheck: s3HealthCheckShell("http://127.0.0.1:23646"),
+		Labels: map[string]string{
+			"meghify.resource":         "s3-storage-admin",
+			"meghify.s3_storage_admin": st.ID,
+		},
+		CPULimit:          st.CPULimit,
+		MemoryLimit:       st.MemoryLimitBytes,
+		CPUShares:         specCPUSharesFor(st.CPUShares),
+		CpusetCpus:        st.CpusetCpus,
+		MemoryReservation: st.MemoryReservationBytes,
+		MemorySwap:        st.MemorySwapBytes,
+		Swappiness:        specSwappinessFor(st.Swappiness),
+	}
+	return spec, nil
+}
+
+func s3RedactEnvValue(key, value string) string {
+	upper := strings.ToUpper(key)
+	if strings.Contains(upper, "SECRET") || strings.Contains(upper, "PASSWORD") || strings.Contains(upper, "TOKEN") {
+		return "${" + key + "}"
+	}
+	return value
+}
+
+// s3ComposeYAML renders the effective deployment as a Docker Compose
+// file (the Coolify "Edit Compose File" view), built from the same
+// specs the panel provisions. Secrets are redacted; editing happens
+// on the Configure page, not here.
+func (s *Server) s3ComposeYAML(ctx context.Context, st *db.S3Storage) (string, error) {
+	keys, err := s.s3ActiveKeys(ctx, st)
+	if err != nil {
+		return "", err
+	}
+	names, err := s.s3BucketNames(ctx, st)
+	if err != nil {
+		return "", err
+	}
+	spec, _, _, err := s.s3EngineSpec(st, keys, names)
+	if err != nil {
+		return "", err
+	}
+	enginePort := deploy.S3EnginePort(st.Engine)
+	masterService := "seaweedfs-master"
+	if st.Engine == db.S3EngineGarage {
+		masterService = "garage"
+	}
+	var b strings.Builder
+	b.WriteString("# Generated by Meghify from this storage's configuration.\n")
+	b.WriteString("# Secrets are redacted; edit settings on the Configure page instead.\n")
+	b.WriteString("services:\n")
+	b.WriteString("  " + masterService + ":\n")
+	b.WriteString("    image: '" + spec.Image + "'\n")
+	if len(spec.Env) > 0 {
+		b.WriteString("    environment:\n")
+		for _, kv := range spec.Env {
+			key, value, _ := strings.Cut(kv, "=")
+			b.WriteString("      - '" + key + "=" + s3RedactEnvValue(key, value) + "'\n")
+		}
+	}
+	b.WriteString("    command: [" + quoteJoin(spec.Cmd) + "]\n")
+	b.WriteString("    volumes:\n")
+	b.WriteString("      - '" + s3DataVolume(st) + ":/data'\n")
+	b.WriteString("      - '" + s3ConfigVolume(st) + ":" + s3ConfigDir + "'\n")
+	if st.LoopbackPort > 0 {
+		b.WriteString("    ports:\n")
+		b.WriteString("      - '127.0.0.1:" + fmt.Sprint(st.LoopbackPort) + ":" + fmt.Sprint(enginePort) + "'\n")
+	}
+	b.WriteString("    networks: [meghify]\n")
+	b.WriteString("    restart: unless-stopped\n")
+	if spec.HealthCheck != nil && len(spec.HealthCheck.Test) > 0 {
+		b.WriteString("    healthcheck:\n")
+		b.WriteString("      test: [" + quoteJoin(spec.HealthCheck.Test) + "]\n")
+		b.WriteString("      interval: 10s\n      timeout: 5s\n      retries: 10\n")
+	}
+
+	if st.Engine == db.S3EngineSeaweedFS {
+		adminSpec, err := s.s3AdminSpec(st)
+		if err != nil {
+			return "", err
+		}
+		// Redact the admin password in the rendered command.
+		redactedCmd := make([]string, len(adminSpec.Cmd))
+		for i, arg := range adminSpec.Cmd {
+			if strings.HasPrefix(arg, "-adminPassword=") {
+				arg = "-adminPassword=${SERVICE_PASSWORD_ADMIN}"
+			}
+			redactedCmd[i] = arg
+		}
+		b.WriteString("  seaweedfs-admin:\n")
+		b.WriteString("    image: '" + adminSpec.Image + "'\n")
+		b.WriteString("    command: [" + quoteJoin(redactedCmd) + "]\n")
+		b.WriteString("    volumes:\n")
+		b.WriteString("      - '" + s3AdminVolume(st) + ":/admin-data'\n")
+		if p := s3AdminLoopbackPort(st); p > 0 {
+			b.WriteString("    ports:\n")
+			b.WriteString("      - '127.0.0.1:" + fmt.Sprint(p) + ":23646'\n")
+		}
+		b.WriteString("    networks: [meghify]\n")
+		b.WriteString("    restart: unless-stopped\n")
+		b.WriteString("    depends_on:\n      seaweedfs-master:\n        condition: service_healthy\n")
+		b.WriteString("    healthcheck:\n")
+		b.WriteString("      test: [\"CMD-SHELL\", \"wget --spider -q http://127.0.0.1:23646; [ $? -le 8 ]\"]\n")
+		b.WriteString("      interval: 10s\n      timeout: 5s\n      retries: 10\n")
+	}
+
+	b.WriteString("volumes:\n")
+	b.WriteString("  " + s3DataVolume(st) + ":\n    external: true\n")
+	b.WriteString("  " + s3ConfigVolume(st) + ":\n    external: true\n")
+	if st.Engine == db.S3EngineSeaweedFS {
+		b.WriteString("  " + s3AdminVolume(st) + ":\n    external: true\n")
+	}
+	b.WriteString("networks:\n  meghify:\n    external: true\n")
+	return b.String(), nil
+}
+
+func quoteJoin(parts []string) string {
+	quoted := make([]string, len(parts))
+	for i, p := range parts {
+		quoted[i] = "\"" + strings.ReplaceAll(p, "\"", "\\\"") + "\""
+	}
+	return strings.Join(quoted, ", ")
 }
 
 // --- adapter operations ---

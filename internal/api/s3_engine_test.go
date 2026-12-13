@@ -3,12 +3,16 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tamalmaity-dev/meghify/internal/auth"
+	"github.com/tamalmaity-dev/meghify/internal/config"
 	"github.com/tamalmaity-dev/meghify/internal/db"
 )
 
@@ -94,6 +98,61 @@ func TestGarageConfigTOML(t *testing.T) {
 	withoutHost := garageConfigTOML("rpcsecret", "admintoken", "meghify", "")
 	if strings.Contains(withoutHost, "public_endpoint") {
 		t.Error("public_endpoint must be omitted without a host")
+	}
+}
+
+// The generated compose view mirrors the two-service SeaweedFS layout
+// and must never leak the panel admin secret.
+func TestS3ComposeYAMLRedactsSecrets(t *testing.T) {
+	handle, err := db.OpenPath("file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "s3-compose.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = handle.Close() })
+	store := db.OpenStore(handle)
+	box, err := auth.NewSecretBox("test-secret-at-least-16-chars")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &Server{store: store, auth: auth.NewService(store, box, &config.Config{}), logger: slog.Default()}
+	ctx := context.Background()
+	if err := store.Projects.CreateProject(ctx, &db.Project{ID: "p1", Name: "Tools"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Projects.CreateEnvironment(ctx, &db.Environment{ID: "env-1", ProjectID: "p1", Name: "production"}); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := server.auth.Seal("topsecret-admin-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &db.S3Storage{
+		ID: "storage-1", EnvironmentID: "env-1", Name: "files", Engine: db.S3EngineSeaweedFS,
+		Image: "chrislusf/seaweedfs:4.53", Status: db.StatusRunning, Region: "us-east-1",
+		AdminAccessKey: "meghify-admin-abc12345", AdminSecretEnc: sealed,
+		LoopbackPort: 18333, ForcePathStyle: true, Swappiness: -1,
+	}
+	if err := store.ObjectStorage.CreateS3Storage(ctx, st); err != nil {
+		t.Fatal(err)
+	}
+	compose, err := server.s3ComposeYAML(ctx, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"seaweedfs-master:",
+		"seaweedfs-admin:",
+		"image: 'chrislusf/seaweedfs:4.53'",
+		"-adminPassword=${SERVICE_PASSWORD_ADMIN}",
+		"127.0.0.1:18333:8333",
+		"condition: service_healthy",
+	} {
+		if !strings.Contains(compose, want) {
+			t.Errorf("compose missing %q:\n%s", want, compose)
+		}
+	}
+	if strings.Contains(compose, "topsecret-admin-password") {
+		t.Errorf("compose leaked the admin secret:\n%s", compose)
 	}
 }
 

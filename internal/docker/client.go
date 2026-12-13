@@ -150,7 +150,7 @@ type ContainerSpec struct {
 	Volumes       []Mount
 	Networks      []string
 	RestartPolicy container.RestartPolicyMode
-	HealthCheck   *container.HealthConfig
+	HealthCheck   *HealthConfig
 	MemoryLimit   int64
 	CPULimit      float64
 	// Advanced resource constraints; zero/empty/nil keeps the engine default.
@@ -167,6 +167,11 @@ type ContainerSpec struct {
 	// engine default.
 	ShmSize int64
 }
+
+// HealthConfig is the Docker healthcheck configuration alias used by
+// ContainerSpec (panel-managed engines set one so Docker itself tracks
+// readiness in `docker ps` status).
+type HealthConfig = container.HealthConfig
 
 // Mount is a bind or named volume mapping.
 type Mount struct {
@@ -1087,7 +1092,10 @@ func isNotFound(err error) bool {
 	if err == nil {
 		return false
 	}
-	return strings.Contains(err.Error(), "No such") ||
-		strings.Contains(err.Error(), "not found") ||
-		strings.Contains(err.Error(), "404")
+	// Daemon wording varies by version ("No such volume", "no such
+	// volume", "not found") — match case-insensitively.
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "no such") ||
+		strings.Contains(msg, "not found") ||
+		strings.Contains(msg, "404")
 }
