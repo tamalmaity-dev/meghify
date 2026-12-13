@@ -1893,7 +1893,7 @@ export function ProjectDetailPage() {
                           }
                           title={environmentId === "" ? "No environment available yet" : undefined}
                         >
-                          Deploy
+                          Configure
                           <ArrowRight className="h-3.5 w-3.5" />
                         </Button>
                       </div>
@@ -1909,8 +1909,8 @@ export function ProjectDetailPage() {
       <Modal
         open={s3Form !== null}
         onClose={() => setS3Form(null)}
-        title={s3Form?.engine === "garage" ? "Deploy Garage S3 storage" : "Deploy SeaweedFS S3 storage"}
-        description="One-click managed S3-compatible storage in this environment. Pick a name and server — buckets and access keys come next on its detail page."
+        title={s3Form?.engine === "garage" ? "Configure Garage S3 storage" : "Configure SeaweedFS S3 storage"}
+        description="Configure this S3-compatible storage, then deploy. Buckets and access keys come next on its detail page."
         footer={
           <>
             <Button variant="ghost" onClick={() => setS3Form(null)} disabled={createS3Storage.isPending}>
