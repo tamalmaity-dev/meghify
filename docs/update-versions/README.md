@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.40.0](0.40.0.md) | 2026-12-19 | Feature: one-click Appwrite and Supabase managed services inside projects - generated Compose stacks, sealed credentials, asset materialization, automatic or custom public hostnames, Traefik path routing, service detail page with endpoints/containers/compose/deploy+runtime logs/credentials/danger zone, start/stop/delete lifecycle, startup route reconciliation, project/environment teardown cleanup; migration 026 |
 | [0.39.5](0.39.5.md) | 2026-12-19 | S3 hardening + automatic public links: panel-domain or `sslip.io` endpoint host auto-generated, clickable Public/Admin links + suggested-host Configure flow; fixed key routes/revoke rollback, force bucket delete emptying, stale-container recreation, teardown cleanup, port collisions, compose env redaction, admin-only container file read/download for apps/databases/S3, shared network join for all apps |
 | [0.39.4](0.39.4.md) | 2026-12-14 | Fix: SeaweedFS deploy restart-looped with "permission denied" reading s3.json — engine configs were copied 0600 root-only while the process runs as non-root `weed`; now 0644 (panel-only config volume). Affected storages recover via Start after updating. Successful deploys now land on the Configure section |
 | [0.39.3](0.39.3.md) | 2026-12-14 | UI parity: SeaweedFS/Garage resource cards now say **Configure →** like database cards — the configure dialog opens first, Deploy happens inside it |

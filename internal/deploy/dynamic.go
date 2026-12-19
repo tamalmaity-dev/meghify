@@ -362,6 +362,7 @@ func (p *Pipeline) ReconcileRoutes(parent context.Context, logf func(msg string,
 				}
 			}
 		}
+		p.reconcileManagedRoutes(ctx, logf)
 		return
 	}
 
@@ -402,6 +403,7 @@ func (p *Pipeline) ReconcileRoutes(parent context.Context, logf func(msg string,
 			}
 		}
 	}
+	p.reconcileManagedRoutes(ctx, logf)
 }
 
 // S3EnginePort is the in-container S3 API port per engine.

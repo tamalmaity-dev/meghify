@@ -204,6 +204,14 @@ func (s *Server) s3NodeIPv4(ctx context.Context, nodeID string) string {
 // same zero-DNS convenience Coolify offers. The short ID keeps two storages
 // with the same display name from fighting over one hostname.
 func (s *Server) s3DefaultEndpointHost(ctx context.Context, name, id, nodeID string) string {
+	return s.defaultEndpointHost(ctx, "s3", name, id, nodeID)
+}
+
+// defaultEndpointHost derives <prefix>-<slug>-<short-id>.<panel-host> when the
+// panel's public URL is a real domain, otherwise falls back to an sslip.io
+// name pointing at the node's public IPv4. Shared by S3 storages and managed
+// services; the short ID keeps two resources with the same name apart.
+func (s *Server) defaultEndpointHost(ctx context.Context, prefix, name, id, nodeID string) string {
 	slug := s3Slug(name)
 	if slug == "" {
 		slug = "storage"
@@ -220,14 +228,14 @@ func (s *Server) s3DefaultEndpointHost(ctx context.Context, name, id, nodeID str
 			slug += "-" + shortID
 		}
 	}
-	prefix := "s3-" + slug
+	hostPrefix := prefix + "-" + slug
 
 	if raw := s.publicURL(ctx); raw != "" {
 		if u, err := url.Parse(raw); err == nil {
 			host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
 			if host != "" && host != "localhost" && net.ParseIP(host) == nil && strings.Contains(host, ".") {
 				if normalized, nerr := normalizeS3EndpointHost(host); nerr == nil {
-					return prefix + "." + normalized
+					return hostPrefix + "." + normalized
 				}
 			}
 		}
@@ -236,7 +244,7 @@ func (s *Server) s3DefaultEndpointHost(ctx context.Context, name, id, nodeID str
 	if ip == "" {
 		return ""
 	}
-	return fmt.Sprintf("%s.%s.sslip.io", prefix, ip)
+	return fmt.Sprintf("%s.%s.sslip.io", hostPrefix, ip)
 }
 
 // s3SyncRoutes pushes the storage's public routes and reports failures so

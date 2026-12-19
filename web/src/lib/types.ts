@@ -360,16 +360,49 @@ export interface S3AccessKey {
   revokedAt?: string;
 }
 
+export interface ServiceContainerRow {
+  name: string;
+  service: string;
+  image: string;
+  state: string;
+}
+
 export interface Service {
   id: string;
   environmentId: string;
   nodeId?: string;
   name: string;
   kind: string;
-  compose: string;
   status: string;
+  description?: string;
+  endpointHost?: string;
+  lastOperationLog?: string;
+  projectId?: string;
+  projectName?: string;
+  environmentName?: string;
+  publicUrl?: string;
+  consoleUrl?: string;
+  apiUrl?: string;
+  suggestedEndpointHost?: string;
+  containers?: ServiceContainerRow[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface ServiceCredentials {
+  kind: string;
+  endpoint: string;
+  consoleUrl?: string;
+  apiUrl?: string;
+  dashboardUrl?: string;
+  username?: string;
+  password?: string;
+  anonKey?: string;
+  serviceRoleKey?: string;
+  jwtSecret?: string;
+  postgresPassword?: string;
+  envSnippet?: string;
+  note?: string;
 }
 
 export interface EnvVar {

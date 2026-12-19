@@ -1,0 +1,152 @@
+package deploy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/tamalmaity-dev/meghify/internal/db"
+	"github.com/tamalmaity-dev/meghify/internal/services"
+)
+
+// ServiceDynamicConfigYAML renders Traefik file-provider routing for a
+// managed one-click service. Every route gets its own load-balancer service
+// and HTTP/HTTPS router pair; longer path prefixes win in Traefik's rule
+// priority, so Appwrite's /v1/realtime reaches realtime while /v1 reaches the
+// API and / reaches the console.
+func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, certResolver bool) string {
+	slug := "svc-" + sanitizeName(serviceID)
+	out := &strings.Builder{}
+	out.WriteString("# Dynamic routing for service " + serviceID + ", managed by meghify.\n")
+	host = strings.ToLower(strings.TrimSpace(strings.SplitN(host, ":", 2)[0]))
+	if host == "" || len(routes) == 0 {
+		return out.String()
+	}
+	out.WriteString("http:\n")
+	out.WriteString("  routers:\n")
+	for i, route := range routes {
+		if route.ContainerName == "" || route.Port <= 0 {
+			continue
+		}
+		rule := "Host(`" + host + "`)"
+		if prefix := strings.TrimSpace(route.PathPrefix); prefix != "" && prefix != "/" {
+			rule += " && PathPrefix(`" + prefix + "`)"
+		}
+		key := fmt.Sprintf("%s-%d", slug, i)
+		out.WriteString("    https-" + key + ":\n")
+		out.WriteString("      entryPoints:\n        - https\n")
+		out.WriteString("      rule: " + yamlString(rule) + "\n")
+		out.WriteString("      service: " + key + "\n")
+		if certResolver {
+			out.WriteString("      tls:\n        certResolver: letsencrypt\n")
+		} else {
+			out.WriteString("      tls: {}\n")
+		}
+		out.WriteString("    http-" + key + ":\n")
+		out.WriteString("      entryPoints:\n        - http\n")
+		out.WriteString("      rule: " + yamlString(rule) + "\n")
+		out.WriteString("      service: " + key + "\n")
+	}
+	out.WriteString("  services:\n")
+	for i, route := range routes {
+		if route.ContainerName == "" || route.Port <= 0 {
+			continue
+		}
+		key := fmt.Sprintf("%s-%d", slug, i)
+		backend := "http://" + route.ContainerName + ":" + fmt.Sprint(route.Port)
+		out.WriteString("    " + key + ":\n")
+		out.WriteString("      loadBalancer:\n        passHostHeader: true\n        servers:\n")
+		out.WriteString("          - url: " + yamlString(backend) + "\n")
+	}
+	return out.String()
+}
+
+// ServiceRoutes pushes one managed service's public routing into the running
+// proxy on its node. An empty host clears the routes. Like S3 routing, it
+// provisions the proxy on demand for a node that only hosts this service.
+func (p *Pipeline) ServiceRoutes(ctx context.Context, nodeID, serviceID, host string, routes []services.Route) error {
+	emptyHost := strings.TrimSpace(host) == ""
+	if p.proxyImage == "" {
+		if emptyHost {
+			return nil
+		}
+		return errors.New("reverse proxy is not configured on this panel (proxy image is empty); public service routing is unavailable")
+	}
+	target := p.forNode(ctx, nodeID)
+	if target.clientErr != nil {
+		return target.clientErr
+	}
+	if target.client == nil {
+		return errors.New("no docker engine is configured for the target node")
+	}
+	fileName := "svc-" + serviceID + ".yml"
+	if emptyHost {
+		proxy, err := target.client.ContainerByName(ctx, "proxy")
+		if err != nil {
+			return err
+		}
+		if proxy == nil {
+			return nil
+		}
+		content := ServiceDynamicConfigYAML(serviceID, "", nil, p.ACMEEmail(ctx) != "")
+		return target.client.CopyToContainer(ctx, proxy.ID, proxyDynDir+"/", tarEntry(fileName, 0o644, content))
+	}
+	if err := target.client.EnsureVolume(ctx, proxyCfgVolume); err != nil {
+		return err
+	}
+	proxy, err := target.client.ContainerByName(ctx, "proxy")
+	if err != nil {
+		return err
+	}
+	if proxy == nil {
+		if err := target.ensureProxy(ctx, io.Discard); err != nil {
+			return err
+		}
+		proxy, err = target.client.ContainerByName(ctx, "proxy")
+		if err != nil {
+			return err
+		}
+		if proxy == nil {
+			return errors.New("the proxy container is missing")
+		}
+	}
+	content := ServiceDynamicConfigYAML(serviceID, host, routes, p.ACMEEmail(ctx) != "")
+	return target.client.CopyToContainer(ctx, proxy.ID, proxyDynDir+"/", tarEntry(fileName, 0o644, content))
+}
+
+// ClearServiceRoutes removes a managed service's public routing file.
+func (p *Pipeline) ClearServiceRoutes(ctx context.Context, nodeID, serviceID string) error {
+	return p.ServiceRoutes(ctx, nodeID, serviceID, "", nil)
+}
+
+// ManagedServiceRoutes applies the current host and route list from a service
+// row; handlers use it after create/edit and boot reconciliation.
+func (p *Pipeline) ManagedServiceRoutes(ctx context.Context, service *db.Service) error {
+	if service == nil || !services.IsManaged(service.Kind) {
+		return nil
+	}
+	return p.ServiceRoutes(ctx, service.NodeID, service.ID, service.EndpointHost, services.ExposedRoutes(service.Kind, service.ID))
+}
+
+// reconcileManagedRoutes rewrites every managed service's route file from the
+// database at boot. Never fatal; failures are logged.
+func (p *Pipeline) reconcileManagedRoutes(ctx context.Context, logf func(msg string, args ...any)) {
+	if p.store == nil || p.proxyImage == "" {
+		return
+	}
+	list, err := p.store.Resources.ListServices(ctx)
+	if err != nil {
+		logf("proxy route reconcile could not list services", "error", err)
+		return
+	}
+	for _, service := range list {
+		if service == nil || !services.IsManaged(service.Kind) || strings.TrimSpace(service.EndpointHost) == "" {
+			continue
+		}
+		if err := p.ManagedServiceRoutes(ctx, service); err != nil {
+			logf("proxy route reconcile failed for service", "service", service.ID, "error", err)
+		}
+	}
+}

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
+  Boxes,
   ChevronLeft,
   ChevronRight,
   Database as DatabaseIcon,
@@ -44,11 +45,12 @@ import type {
   Node,
   Project,
   S3Storage,
+  Service,
 } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
 
 type SourceKind = "git" | "github" | "dockerfile" | "compose" | "image";
-type Category = "all" | "applications" | "databases" | "storage";
+type Category = "all" | "applications" | "databases" | "storage" | "services";
 
 const S3_ENGINE_CARDS = [
   {
@@ -66,6 +68,25 @@ const S3_ENGINE_CARDS = [
       "Lightweight S3 storage that scales to multi-server clusters later — same buckets and keys, one-click deploy.",
     monogram: "Gr",
     iconClass: "bg-sky-500/15 text-sky-600 dark:text-sky-300",
+  },
+];
+
+const SERVICE_CARDS = [
+  {
+    kind: "appwrite",
+    title: "Appwrite",
+    description:
+      "Open-source backend platform with a self-hosted console, Auth, Databases, Storage, Functions, Realtime and an Appwrite-compatible API.",
+    monogram: "Aw",
+    iconClass: "bg-pink-500/15 text-pink-600 dark:text-pink-300",
+  },
+  {
+    kind: "supabase",
+    title: "Supabase",
+    description:
+      "Postgres backend platform with Studio, Auth, REST and GraphQL, Realtime, Storage, Edge Functions and a connection pooler behind one Envoy gateway.",
+    monogram: "Sb",
+    iconClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
   },
 ];
 
@@ -441,6 +462,13 @@ export function ProjectDetailPage() {
     nodeId: string;
     endpointHost: string;
   } | null>(null);
+  const [serviceForm, setServiceForm] = useState<{
+    kind: string;
+    name: string;
+    nodeId: string;
+    endpointHost: string;
+    description: string;
+  } | null>(null);
   const environments = useQuery({
     queryKey: ["environments", projectId],
     queryFn: () => api.get<{ id: string; name: string }[]>(`/projects/${projectId}/environments`),
@@ -470,9 +498,15 @@ export function ProjectDetailPage() {
   });
 
   const environmentId = envId || environments.data?.[0]?.id || "";
+  const servicesQuery = useQuery({
+    queryKey: ["services", environmentId],
+    queryFn: () => api.get<Service[]>(`/services?environmentId=${encodeURIComponent(environmentId)}`),
+    enabled: environmentId !== "",
+  });
   const appList = (apps.data ?? []).filter((app) => app.environmentId === environmentId);
   const dbList = (databases.data ?? []).filter((db) => db.environmentId === environmentId);
   const s3List = (s3Storages.data ?? []).filter((s) => s.environmentId === environmentId);
+  const serviceList = servicesQuery.data ?? [];
   const installationsFor = (appId: string) =>
     (githubInstallations.data ?? []).filter((installation) => installation.githubAppId === appId);
 
@@ -600,6 +634,24 @@ export function ProjectDetailPage() {
     onError: (error) => toast.error(errorText(error)),
   });
 
+  const createManagedService = useMutation({
+    mutationFn: (payload: {
+      environmentId: string;
+      kind: string;
+      name: string;
+      nodeId: string;
+      endpointHost: string;
+      description: string;
+    }) => api.post<Service>("/services", payload),
+    onSuccess: async (created) => {
+      await queryClient.invalidateQueries({ queryKey: ["services"] });
+      setServiceForm(null);
+      toast.success(`${created.name} is deploying`);
+      void navigate({ to: "/services/$serviceId", params: { serviceId: created.id } });
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
+
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [confirmDeleteName, setConfirmDeleteName] = useState("");
 
@@ -702,6 +754,15 @@ export function ProjectDetailPage() {
     () =>
       S3_ENGINE_CARDS.filter((card) =>
         matches(card.title, `${card.description} S3 object storage buckets files`),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [query],
+  );
+
+  const filteredServiceCards = useMemo(
+    () =>
+      SERVICE_CARDS.filter((card) =>
+        matches(card.title, `${card.description} appwrite supabase backend baas managed service`),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [query],
@@ -922,6 +983,65 @@ export function ProjectDetailPage() {
                       <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
                     </Link>
                   ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="mt-4">
+            <CardHeader>
+              <CardTitle>Managed services</CardTitle>
+              <span className="text-[11px] text-faint">
+                {serviceList.length === 1 ? "1 service" : `${serviceList.length} services`}
+              </span>
+            </CardHeader>
+            <CardContent className={serviceList.length === 0 ? "p-0" : "p-3 pt-3"}>
+              {serviceList.length === 0 ? (
+                <p className="px-4 py-6 text-center text-[12px] text-muted">
+                  {isAdmin ? (
+                    <>
+                      No managed services yet -{" "}
+                      <button className="font-medium text-brand hover:underline" onClick={() => setView("choose")}>
+                        add a resource
+                      </button>
+                      .
+                    </>
+                  ) : (
+                    "No managed services yet. An administrator can add one."
+                  )}
+                </p>
+              ) : (
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  {serviceList.map((service) => {
+                    const card = SERVICE_CARDS.find((item) => item.kind === service.kind);
+                    return (
+                      <Link
+                        key={service.id}
+                        to="/services/$serviceId"
+                        params={{ serviceId: service.id }}
+                        className="group flex items-center gap-3 rounded-lg border border-line/70 bg-recessed/40 px-3.5 py-3 transition-colors hover:border-brand/45"
+                      >
+                        <span
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold ${card?.iconClass ?? "bg-brand/15 text-brand"}`}
+                        >
+                          {card?.monogram ?? <Boxes className="h-4 w-4" />}
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-2">
+                            <span className="truncate text-[13px] font-semibold text-ink group-hover:text-brand">
+                              {service.name}
+                            </span>
+                            <StatusBadge status={service.status} />
+                          </span>
+                          <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
+                            {card?.title ?? service.kind}
+                            {service.endpointHost ? ` - ${service.endpointHost}` : ""}
+                          </span>
+                        </span>
+                        <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
+                      </Link>
+                    );
+                  })}
                 </div>
               )}
             </CardContent>
@@ -1729,7 +1849,7 @@ export function ProjectDetailPage() {
 
           <PageHeader
             title="Choose a resource"
-            description="Deploy an application or provision a database in this environment."
+            description="Deploy an application or provision a database, object storage or managed service in this environment."
           />
 
           <div className="mb-3 flex flex-wrap items-center gap-2">
@@ -1751,10 +1871,11 @@ export function ProjectDetailPage() {
               <option value="applications">Applications</option>
               <option value="databases">Databases</option>
               <option value="storage">Object storage (S3)</option>
+              <option value="services">Managed services</option>
             </Select>
           </div>
 
-          {category !== "databases" && filteredSources.length > 0 && (
+          {(category === "all" || category === "applications") && filteredSources.length > 0 && (
             <Card className="mb-4">
               <CardHeader>
                 <CardTitle>Applications</CardTitle>
@@ -1811,7 +1932,7 @@ export function ProjectDetailPage() {
             </Card>
           )}
 
-          {category !== "applications" && filteredDatabases.length > 0 && (
+          {(category === "all" || category === "databases") && filteredDatabases.length > 0 && (
             <Card>
               <CardHeader>
                 <CardTitle>Databases</CardTitle>
@@ -1864,7 +1985,7 @@ export function ProjectDetailPage() {
             </Card>
           )}
 
-          {category !== "applications" && category !== "databases" && filteredS3Engines.length > 0 && (
+          {(category === "all" || category === "storage") && filteredS3Engines.length > 0 && (
             <Card className="mt-4">
               <CardHeader>
                 <CardTitle>Object storage (S3)</CardTitle>
@@ -1920,8 +2041,168 @@ export function ProjectDetailPage() {
               </CardContent>
             </Card>
           )}
+
+          {(category === "all" || category === "services") && filteredServiceCards.length > 0 && (
+            <Card className="mt-4">
+              <CardHeader>
+                <CardTitle>Managed services</CardTitle>
+                <span className="text-[11px] text-faint">
+                  One-click Appwrite and Supabase stacks with generated credentials and public URLs
+                </span>
+              </CardHeader>
+              <CardContent>
+                <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                  {filteredServiceCards.map((card) => (
+                    <div
+                      key={card.kind}
+                      className="flex flex-col rounded-xl border border-line/70 bg-recessed/35 p-3.5 transition-colors hover:border-brand/45"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[12px] font-bold ${card.iconClass}`}
+                        >
+                          {card.monogram}
+                        </span>
+                        <div className="truncate text-[13px] font-semibold text-ink">{card.title}</div>
+                      </div>
+                      <p className="mt-3 flex-1 text-[11.5px] leading-relaxed text-muted">
+                        {card.description}
+                      </p>
+                      <div className="mt-3 flex items-center justify-between border-t border-line/45 pt-3">
+                        <span className="flex items-center gap-2 text-faint">
+                          <Boxes className="h-3.5 w-3.5" />
+                          <FileText className="h-3.5 w-3.5" />
+                        </span>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() =>
+                            setServiceForm({
+                              kind: card.kind,
+                              name: card.kind,
+                              nodeId: "",
+                              endpointHost: "",
+                              description: "",
+                            })
+                          }
+                          title={environmentId === "" ? "No environment available yet" : undefined}
+                        >
+                          Configure
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+          )}
         </>
       )}
+
+      <Modal
+        open={serviceForm !== null}
+        onClose={() => setServiceForm(null)}
+        title={`Configure ${serviceForm?.kind === "supabase" ? "Supabase" : "Appwrite"}`}
+        description="Meghify generates the stack definition, config files and credentials, then deploys it in the background. The public URL and credentials appear on the service page."
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setServiceForm(null)} disabled={createManagedService.isPending}>
+              Cancel
+            </Button>
+            <Button
+              variant="primary"
+              disabled={
+                !serviceForm ||
+                serviceForm.name.trim() === "" ||
+                environmentId === "" ||
+                createManagedService.isPending
+              }
+              onClick={() =>
+                serviceForm &&
+                createManagedService.mutate({
+                  environmentId,
+                  kind: serviceForm.kind,
+                  name: serviceForm.name.trim(),
+                  nodeId: serviceForm.nodeId,
+                  endpointHost: serviceForm.endpointHost.trim(),
+                  description: serviceForm.description.trim(),
+                })
+              }
+            >
+              {createManagedService.isPending ? "Deploying?" : "Deploy service"}
+            </Button>
+          </>
+        }
+      >
+        {serviceForm && (
+          <div className="space-y-3">
+            <div>
+              <Label htmlFor="service-name">Name</Label>
+              <Input
+                id="service-name"
+                value={serviceForm.name}
+                onChange={(event) => setServiceForm({ ...serviceForm, name: event.target.value })}
+                placeholder={serviceForm.kind}
+                autoFocus
+              />
+            </div>
+            <div>
+              <Label htmlFor="service-description">Description</Label>
+              <Input
+                id="service-description"
+                value={serviceForm.description}
+                onChange={(event) =>
+                  setServiceForm({ ...serviceForm, description: event.target.value })
+                }
+                placeholder="Optional"
+              />
+            </div>
+            <div>
+              <Label htmlFor="service-endpoint-host">Public hostname (optional)</Label>
+              <Input
+                id="service-endpoint-host"
+                value={serviceForm.endpointHost}
+                onChange={(event) =>
+                  setServiceForm({ ...serviceForm, endpointHost: event.target.value })
+                }
+                placeholder="auto-generated (panel domain or sslip.io)"
+                className="font-mono"
+                spellCheck={false}
+              />
+              <p className="mt-1 text-[11px] text-faint">
+                Leave empty to auto-generate a hostname from the panel domain or the server&apos;s
+                public IP via sslip.io. You can edit it later on the service page.
+              </p>
+            </div>
+            <div>
+              <Label htmlFor="service-node">Server</Label>
+              <Select
+                id="service-node"
+                value={serviceForm.nodeId}
+                onChange={(event) => setServiceForm({ ...serviceForm, nodeId: event.target.value })}
+              >
+                <option value="">This server</option>
+                {(nodes.data ?? [])
+                  .filter((node) => node.id !== "local")
+                  .map((node) => (
+                    <option key={node.id} value={node.id}>
+                      {node.name}
+                      {node.address ? ` (${node.address})` : ""}
+                    </option>
+                  ))}
+              </Select>
+              <p className="mt-1 text-[10.5px] text-faint">
+                The server cannot be changed after deployment. Appwrite and Supabase run several
+                containers and require Docker socket access for their bundled components.
+              </p>
+            </div>
+            {createManagedService.isError && (
+              <p className="text-[11px] text-danger">{errorText(createManagedService.error)}</p>
+            )}
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={s3Form !== null}

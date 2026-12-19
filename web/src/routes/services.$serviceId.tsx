@@ -1,0 +1,831 @@
+import { useEffect, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FileText,
+  History,
+  KeyRound,
+  Play,
+  RefreshCw,
+  Settings,
+  ShieldAlert,
+  Square,
+  Trash2,
+} from "lucide-react";
+import { toast } from "sonner";
+import { cn } from "@/lib/utils";
+import { api } from "@/lib/api";
+import { PageHeader } from "@/components/app-shell";
+import { RuntimeLogs } from "@/components/runtime-logs";
+import { useSession } from "@/lib/session";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Input, Label, Select } from "@/components/ui/input";
+import { Modal } from "@/components/ui/modal";
+import { StatusBadge } from "@/components/ui/badge";
+import { Table, Td, Th, Tr } from "@/components/ui/table";
+import type { Service, ServiceCredentials } from "@/lib/types";
+import { createFileRoute } from "@tanstack/react-router";
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+const SECTIONS = [
+  { key: "general", label: "General", icon: Settings },
+  { key: "credentials", label: "Credentials", icon: KeyRound },
+  { key: "deploymentLogs", label: "Deployment log", icon: History },
+  { key: "runtimeLogs", label: "Runtime logs", icon: FileText },
+  { key: "danger", label: "Danger zone", icon: ShieldAlert },
+] as const;
+
+type Section = (typeof SECTIONS)[number]["key"];
+
+const KIND_LABELS: Record<string, string> = {
+  appwrite: "Appwrite",
+  supabase: "Supabase",
+  compose: "Docker Compose",
+};
+
+const KIND_MONOGRAMS: Record<string, string> = {
+  appwrite: "Aw",
+  supabase: "Sb",
+  compose: "Dc",
+};
+
+async function copyText(label: string, value: string) {
+  try {
+    await navigator.clipboard.writeText(value);
+    toast.success(`${label} copied`);
+  } catch {
+    toast.error("Clipboard is unavailable on this origin.");
+  }
+}
+
+function EndpointRow({
+  label,
+  value,
+  href,
+  note,
+}: {
+  label: string;
+  value: string;
+  href?: string;
+  note?: string;
+}) {
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-48 shrink-0 text-[12px] text-muted">{label}</span>
+      <span className="min-w-0 flex-1">
+        {href ? (
+          <a
+            href={href}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex max-w-full items-center gap-1 font-mono text-[12px] text-brand underline decoration-brand/35 underline-offset-2 hover:text-brand/80"
+            title={value}
+          >
+            <span className="truncate">{value}</span>
+            <ExternalLink className="h-3 w-3 shrink-0" />
+          </a>
+        ) : (
+          <span className="block truncate font-mono text-[12px] text-ink" title={value}>
+            {value || "-"}
+          </span>
+        )}
+        {note && <span className="mt-0.5 block text-[11px] text-faint">{note}</span>}
+      </span>
+      {value && (
+        <Button
+          variant="ghost"
+          size="icon"
+          title={`Copy ${label}`}
+          onClick={() => void copyText(label, value)}
+        >
+          <Copy className="h-3.5 w-3.5" />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+function CredentialRow({
+  label,
+  value,
+  multiline,
+}: {
+  label: string;
+  value?: string;
+  multiline?: boolean;
+}) {
+  if (!value) return null;
+  return (
+    <div className="flex items-start gap-2 rounded-lg border border-line/60 bg-recessed/35 px-3 py-2">
+      <div className="min-w-0 flex-1">
+        <div className="text-[10.5px] font-medium tracking-wide text-faint uppercase">{label}</div>
+        <div
+          className={cn(
+            "mt-0.5 font-mono text-[12px] break-all text-ink",
+            multiline && "whitespace-pre-wrap",
+          )}
+        >
+          {value}
+        </div>
+      </div>
+      <Button
+        variant="ghost"
+        size="icon"
+        title={`Copy ${label}`}
+        onClick={() => void copyText(label, value)}
+      >
+        <Copy className="h-3.5 w-3.5" />
+      </Button>
+    </div>
+  );
+}
+
+export function ServiceDetailPage() {
+  const { serviceId } = useParams({ from: "/services/$serviceId" });
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const { user } = useSession();
+  const isAdmin = user?.role === "admin";
+  const { section: initialSection } = useSearch({ from: "/services/$serviceId" });
+  const [section, setSection] = useState<Section>(() =>
+    SECTIONS.some((s) => s.key === initialSection) ? (initialSection as Section) : "general",
+  );
+  const [form, setForm] = useState({ name: "", description: "", endpointHost: "" });
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [revealCredentials, setRevealCredentials] = useState(false);
+  const [logContainer, setLogContainer] = useState("");
+
+  const serviceQuery = useQuery({
+    queryKey: ["service", serviceId],
+    queryFn: () => api.get<Service>(`/services/${serviceId}`),
+    refetchInterval: (query) => (query.state.data?.status === "deploying" ? 2500 : false),
+  });
+  const service = serviceQuery.data;
+
+  useEffect(() => {
+    if (service) {
+      setForm({
+        name: service.name,
+        description: service.description ?? "",
+        endpointHost: service.endpointHost ?? "",
+      });
+    }
+  }, [service?.id, service?.updatedAt]);
+
+  const composeQuery = useQuery({
+    queryKey: ["service-compose", serviceId],
+    queryFn: () => api.get<{ compose: string }>(`/services/${serviceId}/compose`),
+    enabled: composeOpen && isAdmin,
+  });
+
+  const credentialsQuery = useQuery({
+    queryKey: ["service-credentials", serviceId],
+    queryFn: () => api.get<ServiceCredentials>(`/services/${serviceId}/credentials`),
+    enabled: isAdmin && section === "credentials" && revealCredentials,
+    staleTime: 0,
+  });
+
+  const deployLogQuery = useQuery({
+    queryKey: ["service-deploy-log", serviceId],
+    queryFn: () => api.get<{ log: string }>(`/services/${serviceId}/deploy-log`),
+    enabled: isAdmin && (section === "deploymentLogs" || service?.status === "deploying"),
+    refetchInterval: service?.status === "deploying" ? 2000 : false,
+  });
+
+  const invalidate = async () => {
+    await queryClient.invalidateQueries({ queryKey: ["service", serviceId] });
+    await queryClient.invalidateQueries({ queryKey: ["services"] });
+  };
+
+  const save = useMutation({
+    mutationFn: () =>
+      api.put<Service>(`/services/${serviceId}`, {
+        name: form.name.trim(),
+        description: form.description,
+        endpointHost: form.endpointHost.trim(),
+      }),
+    onSuccess: async (_updated, _variables) => {
+      toast.success("Service details saved");
+      await invalidate();
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
+
+  const deployAction = useMutation({
+    mutationFn: () => api.post<Service>(`/services/${serviceId}/deploy`),
+    onSuccess: async () => {
+      toast.success("Deployment queued");
+      await invalidate();
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
+
+  const stopAction = useMutation({
+    mutationFn: () => api.post<Service>(`/services/${serviceId}/stop`),
+    onSuccess: async () => {
+      toast.success("Service stopped");
+      await invalidate();
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
+
+  const remove = useMutation({
+    mutationFn: () => api.delete(`/services/${serviceId}`),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["services"] });
+      toast.success("Managed service deleted");
+      if (service?.projectId) {
+        void navigate({ to: "/projects/$projectId", params: { projectId: service.projectId } });
+      } else {
+        void navigate({ to: "/projects" });
+      }
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
+
+  if (serviceQuery.isLoading || !service) {
+    return (
+      <p className="py-10 text-center text-[12px] text-muted">
+        {serviceQuery.isError ? errorText(serviceQuery.error) : "Loading service..."}
+      </p>
+    );
+  }
+
+  const deploying = service.status === "deploying";
+  const running = service.status === "running";
+  const dirty =
+    form.name.trim() !== service.name ||
+    form.description !== (service.description ?? "") ||
+    form.endpointHost.trim() !== (service.endpointHost ?? "");
+  const containers = service.containers ?? [];
+  const label = KIND_LABELS[service.kind] ?? service.kind;
+  const monogram = KIND_MONOGRAMS[service.kind] ?? service.kind.slice(0, 2).toUpperCase();
+  const creds = credentialsQuery.data;
+  const deployLog = deployLogQuery.data?.log ?? "";
+  const kindTileClass =
+    service.kind === "appwrite"
+      ? "bg-pink-500/15 text-pink-600 dark:text-pink-300"
+      : service.kind === "supabase"
+        ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+        : "bg-brand/15 text-brand";
+
+  return (
+    <>
+      {service.projectId ? (
+        <nav
+          aria-label="Breadcrumb"
+          className="mb-2 flex flex-wrap items-center gap-1 text-[11.5px] text-muted"
+        >
+          <Link to="/projects" className="transition-colors hover:text-ink">
+            Projects
+          </Link>
+          <ChevronRight className="h-3 w-3 text-faint" />
+          <Link
+            to="/projects/$projectId"
+            params={{ projectId: service.projectId }}
+            className="transition-colors hover:text-ink"
+          >
+            {service.projectName ?? "Project"}
+          </Link>
+          <ChevronRight className="h-3 w-3 text-faint" />
+          <span>{service.environmentName ?? "Environment"}</span>
+          <ChevronRight className="h-3 w-3 text-faint" />
+          <span className="text-ink">{service.name}</span>
+        </nav>
+      ) : (
+        <Link
+          to="/projects"
+          className="mb-2 inline-flex items-center gap-1 text-[11.5px] text-muted transition-colors hover:text-ink"
+        >
+          <ChevronLeft className="h-3.5 w-3.5" />
+          All projects
+        </Link>
+      )}
+
+      <PageHeader
+        title={service.name}
+        description={`${label} managed service${service.description ? ` - ${service.description}` : ""}`}
+        actions={
+          <div className="flex items-center gap-2">
+            <StatusBadge status={service.status} />
+            {running && (
+              <Button
+                variant="neutral"
+                size="sm"
+                disabled={!isAdmin || stopAction.isPending || deploying}
+                onClick={() => stopAction.mutate()}
+              >
+                <Square className="h-3.5 w-3.5" /> Stop
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!isAdmin || deployAction.isPending || deploying}
+              onClick={() => deployAction.mutate()}
+              title={running ? "Recreate the stack with the saved configuration" : "Deploy this service"}
+            >
+              {running ? (
+                <>
+                  <RefreshCw className="h-3.5 w-3.5" /> Restart
+                </>
+              ) : (
+                <>
+                  <Play className="h-3.5 w-3.5" /> {deploying ? "Deploying..." : "Deploy"}
+                </>
+              )}
+            </Button>
+          </div>
+        }
+      />
+
+      {!isAdmin && (
+        <p className="mb-4 rounded-lg border border-line/70 bg-recessed/45 px-3 py-2 text-[11.5px] text-muted">
+          Members can view this managed service. Changing settings, deploying and viewing
+          credentials requires an administrator.
+        </p>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-[210px_minmax(0,1fr)]">
+        <nav className="flex gap-1 overflow-x-auto pb-1 lg:flex-col lg:overflow-visible lg:pb-0">
+          {SECTIONS.map((item) => {
+            const Icon = item.icon;
+            const activeTab = section === item.key;
+            return (
+              <button
+                key={item.key}
+                onClick={() => setSection(item.key)}
+                className={cn(
+                  "flex h-8.5 items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] whitespace-nowrap transition-colors cursor-pointer",
+                  activeTab
+                    ? item.key === "danger"
+                      ? "bg-danger/12 font-medium text-danger"
+                      : "bg-brand/12 font-medium text-brand"
+                    : "text-muted hover:bg-recessed hover:text-ink",
+                  item.key === "danger" &&
+                    !activeTab &&
+                    "text-danger/80 hover:bg-danger/8 hover:text-danger",
+                )}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="min-w-0 space-y-4">
+          {section === "general" && (
+            <>
+              {service.status === "error" && service.lastOperationLog && (
+                <div className="rounded-lg border border-danger/30 bg-danger/8 px-3.5 py-3 text-[12px] text-danger">
+                  <div className="font-medium">Last operation failed</div>
+                  <p className="mt-1 break-words whitespace-pre-wrap">{service.lastOperationLog}</p>
+                </div>
+              )}
+
+              <Card>
+                <CardHeader>
+                  <CardTitle className="inline-flex items-center gap-2">
+                    <span
+                      className={cn(
+                        "flex h-7 w-7 items-center justify-center rounded-lg text-[11px] font-bold",
+                        kindTileClass,
+                      )}
+                    >
+                      {monogram}
+                    </span>
+                    Service details
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <Label htmlFor="service-name">Name *</Label>
+                      <Input
+                        id="service-name"
+                        value={form.name}
+                        disabled={!isAdmin}
+                        onChange={(event) => setForm({ ...form, name: event.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <Label htmlFor="service-desc">Description</Label>
+                      <Input
+                        id="service-desc"
+                        value={form.description}
+                        disabled={!isAdmin}
+                        onChange={(event) => setForm({ ...form, description: event.target.value })}
+                        placeholder="Optional"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <Label>Service type</Label>
+                      <Input value={label} disabled readOnly />
+                    </div>
+                    <div>
+                      <Label>Server</Label>
+                      <Input
+                        value={
+                          service.nodeId && service.nodeId !== "local" ? service.nodeId : "This server"
+                        }
+                        disabled
+                        readOnly
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <Label htmlFor="service-endpoint-host">Public endpoint host</Label>
+                    <Input
+                      id="service-endpoint-host"
+                      value={form.endpointHost}
+                      disabled={!isAdmin}
+                      onChange={(event) =>
+                        setForm({ ...form, endpointHost: event.target.value })
+                      }
+                      placeholder={service.suggestedEndpointHost || "appwrite.example.com"}
+                      className="font-mono"
+                      spellCheck={false}
+                    />
+                    <p className="mt-1 text-[11px] text-faint">
+                      Hostname routed through the proxy with HTTPS. Leave empty to derive it from
+                      the panel domain or the server&apos;s public IP. Changing it re-renders the
+                      service configuration and redeploys the stack without rotating credentials.
+                    </p>
+                  </div>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>Endpoints</CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {service.endpointHost ? (
+                    <>
+                      {service.kind === "appwrite" ? (
+                        <>
+                          <EndpointRow
+                            label="Console URL"
+                            value={service.consoleUrl ?? service.publicUrl ?? ""}
+                            href={service.consoleUrl ?? service.publicUrl}
+                          />
+                          <EndpointRow
+                            label="API endpoint"
+                            value={service.apiUrl ?? ""}
+                            href={service.apiUrl}
+                            note="Use this URL as the endpoint in Appwrite SDKs and the console."
+                          />
+                        </>
+                      ) : (
+                        <EndpointRow
+                          label="Dashboard & API URL"
+                          value={service.publicUrl ?? ""}
+                          href={service.publicUrl}
+                          note="Studio and the Supabase API gateway share this URL."
+                        />
+                      )}
+                    </>
+                  ) : (
+                    <p className="text-[12px] text-muted">
+                      No public hostname is configured yet.
+                      {service.suggestedEndpointHost
+                        ? ` Suggested host: ${service.suggestedEndpointHost}.`
+                        : ""}
+                    </p>
+                  )}
+                  <EndpointRow label="Compose project" value={`meghify-svc-${service.id}`} />
+                  <p className="pt-1 text-[11px] leading-relaxed text-faint">
+                    Traefik terminates TLS for the public hostname and forwards requests to the
+                    service containers over the shared <span className="font-mono">meghify</span>{" "}
+                    network.
+                  </p>
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>Containers</CardTitle>
+                  {isAdmin && (
+                    <Button variant="neutral" size="sm" onClick={() => setComposeOpen(true)}>
+                      View compose file
+                    </Button>
+                  )}
+                </CardHeader>
+                <CardContent className="p-0">
+                  {containers.length === 0 ? (
+                    <p className="px-4 py-8 text-center text-[12px] text-muted">
+                      {deploying
+                        ? "Containers are being created..."
+                        : "No containers were found for this service stack yet."}
+                    </p>
+                  ) : (
+                    <Table
+                      head={
+                        <>
+                          <Th>Container</Th>
+                          <Th>Compose service</Th>
+                          <Th>Image</Th>
+                          <Th>Status</Th>
+                        </>
+                      }
+                    >
+                      {containers.map((container) => (
+                        <Tr key={container.name}>
+                          <Td className="font-mono text-[11.5px] text-ink">{container.name}</Td>
+                          <Td className="text-ink">{container.service}</Td>
+                          <Td className="max-w-64 truncate font-mono text-[11.5px] text-muted">
+                            {container.image}
+                          </Td>
+                          <Td>
+                            <span className="inline-flex items-center gap-1.5 text-[12px] text-muted">
+                              <span
+                                className={cn(
+                                  "h-2 w-2 rounded-full",
+                                  container.state === "running" && "bg-ok",
+                                  container.state === "exited" && "bg-faint",
+                                  container.state !== "running" &&
+                                    container.state !== "exited" &&
+                                    container.state !== "created" &&
+                                    "bg-danger",
+                                  container.state === "created" && "bg-warn",
+                                )}
+                              />
+                              {container.state || "unknown"}
+                            </span>
+                          </Td>
+                        </Tr>
+                      ))}
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
+
+              <div className="flex justify-end">
+                <Button
+                  variant="primary"
+                  disabled={!isAdmin || !dirty || save.isPending || form.name.trim() === ""}
+                  onClick={() => save.mutate()}
+                >
+                  {save.isPending ? "Saving..." : "Save changes"}
+                </Button>
+              </div>
+
+              <Modal
+                open={composeOpen}
+                onClose={() => setComposeOpen(false)}
+                title="Docker Compose (generated)"
+                description="Rendered from the built-in service template with your credentials and public host. Config files are materialized from the stored asset bundle at deploy time."
+                footer={
+                  <>
+                    <Button
+                      variant="neutral"
+                      onClick={() =>
+                        composeQuery.data && void copyText("Compose file", composeQuery.data.compose)
+                      }
+                      disabled={!composeQuery.data}
+                    >
+                      <Copy className="h-3.5 w-3.5" /> Copy
+                    </Button>
+                    <Button variant="primary" onClick={() => setComposeOpen(false)}>
+                      Close
+                    </Button>
+                  </>
+                }
+              >
+                {composeQuery.isLoading ? (
+                  <p className="py-6 text-center text-[12px] text-muted">Loading compose...</p>
+                ) : composeQuery.isError ? (
+                  <p className="text-[12px] text-danger">{errorText(composeQuery.error)}</p>
+                ) : (
+                  <pre className="max-h-[55vh] overflow-auto rounded-lg bg-[#0f1117] p-3.5 font-mono text-[11px] leading-relaxed whitespace-pre text-zinc-200">
+                    {composeQuery.data?.compose}
+                  </pre>
+                )}
+              </Modal>
+            </>
+          )}
+
+          {section === "credentials" && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Credentials</CardTitle>
+                <span className="text-[11px] text-faint">
+                  Generated when the service was created
+                </span>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {!isAdmin ? (
+                  <p className="text-[12px] text-muted">
+                    Viewing managed service credentials requires an administrator.
+                  </p>
+                ) : !revealCredentials ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <p className="max-w-md text-[12px] leading-relaxed text-muted">
+                      Credentials are sealed at rest and only decrypted when viewed. Revealing
+                      them is recorded in the audit log.
+                    </p>
+                    <Button variant="primary" onClick={() => setRevealCredentials(true)}>
+                      <KeyRound className="h-3.5 w-3.5" /> Reveal credentials
+                    </Button>
+                  </div>
+                ) : credentialsQuery.isLoading ? (
+                  <p className="text-[12px] text-muted">Loading credentials...</p>
+                ) : credentialsQuery.isError ? (
+                  <p className="text-[12px] text-danger">{errorText(credentialsQuery.error)}</p>
+                ) : creds ? (
+                  <div className="space-y-3">
+                    {creds.kind === "appwrite" ? (
+                      <>
+                        <EndpointRow
+                          label="Console URL"
+                          value={creds.consoleUrl || creds.endpoint}
+                          href={creds.consoleUrl || creds.endpoint}
+                        />
+                        <EndpointRow label="API endpoint" value={creds.apiUrl ?? ""} href={creds.apiUrl} />
+                        <p className="rounded-lg border border-line/60 bg-recessed/35 px-3 py-2 text-[11.5px] leading-relaxed text-muted">
+                          {creds.note ||
+                            "Open the console to create the first administrator account and your first project."}
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <EndpointRow
+                          label="Dashboard & API URL"
+                          value={creds.dashboardUrl || creds.endpoint}
+                          href={creds.dashboardUrl || creds.endpoint}
+                        />
+                        <div className="grid gap-2">
+                          <CredentialRow label="Studio username" value={creds.username} />
+                          <CredentialRow label="Studio password" value={creds.password} />
+                          <CredentialRow label="Anon key" value={creds.anonKey} multiline />
+                          <CredentialRow label="Service role key" value={creds.serviceRoleKey} multiline />
+                          <CredentialRow label="JWT secret" value={creds.jwtSecret} multiline />
+                          <CredentialRow label="Postgres password" value={creds.postgresPassword} />
+                          <CredentialRow label="Environment snippet" value={creds.envSnippet} multiline />
+                        </div>
+                        {creds.note && (
+                          <p className="rounded-lg border border-line/60 bg-recessed/35 px-3 py-2 text-[11.5px] leading-relaxed text-muted">
+                            {creds.note}
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </div>
+                ) : null}
+              </CardContent>
+            </Card>
+          )}
+
+          {section === "deploymentLogs" && (
+            <Card className="overflow-hidden">
+              <CardHeader>
+                <CardTitle className="inline-flex items-center gap-2">
+                  <History className="h-4 w-4 text-muted" />
+                  Deployment log
+                </CardTitle>
+                <span className="text-[11px] text-faint">
+                  {service.lastOperationLog || "No operations recorded yet"}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  title="Download the deployment log"
+                  disabled={!isAdmin || !deployLog}
+                  onClick={() => {
+                    const blob = new Blob([deployLog], {
+                      type: "text/plain;charset=utf-8",
+                    });
+                    const url = URL.createObjectURL(blob);
+                    const anchor = document.createElement("a");
+                    anchor.href = url;
+                    anchor.download = `service-${serviceId.slice(0, 8)}-deployment.log`;
+                    anchor.click();
+                    URL.revokeObjectURL(url);
+                  }}
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </Button>
+              </CardHeader>
+              <CardContent className="p-0">
+                {!isAdmin ? (
+                  <p className="px-4 py-8 text-center text-[12px] text-muted">
+                    Deployment logs are available to administrators.
+                  </p>
+                ) : deployLogQuery.isLoading ? (
+                  <p className="px-4 py-8 text-center text-[12px] text-muted">Loading log...</p>
+                ) : (
+                  <pre className="max-h-[30rem] overflow-auto bg-[#0f1117] p-3.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-200">
+                    {deployLog ||
+                      service.lastOperationLog ||
+                      "No deployment output captured yet. Deploy or restart the service and the compose output appears here."}
+                  </pre>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {section === "runtimeLogs" && (
+            <div className="space-y-3">
+              {containers.length > 0 && (
+                <Card>
+                  <CardContent className="flex flex-wrap items-center gap-3 p-3">
+                    <span className="text-[12px] text-muted">Container</span>
+                    <Select
+                      value={logContainer}
+                      onChange={(event) => setLogContainer(event.target.value)}
+                      className="max-w-md"
+                    >
+                      <option value="">
+                        Default ({service.kind === "supabase" ? "envoy" : "api"})
+                      </option>
+                      {containers.map((container) => (
+                        <option key={container.name} value={container.name}>
+                          {container.service} — {container.name}
+                        </option>
+                      ))}
+                    </Select>
+                  </CardContent>
+                </Card>
+              )}
+              <RuntimeLogs
+                logsPath={`/api/services/${serviceId}/logs`}
+                running={running}
+                container={logContainer || undefined}
+                downloadName={`service-${serviceId.slice(0, 8)}-runtime.log`}
+                notRunningLabel="service is not running - showing its last output"
+              />
+            </div>
+          )}
+
+          {section === "danger" && (
+            <Card className="border-danger/25">
+              <CardHeader>
+                <CardTitle className="text-danger">Danger zone</CardTitle>
+              </CardHeader>
+              <CardContent className="flex flex-wrap items-center justify-between gap-3">
+                <p className="max-w-xl text-[12px] leading-relaxed text-muted">
+                  Permanently deletes this managed service, every container in its stack, its
+                  public routing and all named data volumes. This cannot be undone.
+                </p>
+                <Button
+                  variant="danger"
+                  disabled={!isAdmin || deploying || remove.isPending}
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" /> Delete service
+                </Button>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      </div>
+
+      <Modal
+        open={confirmDelete}
+        onClose={() => setConfirmDelete(false)}
+        title="Delete managed service"
+        footer={
+          <>
+            <Button
+              variant="neutral"
+              onClick={() => setConfirmDelete(false)}
+              disabled={remove.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="danger"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate()}
+            >
+              {remove.isPending ? "Deleting..." : "Delete service"}
+            </Button>
+          </>
+        }
+      >
+        <p className="text-[12.5px] leading-relaxed text-muted">
+          Delete <span className="font-medium text-ink">{service.name}</span> and all of its
+          containers, data volumes and routing? This is permanent and cannot be undone.
+        </p>
+      </Modal>
+    </>
+  );
+}
+
+export const Route = createFileRoute("/services/$serviceId")({
+  validateSearch: (search: Record<string, unknown>) => ({
+    section: typeof search.section === "string" ? search.section : undefined,
+  }),
+  component: ServiceDetailPage,
+});

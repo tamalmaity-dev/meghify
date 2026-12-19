@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tamalmaity-dev/meghify/internal/db"
+	managedservices "github.com/tamalmaity-dev/meghify/internal/services"
 )
 
 type createProjectRequest struct {
@@ -170,7 +171,12 @@ func (s *Server) teardownEnvironment(ctx context.Context, envID string) {
 			// Give a hung compose down a bound, but keep enough time for a
 			// normal stack with a few containers to stop cleanly.
 			runCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
-			if err := s.pipeline.RemoveService(runCtx, service); err != nil {
+			if managedservices.IsManaged(service.Kind) {
+				if err := s.pipeline.ClearServiceRoutes(runCtx, service.NodeID, service.ID); err != nil {
+					s.logger.Warn("could not clear service routes", "service", service.ID, "error", err)
+				}
+			}
+			if err := s.pipeline.RemoveServiceAndVolumes(runCtx, service); err != nil {
 				s.logger.Warn("could not remove service stack", "service", service.ID, "error", err)
 			}
 			cancel()

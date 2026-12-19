@@ -124,12 +124,14 @@ export function RuntimeLogs({
   title = "Runtime logs",
   downloadName = "runtime.log",
   notRunningLabel,
+  container,
 }: {
   logsPath: string;
   running: boolean;
   title?: string;
   downloadName?: string;
   notRunningLabel?: string;
+  container?: string;
 }) {
   const [lines, setLines] = useState<string[]>([]);
   const [tail, setTail] = useState("500");
@@ -155,7 +157,9 @@ export function RuntimeLogs({
     (async () => {
       try {
         const response = await fetch(
-          `${logsPath}?timestamps=1&tail=${encodeURIComponent(tail)}${follow ? "&follow=1" : ""}`,
+          `${logsPath}?timestamps=1&tail=${encodeURIComponent(tail)}${follow ? "&follow=1" : ""}${
+            container ? `&container=${encodeURIComponent(container)}` : ""
+          }`,
           { credentials: "same-origin", signal: controller.signal },
         );
         if (!response.ok) {
@@ -187,7 +191,7 @@ export function RuntimeLogs({
       }
     })();
     return () => controller.abort();
-  }, [logsPath, tail, follow, reload]);
+  }, [logsPath, tail, follow, reload, container]);
 
   const needle = query.trim().toLowerCase();
   const matches = needle

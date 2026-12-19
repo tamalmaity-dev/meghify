@@ -17,19 +17,26 @@ type ResourceRepo struct{ db *sql.DB }
 func (r *ResourceRepo) CreateService(ctx context.Context, s *Service) error {
 	now := Text(time.Now().UTC())
 	if _, err := r.db.ExecContext(ctx,
-		`INSERT INTO services (id, environment_id, node_id, name, kind, compose, status, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		s.ID, s.EnvironmentID, NullString(s.NodeID), s.Name, s.Kind, s.Compose, s.Status, now, now); err != nil {
+		`INSERT INTO services (id, environment_id, node_id, name, kind, compose, status,
+		   description, endpoint_host, credentials_enc, assets, last_operation_log, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		s.ID, s.EnvironmentID, NullString(s.NodeID), s.Name, s.Kind, s.Compose, s.Status,
+		s.Description, s.EndpointHost, s.CredentialsEnc, s.Assets, s.LastOperationLog, now, now); err != nil {
 		return fmt.Errorf("insert service: %w", err)
 	}
 	s.CreatedAt, s.UpdatedAt = Parse(now), Parse(now)
 	return nil
 }
 
+const serviceColumns = `id, environment_id, node_id, name, kind, compose, status,
+	description, endpoint_host, credentials_enc, assets, last_operation_log, created_at, updated_at`
+
 func scanService(scanner interface{ Scan(...any) error }) (*Service, error) {
 	var s Service
 	var nodeID, createdAt, updatedAt sql.NullString
-	err := scanner.Scan(&s.ID, &s.EnvironmentID, &nodeID, &s.Name, &s.Kind, &s.Compose, &s.Status, &createdAt, &updatedAt)
+	err := scanner.Scan(&s.ID, &s.EnvironmentID, &nodeID, &s.Name, &s.Kind, &s.Compose, &s.Status,
+		&s.Description, &s.EndpointHost, &s.CredentialsEnc, &s.Assets, &s.LastOperationLog,
+		&createdAt, &updatedAt)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrNotFound
@@ -44,7 +51,7 @@ func scanService(scanner interface{ Scan(...any) error }) (*Service, error) {
 // ServiceByID loads a service.
 func (r *ResourceRepo) ServiceByID(ctx context.Context, id string) (*Service, error) {
 	s, err := scanService(r.db.QueryRowContext(ctx,
-		`SELECT id, environment_id, node_id, name, kind, compose, status, created_at, updated_at FROM services WHERE id = ?`, id))
+		`SELECT `+serviceColumns+` FROM services WHERE id = ?`, id))
 	if err != nil {
 		return nil, fmt.Errorf("service %s: %w", id, err)
 	}
@@ -54,8 +61,7 @@ func (r *ResourceRepo) ServiceByID(ctx context.Context, id string) (*Service, er
 // ServicesByEnvironment lists an environment's services.
 func (r *ResourceRepo) ServicesByEnvironment(ctx context.Context, envID string) ([]*Service, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, environment_id, node_id, name, kind, compose, status, created_at, updated_at
-		   FROM services WHERE environment_id = ? ORDER BY created_at DESC`, envID)
+		`SELECT `+serviceColumns+` FROM services WHERE environment_id = ? ORDER BY created_at DESC`, envID)
 	if err != nil {
 		return nil, err
 	}
@@ -75,8 +81,7 @@ func (r *ResourceRepo) ServicesByEnvironment(ctx context.Context, envID string) 
 // ListServices returns every service (settings/resource guard sweeps).
 func (r *ResourceRepo) ListServices(ctx context.Context) ([]*Service, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, environment_id, node_id, name, kind, compose, status, created_at, updated_at
-		   FROM services ORDER BY created_at DESC`)
+		`SELECT `+serviceColumns+` FROM services ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("list services: %w", err)
 	}
@@ -93,11 +98,26 @@ func (r *ResourceRepo) ListServices(ctx context.Context) ([]*Service, error) {
 	return out, rows.Err()
 }
 
-// UpdateService writes a service's compose definition and status.
+// UpdateService writes a service's compose definition, metadata and status.
 func (r *ResourceRepo) UpdateService(ctx context.Context, s *Service) error {
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE services SET node_id = ?, name = ?, kind = ?, compose = ?, status = ?, updated_at = ? WHERE id = ?`,
-		NullString(s.NodeID), s.Name, s.Kind, s.Compose, s.Status, Text(time.Now().UTC()), s.ID)
+		`UPDATE services SET node_id = ?, name = ?, kind = ?, compose = ?, status = ?,
+		   description = ?, endpoint_host = ?, credentials_enc = ?, assets = ?, last_operation_log = ?,
+		   updated_at = ? WHERE id = ?`,
+		NullString(s.NodeID), s.Name, s.Kind, s.Compose, s.Status,
+		s.Description, s.EndpointHost, s.CredentialsEnc, s.Assets, s.LastOperationLog,
+		Text(time.Now().UTC()), s.ID)
+	if err != nil {
+		return err
+	}
+	return rowsAffected(res)
+}
+
+// PatchServiceOperation records the latest lifecycle log/note for a service.
+func (r *ResourceRepo) PatchServiceOperation(ctx context.Context, id, log string) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE services SET last_operation_log = ?, updated_at = ? WHERE id = ?`,
+		log, Text(time.Now().UTC()), id)
 	if err != nil {
 		return err
 	}

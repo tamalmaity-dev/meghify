@@ -47,8 +47,10 @@ func (p *Pipeline) DeployService(ctx context.Context, serviceID string) error {
 	err = target.applyService(ctx, sink, service, "up")
 	if err != nil {
 		_ = p.store.Resources.PatchServiceStatus(context.WithoutCancel(ctx), service.ID, db.StatusError)
+		_ = p.store.Resources.PatchServiceOperation(context.WithoutCancel(ctx), service.ID, "Deployment failed: "+err.Error())
 		return err
 	}
+	_ = p.store.Resources.PatchServiceOperation(ctx, service.ID, "Deployment succeeded.")
 	return p.store.Resources.PatchServiceStatus(ctx, service.ID, db.StatusRunning)
 }
 
@@ -64,6 +66,16 @@ func (p *Pipeline) RemoveService(ctx context.Context, service *db.Service) error
 	return target.applyService(ctx, io.Discard, service, "down")
 }
 
+// RemoveServiceAndVolumes brings a stack down and removes its named volumes.
+// Used when a managed service is deleted (stop/restart keep data intact).
+func (p *Pipeline) RemoveServiceAndVolumes(ctx context.Context, service *db.Service) error {
+	if service == nil {
+		return nil
+	}
+	target := p.forNode(ctx, service.NodeID)
+	return target.applyService(ctx, io.Discard, service, "purge")
+}
+
 func (p *Pipeline) applyService(ctx context.Context, sink io.Writer, service *db.Service, action string) error {
 	target := p.forNode(ctx, service.NodeID)
 	if target.clientErr != nil {
@@ -73,20 +85,38 @@ func (p *Pipeline) applyService(ctx context.Context, sink io.Writer, service *db
 		return fmt.Errorf("no docker engine is configured for the target node")
 	}
 
+	if _, err := target.client.EnsureNetwork(ctx, proxyNetwork, false); err != nil {
+		return fmt.Errorf("ensure shared proxy network: %w", err)
+	}
+
 	app := &db.Application{ID: service.ID, Name: service.Name}
 	build, err := target.newBuilder(ctx, sink, app, "", "service-"+service.ID, true)
 	if err == nil {
 		defer build.close(ctx)
-		if err := build.writeFile(ctx, "/workspace/compose.yaml", service.Compose); err != nil {
+		hostRoot := serviceAssetHostRoot(service.ID)
+		if action == "up" {
+			bundle, aerr := decodeServiceAssets(service)
+			if aerr != nil {
+				return aerr
+			}
+			if serr := target.seedHostServiceAssets(ctx, target.client, hostRoot, bundle.Files); serr != nil {
+				return serr
+			}
+		}
+		compose := renderServiceCompose(service, hostRoot)
+		if err := build.writeFile(ctx, "/workspace/compose.yaml", compose); err != nil {
 			return err
 		}
-		command := "cd /workspace && docker compose -p " + shellQuote(ComposeServiceProject(service)) +
-			" -f /workspace/compose.yaml " + action + " -d --remove-orphans"
-		if action == "down" {
-			// `down -d` is not a docker compose flag; down is already detached
-			// cleanup, while up uses -d to return to the caller.
-			command = "cd /workspace && docker compose -p " + shellQuote(ComposeServiceProject(service)) +
+		project := shellQuote(ComposeServiceProject(service))
+		command := "cd /workspace && docker compose -p " + project +
+			" -f /workspace/compose.yaml up -d --remove-orphans"
+		switch action {
+		case "down":
+			command = "cd /workspace && docker compose -p " + project +
 				" -f /workspace/compose.yaml down --remove-orphans"
+		case "purge":
+			command = "cd /workspace && docker compose -p " + project +
+				" -f /workspace/compose.yaml down --remove-orphans -v"
 		}
 		if err := build.run(ctx, "sh", "-c", command); err != nil {
 			return fmt.Errorf("compose %s: %w", action, err)
@@ -158,14 +188,27 @@ func (p *Pipeline) applyServiceOnHost(ctx context.Context, sink io.Writer, servi
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	assetRoot := filepath.Join(dir, "assets")
+	if action == "up" {
+		bundle, err := decodeServiceAssets(service)
+		if err != nil {
+			return err
+		}
+		if err := writeLocalServiceAssets(assetRoot, bundle.Files); err != nil {
+			return fmt.Errorf("write service config files: %w", err)
+		}
+	}
 	composePath := filepath.Join(dir, "compose.yaml")
-	if err := os.WriteFile(composePath, []byte(service.Compose), 0o644); err != nil {
+	if err := os.WriteFile(composePath, []byte(renderServiceCompose(service, assetRoot)), 0o644); err != nil {
 		return err
 	}
 	args := []string{"compose", "-p", ComposeServiceProject(service), "-f", composePath}
-	if action == "down" {
+	switch action {
+	case "down":
 		args = append(args, "down", "--remove-orphans")
-	} else {
+	case "purge":
+		args = append(args, "down", "--remove-orphans", "-v")
+	default:
 		args = append(args, "up", "-d", "--remove-orphans")
 	}
 	cmd := exec.CommandContext(ctx, "docker", args...)

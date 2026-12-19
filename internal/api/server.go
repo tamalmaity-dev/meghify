@@ -347,13 +347,22 @@ func (s *Server) Router() http.Handler {
 		})
 
 		r.Route("/services", func(r chi.Router) {
-			r.Use(s.authMW.RequireAdmin)
+			// Members can see the service list and runtime logs; mutating
+			// managed infrastructure and reading secrets stay admin-only.
 			r.Get("/", s.listServices)
-			r.Post("/", s.createService)
 			r.Get("/{id}", s.getService)
-			r.Put("/{id}", s.updateService)
-			r.Delete("/{id}", s.deleteService)
-			r.Post("/{id}/deploy", s.deployService)
+			r.Get("/{id}/logs", s.serviceLogs)
+			r.Group(func(r chi.Router) {
+				r.Use(s.authMW.RequireAdmin)
+				r.Post("/", s.createService)
+				r.Put("/{id}", s.updateService)
+				r.Delete("/{id}", s.deleteService)
+				r.Post("/{id}/deploy", s.deployService)
+				r.Post("/{id}/stop", s.stopService)
+				r.Get("/{id}/credentials", s.serviceCredentials)
+				r.Get("/{id}/compose", s.serviceCompose)
+				r.Get("/{id}/deploy-log", s.serviceDeployLog)
+			})
 		})
 
 		// The Docker estate the panel owns on this node: a storage breakdown
