@@ -23,7 +23,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/ui/modal";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
-import { cn } from "@/lib/utils";
+import { cn, copyToClipboard } from "@/lib/utils";
 import type { PanelBackup, PanelBackupList, PanelBackupSettings } from "@/lib/types";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -127,12 +127,11 @@ export function BackupsPage() {
   });
 
   const copyArchiveName = async (name: string) => {
-    try {
-      await navigator.clipboard.writeText(name);
+    if (await copyToClipboard(name)) {
       setCopiedName(name);
       window.setTimeout(() => setCopiedName(null), 1500);
       toast.success("Archive name copied");
-    } catch {
+    } else {
       toast.error("Could not access clipboard");
     }
   };

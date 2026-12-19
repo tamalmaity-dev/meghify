@@ -13,7 +13,7 @@ import {
   WifiOff,
 } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { cn, copyToClipboard } from "@/lib/utils";
 import { useTheme } from "@/lib/theme";
 
 const PREFS_KEY = "meghify.terminal.prefs";
@@ -447,12 +447,11 @@ export function XTerminal({
       toast.info("Select text in the terminal to copy it.");
       return;
     }
-    try {
-      await navigator.clipboard.writeText(selection);
+    if (await copyToClipboard(selection)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
       toast.success("Copied selection to clipboard");
-    } catch {
+    } else {
       toast.error("Could not access clipboard");
     }
   }, []);

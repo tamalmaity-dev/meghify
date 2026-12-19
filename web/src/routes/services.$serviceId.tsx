@@ -23,7 +23,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { toast } from "sonner";
-import { cn } from "@/lib/utils";
+import { cn, copyToClipboard } from "@/lib/utils";
 import { api, formatBytes } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { RuntimeLogs } from "@/components/runtime-logs";
@@ -138,11 +138,10 @@ const KIND_MONOGRAMS: Record<string, string> = {
 };
 
 async function copyText(label: string, value: string) {
-  try {
-    await navigator.clipboard.writeText(value);
+  if (await copyToClipboard(value)) {
     toast.success(`${label} copied`);
-  } catch {
-    toast.error("Clipboard is unavailable on this origin.");
+  } else {
+    toast.error("Could not access clipboard.");
   }
 }
 

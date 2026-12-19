@@ -16,7 +16,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { api } from "@/lib/api";
-import { displayHost } from "@/lib/utils";
+import { copyToClipboard, displayHost } from "@/lib/utils";
 import { PageHeader } from "@/components/app-shell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -125,12 +125,11 @@ export function SourceDetailPage() {
   };
 
   const copyText = async (value: string, field: "webhook" | "key" | "endpoint", label: string) => {
-    try {
-      await navigator.clipboard.writeText(value);
+    if (await copyToClipboard(value)) {
       setCopiedField(field);
       window.setTimeout(() => setCopiedField(null), 1500);
       toast.success(`${label} copied`);
-    } catch {
+    } else {
       toast.error("Could not access clipboard");
     }
   };

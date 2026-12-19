@@ -17,7 +17,7 @@ import { Badge, LiveIndicator } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/modal";
-import { cn } from "@/lib/utils";
+import { cn, copyToClipboard } from "@/lib/utils";
 import {
   beginUpdateSession,
   clearUpdateSession,
@@ -29,10 +29,9 @@ import {
 } from "@/lib/update";
 
 async function copyCommand() {
-  try {
-    await navigator.clipboard.writeText("meghify update");
+  if (await copyToClipboard("meghify update")) {
     toast.success("Update command copied");
-  } catch {
+  } else {
     toast.error("Clipboard is unavailable. Run `meghify update` from a shell.");
   }
 }

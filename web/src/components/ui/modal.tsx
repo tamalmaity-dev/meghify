@@ -4,7 +4,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { Button } from "./button";
 import { Input, Label } from "./input";
-import { cn } from "@/lib/utils";
+import { cn, copyToClipboard } from "@/lib/utils";
 
 export type ModalSize = "sm" | "md" | "lg" | "xl";
 
@@ -355,12 +355,11 @@ export function DestructiveDeleteDialog({
   }, [open, hasOptions]);
 
   const copyResourceName = async () => {
-    try {
-      await navigator.clipboard.writeText(resourceName);
+    if (await copyToClipboard(resourceName)) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1500);
       toast.success(`${resourceLabel} copied`);
-    } catch {
+    } else {
       toast.error("Could not access clipboard");
     }
   };
