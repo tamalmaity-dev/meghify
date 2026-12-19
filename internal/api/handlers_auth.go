@@ -443,33 +443,6 @@ func (s *Server) totpConfirm(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-
-// verifyPassword confirms the signed-in user's password before destructive
-// actions (deleting projects, applications, databases, services, backups).
-// Returns 400 on mismatch so the browser never redirects to /login.
-func (s *Server) verifyPassword(w http.ResponseWriter, r *http.Request) {
-	if !requireBrowserSession(w, r) {
-		return
-	}
-	user := auth.UserFrom(r.Context())
-	var req struct {
-		Password string `json:"password"`
-	}
-	if err := decode(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if req.Password == "" {
-		writeError(w, http.StatusBadRequest, "password is required")
-		return
-	}
-	if err := auth.VerifyPassword(req.Password, user.PasswordHash); err != nil {
-		writeError(w, http.StatusBadRequest, "incorrect password")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
-
 type totpDisableRequest struct {
 	Password string `json:"password"`
 }
@@ -492,33 +465,6 @@ func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request) {
 	// the factor was removed; require every other browser to sign in again.
 	s.rotateOtherSessions(r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-}
-
-
-// verifyPassword confirms the signed-in user's password before destructive
-// actions (deleting projects, applications, databases, services, backups).
-// Returns 400 on mismatch so the browser never redirects to /login.
-func (s *Server) verifyPassword(w http.ResponseWriter, r *http.Request) {
-	if !requireBrowserSession(w, r) {
-		return
-	}
-	user := auth.UserFrom(r.Context())
-	var req struct {
-		Password string `json:"password"`
-	}
-	if err := decode(r, &req); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if req.Password == "" {
-		writeError(w, http.StatusBadRequest, "password is required")
-		return
-	}
-	if err := auth.VerifyPassword(req.Password, user.PasswordHash); err != nil {
-		writeError(w, http.StatusBadRequest, "incorrect password")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
