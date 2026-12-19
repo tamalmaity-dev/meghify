@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  ArrowRight,
   ArrowUpCircle,
   Check,
   CheckCircle2,
@@ -8,14 +9,18 @@ import {
   ExternalLink,
   Loader2,
   RefreshCw,
+  TriangleAlert,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError, formatDate } from "@/lib/api";
+import { Badge, LiveIndicator } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/modal";
 import { cn } from "@/lib/utils";
 import {
   beginUpdateSession,
+  clearUpdateSession,
   normVersion,
   refreshUpdateCheck,
   UPDATE_STEPS,
@@ -230,7 +235,7 @@ export function UpdateCard({
   // Shared with the shell badge, the dashboard banner and the global
   // progress banner: one cached check, one session, one progress poll.
   const update = useUpdateCheck();
-  const { progress: upd, unreachable, updatingTo, completedTo, stepIndex, percent } =
+  const { progress: upd, unreachable, updatingTo, completedTo, stalled, stepIndex, percent } =
     useUpdateState();
 
   const status = update.data;
@@ -246,7 +251,14 @@ export function UpdateCard({
   const refresh = async () => {
     setRefreshing(true);
     try {
-      await refreshUpdateCheck(queryClient);
+      const next = await refreshUpdateCheck(queryClient);
+      if (next.error) {
+        toast.error(`Update check failed: ${next.error}`);
+      } else if (next.available && next.latest) {
+        toast.success(`New release available: ${next.latest}`);
+      } else {
+        toast.success("You are on the latest release.");
+      }
     } catch {
       toast.error("Could not check for updates. Try again in a moment.");
     } finally {
@@ -274,194 +286,244 @@ export function UpdateCard({
   });
 
   return (
-    <Card>
-      <CardHeader>
-        <div className="flex items-center gap-2">
-          <CardTitle>Updates</CardTitle>
-          {available && !updatingTo && (
-            <span className="rounded-full border border-brand/25 bg-brand/12 px-2 py-0.5 text-[10px] font-medium text-brand">
-              new release
-            </span>
-          )}
-        </div>
-        <Button
-          variant="ghost"
-          size="icon"
-          title="Check for updates"
-          onClick={() => void refresh()}
-          disabled={refreshing || updatingTo !== null}
-        >
-          <RefreshCw
-            className={refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
-          />
-        </Button>
-      </CardHeader>
-      <CardContent className="space-y-2.5 text-[12px]">
-        <div className="flex items-baseline justify-between gap-4">
-          <span className="text-muted">Installed</span>
-          <span className="font-mono text-ink">{current || "dev"}</span>
-        </div>
-
-        {status?.latest && (
-          <div className="flex items-baseline justify-between gap-4">
-            <span className="text-muted">Latest release</span>
-            <span className={available ? "font-mono font-medium text-brand" : "font-mono text-ink"}>
-              {status.latest}
-            </span>
-          </div>
-        )}
-
-        {available ? (
-          <div className="space-y-2 rounded-lg border border-brand/20 bg-brand/8 px-3 py-2.5 text-[11px] leading-relaxed text-ink">
-            <p className="font-medium text-brand">
-              <ArrowUpCircle className="mr-1 inline h-3.5 w-3.5" />
-              A newer release is available.
-            </p>
-
+    <>
+      <Card>
+        <CardHeader className="flex-wrap gap-y-2">
+          <div className="flex items-center gap-2.5">
+            <CardTitle>Updates</CardTitle>
             {updatingTo ? (
-              <div className="space-y-2.5">
-                <div className="flex items-baseline justify-between gap-3">
-                  <span className="text-muted">
-                    {unreachable
-                      ? "Panel is restarting — waiting for it to come back…"
-                      : (upd?.message ?? `Updating to ${updatingTo}…`)}
-                  </span>
-                  {percent >= 0 && (
-                    <span className="font-mono font-medium text-ink">{percent}%</span>
-                  )}
-                </div>
-                <div
-                  className="h-2 overflow-hidden rounded-full bg-black/15 dark:bg-white/10"
-                  role="progressbar"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={percent >= 0 ? percent : undefined}
-                  aria-label="Update progress"
-                >
-                  <div
-                    className={cn(
-                      "h-full rounded-full bg-brand-solid transition-all duration-700 ease-out",
-                      percent < 0 && "w-1/3 animate-pulse",
-                    )}
-                    style={percent >= 0 ? { width: `${percent}%` } : undefined}
-                  />
-                </div>
-                <ol className="flex justify-between gap-1 text-[10px]">
-                  {UPDATE_STEPS.map((step, index) => (
-                    <li
-                      key={step.key}
-                      className={cn(
-                        "flex items-center gap-1",
-                        index < stepIndex
-                          ? "text-ok"
-                          : index === stepIndex
-                            ? "font-medium text-ink"
-                            : "text-faint",
-                      )}
-                    >
-                      {index < stepIndex ? (
-                        <Check className="h-3 w-3" />
-                      ) : index === stepIndex ? (
-                        <Loader2 className="h-3 w-3 animate-spin text-brand" />
-                      ) : (
-                        <span className="h-3 w-3 rounded-full border border-current" />
-                      )}
-                      {step.label}
-                    </li>
-                  ))}
-                </ol>
-                <p className="text-muted">
-                  The page reloads automatically when the new version is back.
-                </p>
+              <LiveIndicator label={stalled ? "Stalled" : "Updating"} />
+            ) : available ? (
+              <span className="rounded-full border border-brand/25 bg-brand/12 px-2 py-0.5 text-[10.5px] font-medium text-brand">
+                New release
+              </span>
+            ) : !dev && !status?.error && !update.isLoading ? (
+              <Badge className="border-ok/25 bg-ok/10 text-ok">Up to date</Badge>
+            ) : null}
+          </div>
+          <Button
+            variant="neutral"
+            size="sm"
+            onClick={() => void refresh()}
+            disabled={refreshing || updatingTo !== null}
+          >
+            <RefreshCw
+              className={refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
+            />
+            {refreshing ? "Checking…" : "Check for updates"}
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-3 text-[12px]">
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="rounded-lg border border-line/65 bg-recessed/50 px-3 py-2">
+              <div className="text-[10.5px] font-medium uppercase tracking-wider text-faint">
+                Installed
               </div>
-            ) : canApply ? (
-              confirming ? (
-                <div className="space-y-2">
-                  <p className="text-muted">
-                    Update to <span className="font-mono text-ink">{status.latest}</span> now? The
-                    panel restarts when the new binary is in place.
-                  </p>
-                  <div className="flex gap-2">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => apply.mutate()}
-                      disabled={apply.isPending}
-                    >
-                      {apply.isPending ? "Starting…" : "Update now"}
-                    </Button>
-                    <Button
-                      variant="neutral"
-                      size="sm"
-                      onClick={() => setConfirming(false)}
-                      disabled={apply.isPending}
-                    >
-                      Cancel
-                    </Button>
+              <div className="mt-0.5 font-mono text-[14px] font-semibold text-ink">
+                {current || "dev"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-line/65 bg-recessed/50 px-3 py-2">
+              <div className="text-[10.5px] font-medium uppercase tracking-wider text-faint">
+                Latest release
+              </div>
+              <div
+                className={cn(
+                  "mt-0.5 font-mono text-[14px] font-semibold",
+                  available ? "text-brand" : "text-ink",
+                )}
+              >
+                {status?.latest ?? (update.isLoading ? "Checking…" : "—")}
+              </div>
+            </div>
+          </div>
+
+          {available ? (
+            <div
+              className={cn(
+                "space-y-3 rounded-xl border px-3.5 py-3 text-[11.5px] leading-relaxed text-ink",
+                stalled ? "border-warn/30 bg-warn/8" : "border-brand/25 bg-brand/6",
+              )}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p
+                  className={cn(
+                    "inline-flex items-center gap-1.5 font-medium",
+                    stalled ? "text-warn" : "text-brand",
+                  )}
+                >
+                  {stalled ? (
+                    <TriangleAlert className="h-4 w-4 shrink-0" />
+                  ) : (
+                    <ArrowUpCircle className="h-4 w-4 shrink-0" />
+                  )}
+                  <span className="font-mono">{current}</span>
+                  <ArrowRight className="h-3.5 w-3.5 opacity-70" />
+                  <span className="font-mono">{status.latest}</span>
+                  <span className="font-sans">
+                    {stalled ? "download stalled" : "ready to install"}
+                  </span>
+                </p>
+                {status.releaseUrl && (
+                  <a
+                    href={status.releaseUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 font-medium text-brand hover:underline"
+                  >
+                    Release notes <ExternalLink className="h-3 w-3" />
+                  </a>
+                )}
+              </div>
+
+              {updatingTo ? (
+                <div className="space-y-2.5">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="text-muted">
+                      {unreachable
+                        ? "Panel is restarting — waiting for it to come back…"
+                        : (upd?.message ?? `Updating to ${updatingTo}…`)}
+                    </span>
+                    {percent >= 0 && !stalled && (
+                      <span className="font-mono font-medium tabular-nums text-ink">{percent}%</span>
+                    )}
+                  </div>
+                  <div
+                    className="h-2 overflow-hidden rounded-full bg-black/15 dark:bg-white/10"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={percent >= 0 ? percent : undefined}
+                    aria-label="Update progress"
+                  >
+                    <div
+                      className={cn(
+                        "h-full rounded-full transition-all duration-700 ease-out",
+                        stalled ? "w-full bg-warn/70" : "bg-brand-solid",
+                        !stalled && percent < 0 && "w-1/3 animate-pulse",
+                      )}
+                      style={!stalled && percent >= 0 ? { width: `${percent}%` } : undefined}
+                    />
+                  </div>
+                  <ol className="flex justify-between gap-1 text-[10.5px]">
+                    {UPDATE_STEPS.map((step, index) => (
+                      <li
+                        key={step.key}
+                        className={cn(
+                          "flex items-center gap-1",
+                          index < stepIndex
+                            ? "text-ok"
+                            : index === stepIndex
+                              ? "font-medium text-ink"
+                              : "text-faint",
+                        )}
+                      >
+                        {index < stepIndex ? (
+                          <Check className="h-3 w-3" />
+                        ) : index === stepIndex ? (
+                          stalled ? (
+                            <TriangleAlert className="h-3 w-3 text-warn" />
+                          ) : (
+                            <Loader2 className="h-3 w-3 animate-spin text-brand" />
+                          )
+                        ) : (
+                          <span className="h-3 w-3 rounded-full border border-current" />
+                        )}
+                        {step.label}
+                      </li>
+                    ))}
+                  </ol>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <p className="text-[11px] text-muted">
+                      {stalled
+                        ? "You can dismiss this status and retry, or run the CLI command below via SSH."
+                        : "When the update finishes, click Refresh page in the banner to load the new interface."}
+                    </p>
+                    {stalled && (
+                      <Button
+                        variant="neutral"
+                        size="sm"
+                        onClick={() => clearUpdateSession()}
+                      >
+                        Reset status
+                      </Button>
+                    )}
                   </div>
                 </div>
+              ) : canApply ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button variant="primary" size="sm" onClick={() => setConfirming(true)}>
+                    <ArrowUpCircle className="h-3.5 w-3.5" />
+                    Update now
+                  </Button>
+                  <span className="text-[11px] text-muted">
+                    Downloads, verifies, and restarts automatically.
+                  </span>
+                </div>
               ) : (
-                <Button variant="primary" size="sm" onClick={() => setConfirming(true)}>
-                  Update now
+                <p className="text-muted">
+                  {canUpdate
+                    ? status.applyBlockedReason ?? "This install cannot update from the panel."
+                    : "Ask an administrator to apply the update."}
+                </p>
+              )}
+
+              <div className="flex items-center gap-2 border-t border-line/45 pt-2.5">
+                <span className="text-[11px] text-faint">Or via SSH:</span>
+                <code className="rounded border border-line/70 bg-recessed px-2 py-0.5 font-mono text-[11px] text-ink">
+                  meghify update
+                </code>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-6 w-6"
+                  title="Copy update command"
+                  onClick={copyCommand}
+                >
+                  <Copy className="h-3 w-3" />
                 </Button>
-              )
-            ) : (
-              <p className="text-muted">
-                {canUpdate
-                  ? status.applyBlockedReason ?? "This install cannot update from the panel."
-                  : "Ask an administrator to apply the update."}
-              </p>
-            )}
-
-            <div className="flex items-center gap-2">
-              <code className="rounded border border-line/70 bg-recessed px-2 py-1 font-mono text-[11px] text-ink">
-                meghify update
-              </code>
-              <Button
-                variant="ghost"
-                size="icon"
-                title="Copy update command"
-                onClick={copyCommand}
-              >
-                <Copy className="h-3.5 w-3.5" />
-              </Button>
+              </div>
             </div>
-            {status.releaseUrl && (
-              <a
-                href={status.releaseUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 font-medium text-brand hover:underline"
-              >
-                Release notes <ExternalLink className="h-3 w-3" />
-              </a>
-            )}
-          </div>
-        ) : status?.error ? (
-          <p className="text-[11px] text-muted">Could not check for updates: {status.error}</p>
-        ) : update.isLoading ? (
-          <p className="text-[11px] text-muted">Checking for updates…</p>
-        ) : update.isError ? (
-          <p className="text-[11px] text-muted">
-            Could not check for updates. Try again in a moment.
-          </p>
-        ) : dev ? (
-          <p className="text-[11px] text-muted">
-            Development build — update checks are informational only.
-          </p>
-        ) : (
-          <div className="flex items-center gap-1.5 text-[11px] font-medium text-ok">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            You are on the latest release.
-          </div>
-        )}
+          ) : status?.error ? (
+            <p className="text-[11.5px] text-danger">Could not check for updates: {status.error}</p>
+          ) : update.isLoading ? (
+            <p className="flex items-center gap-2 text-[11.5px] text-muted">
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-brand" />
+              Checking for updates…
+            </p>
+          ) : update.isError ? (
+            <p className="text-[11.5px] text-muted">
+              Could not check for updates. Try again in a moment.
+            </p>
+          ) : dev ? (
+            <p className="text-[11.5px] text-muted">
+              Development build — update checks are informational only.
+            </p>
+          ) : (
+            <div className="flex items-center gap-1.5 text-[12px] font-medium text-ok">
+              <CheckCircle2 className="h-4 w-4" />
+              You are running the latest release.
+            </div>
+          )}
 
-        {status?.checkedAt && (
-          <p className="pt-1 text-[10px] text-faint">
-            Checked {new Date(status.checkedAt).toLocaleString()}
-          </p>
-        )}
-      </CardContent>
-    </Card>
+          {status?.checkedAt && (
+            <p className="pt-0.5 text-[10.5px] text-faint">
+              Last checked {new Date(status.checkedAt).toLocaleString()}
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <ConfirmDialog
+        open={confirming}
+        onClose={() => setConfirming(false)}
+        onConfirm={() => apply.mutate()}
+        title={`Update to ${status?.latest ?? "new release"}?`}
+        description="Meghify downloads the new release binary, swaps it in place, restarts the panel, and rolls back automatically if the health check fails."
+        confirmLabel={apply.isPending ? "Starting…" : "Update now"}
+        variant="primary"
+        loading={apply.isPending}
+      />
+    </>
   );
 }

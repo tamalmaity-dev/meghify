@@ -23,11 +23,11 @@ import (
 // spend the unauthenticated GitHub API budget (60 requests/hour per address) on
 // every Settings page load.
 const (
-	updateCheckTTL = time.Hour
-	updateErrorTTL = 5 * time.Minute
+	updateCheckTTL = 15 * time.Minute
+	updateErrorTTL = time.Minute
 	// A manual refresh still respects this floor so the button cannot hammer
-	// the GitHub API.
-	updateForceFloor = time.Minute
+	// the GitHub API, while feeling immediate to an operator.
+	updateForceFloor = 10 * time.Second
 )
 
 // A variable so tests can point the check at a local server.
@@ -217,7 +217,7 @@ func versionParts(v string) ([]int, bool) {
 
 // --- applying an update -----------------------------------------------------
 
-const updateLockout = 10 * time.Minute
+const updateLockout = 3 * time.Minute
 
 // Injected so tests can avoid touching systemd or the host filesystem.
 var (
@@ -264,19 +264,8 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
-	// Binary updates never refresh the installed CLI script, so an old CLI
-	// (e.g. one predating progress reporting) would run this update blind.
-	// Reinstall it from the release being applied first; best-effort.
-	refreshCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	refreshCLI(refreshCtx, status.Latest)
-	cancel()
-	if err := startUpdateUnit(cli); err != nil {
-		writeError(w, http.StatusInternalServerError, "could not start the update: "+err.Error())
-		return
-	}
-
-	// Seed the progress file so Settings shows a bar immediately; the CLI
-	// overwrites it with real percentages as it downloads.
+	// Seed the progress file BEFORE starting the systemd unit so the CLI's
+	// real progress writes can never be overwritten back to 5%.
 	_ = updateprogress.Write(updateprogress.State{
 		Status:      updateprogress.StatusDownloading,
 		Percent:     5,
@@ -284,6 +273,24 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		FromVersion: status.Current,
 		ToVersion:   status.Latest,
 	})
+	// Binary updates never refresh the installed CLI script, so an old CLI
+	// (e.g. one predating progress reporting) would run this update blind.
+	// Reinstall it from the release being applied first; short timeout so a
+	// slow GitHub fetch never stalls the button.
+	refreshCtx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	refreshCLI(refreshCtx, status.Latest)
+	cancel()
+	if err := startUpdateUnit(cli); err != nil {
+		_ = updateprogress.Write(updateprogress.State{
+			Status:      updateprogress.StatusFailed,
+			Percent:     -1,
+			Message:     "Could not start the update: " + err.Error(),
+			FromVersion: status.Current,
+			ToVersion:   status.Latest,
+		})
+		writeError(w, http.StatusInternalServerError, "could not start the update: "+err.Error())
+		return
+	}
 
 	markUpdateStarted()
 	s.audit(r.Context(), r, "update.apply", "panel", "panel", map[string]any{
@@ -423,7 +430,8 @@ func extractLocalNotes(content string) string {
 	lines := strings.Split(content, "\n")
 	start := -1
 	for i, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "## What changed") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "## What changed") || strings.HasPrefix(trimmed, "## Highlights") {
 			start = i
 			break
 		}
@@ -475,18 +483,23 @@ func (s *Server) updateProgress(w http.ResponseWriter, r *http.Request) {
 	status := state.Status
 	percent := state.Percent
 	message := state.Message
+	stalled := false
 	if stale {
 		status = updateprogress.StatusIdle
-	} else if status == updateprogress.StatusDownloading && percent >= 0 && percent <= 10 {
-		// The panel seeds 5% at apply time. A current CLI overwrites it
-		// within a second and refreshes UpdatedAt constantly; an older CLI
-		// never writes again, leaving the seed frozen. After 25s without a
-		// write, report honest indeterminate downloading instead of a
-		// misleading frozen bar.
-		if updated, err := time.Parse(time.RFC3339, state.UpdatedAt); err == nil &&
-			time.Since(updated) > 25*time.Second {
-			percent = -1
-			message = "Downloading the new release…"
+	} else if status == updateprogress.StatusDownloading {
+		if updated, err := time.Parse(time.RFC3339, state.UpdatedAt); err == nil {
+			age := time.Since(updated)
+			if age > 2*time.Minute {
+				stalled = true
+				percent = -1
+				message = "Download appears stalled — retry the update or run `meghify update` from SSH."
+			} else if percent >= 0 && percent <= 10 && age > 25*time.Second {
+				// The panel seeds 5% at apply time. An older CLI never writes
+				// again, leaving the seed frozen. Report honest indeterminate
+				// downloading instead of a misleading frozen bar.
+				percent = -1
+				message = "Downloading the new release…"
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -497,6 +510,7 @@ func (s *Server) updateProgress(w http.ResponseWriter, r *http.Request) {
 		"toVersion":   state.ToVersion,
 		"updatedAt":   state.UpdatedAt,
 		"stale":       stale,
+		"stalled":     stalled,
 	})
 }
 
@@ -615,7 +629,18 @@ func runSystemdUpdate(cli string) error {
 func updateInProgress() bool {
 	updateStartedMu.Lock()
 	defer updateStartedMu.Unlock()
-	return !updateStartedAt.IsZero() && time.Since(updateStartedAt) < updateLockout
+	if updateStartedAt.IsZero() || time.Since(updateStartedAt) >= updateLockout {
+		return false
+	}
+	// If the CLI already finished, failed, or went stale, release the lockout
+	// immediately so the operator can retry without waiting for the timer.
+	if state, ok := updateprogress.Read(); ok {
+		if state.Stale(time.Now()) || state.Status == updateprogress.StatusFailed || state.Status == updateprogress.StatusDone {
+			updateStartedAt = time.Time{}
+			return false
+		}
+	}
+	return true
 }
 
 func markUpdateStarted() {

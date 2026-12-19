@@ -106,8 +106,8 @@ func (s State) Stale(now time.Time) bool {
 		return true
 	}
 	// Terminal states stay meaningful a little longer so the UI can show the
-	// outcome; an in-flight state this old is abandoned.
-	limit := 10 * time.Minute
+	// outcome; an in-flight state without writes for 4 minutes is stalled.
+	limit := 4 * time.Minute
 	if s.Status == StatusDone || s.Status == StatusFailed {
 		limit = 30 * time.Minute
 	}

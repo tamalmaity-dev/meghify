@@ -144,6 +144,7 @@ export interface UpdateProgress {
   toVersion?: string;
   updatedAt?: string;
   stale?: boolean;
+  stalled?: boolean;
 }
 
 export interface Project {

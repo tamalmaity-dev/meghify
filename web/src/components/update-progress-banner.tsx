@@ -26,7 +26,7 @@ const FAILED_DISMISSED_KEY = "meghify.update-failed-dismissed";
  * re-derived the session from that same progress snapshot.
  */
 export function UpdateProgressBanner() {
-  const { session, progress, unreachable, updatingTo, completedTo, failed, stepIndex, percent } =
+  const { session, progress, unreachable, updatingTo, completedTo, failed, stalled, stepIndex, percent } =
     useUpdateState();
   const settledFor = useRef<string | null>(null);
   const [failedDismissed, setFailedDismissed] = useState<string>(() => {
@@ -61,10 +61,10 @@ export function UpdateProgressBanner() {
   // expires instead of pinning the banner forever.
   useEffect(() => {
     if (!session) return;
-    const remaining = 15 * 60_000 - (Date.now() - session.startedAt);
+    const remaining = 5 * 60_000 - (Date.now() - session.startedAt);
     const timer = window.setTimeout(() => {
       clearUpdateSession();
-      toast.error("The update did not finish. Check `journalctl -u meghify-update`.");
+      toast.error("The update did not finish. Check `journalctl -u meghify-update` or retry from Settings → Updates.");
     }, Math.max(remaining, 0));
     return () => window.clearTimeout(timer);
   }, [session]);
@@ -143,16 +143,44 @@ export function UpdateProgressBanner() {
     : (progress?.message ?? `Updating to ${updatingTo}…`);
 
   return (
-    <div className="border-b border-brand/20 bg-brand/8 px-4 py-2.5" role="status">
+    <div
+      className={cn(
+        "border-b px-4 py-2.5",
+        stalled ? "border-warn/30 bg-warn/10" : "border-brand/20 bg-brand/8",
+      )}
+      role="status"
+    >
       <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1.5">
-        <Loader2 className="h-4 w-4 shrink-0 animate-spin text-brand" />
+        {stalled ? (
+          <TriangleAlert className="h-4 w-4 shrink-0 text-warn" />
+        ) : (
+          <Loader2 className="h-4 w-4 shrink-0 animate-spin text-brand" />
+        )}
         <span className="text-[12px] font-medium text-ink">
-          Updating to <span className="font-mono">{updatingTo}</span>
-          <span className="text-muted"> — {stepLabel}</span>
+          {stalled ? (
+            <>
+              Update to <span className="font-mono">{updatingTo}</span> stalled
+            </>
+          ) : (
+            <>
+              Updating to <span className="font-mono">{updatingTo}</span>
+              <span className="text-muted"> — {stepLabel}</span>
+            </>
+          )}
         </span>
         <span className="min-w-0 flex-1 truncate text-[11.5px] text-muted">{detail}</span>
-        {percent >= 0 && (
-          <span className="font-mono text-[11.5px] font-medium text-ink">{percent}%</span>
+        {percent >= 0 && !stalled && (
+          <span className="font-mono text-[11.5px] font-medium tabular-nums text-ink">{percent}%</span>
+        )}
+        {stalled && (
+          <Button
+            variant="neutral"
+            size="sm"
+            onClick={() => clearUpdateSession()}
+            className="h-6 px-2 text-[11px]"
+          >
+            Dismiss
+          </Button>
         )}
       </div>
       <div className="mx-auto mt-2 flex max-w-6xl items-center gap-3">

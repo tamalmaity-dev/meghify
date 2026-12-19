@@ -15,17 +15,51 @@ import { cn } from "@/lib/utils";
 import type { Project } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
 
-const PROJECT_ACCENTS = [
-  "bg-violet-500/15 text-violet-600 dark:text-violet-300 border-violet-500/25",
-  "bg-sky-500/15 text-sky-600 dark:text-sky-300 border-sky-500/25",
-  "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300 border-emerald-500/25",
-  "bg-amber-500/15 text-amber-600 dark:text-amber-300 border-amber-500/25",
-  "bg-rose-500/15 text-rose-600 dark:text-rose-300 border-rose-500/25",
-  "bg-cyan-500/15 text-cyan-600 dark:text-cyan-300 border-cyan-500/25",
-  "bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 border-indigo-500/25",
+interface ProjectAccent {
+  badge: string;
+  bar: string;
+  card: string;
+}
+
+const PROJECT_ACCENTS: ProjectAccent[] = [
+  {
+    badge: "bg-violet-500/18 text-violet-600 dark:text-violet-300 border-violet-500/30",
+    bar: "from-violet-500 to-purple-500",
+    card: "border-violet-500/20 bg-gradient-to-br from-violet-500/[0.06] via-base to-base hover:border-violet-500/45",
+  },
+  {
+    badge: "bg-sky-500/18 text-sky-600 dark:text-sky-300 border-sky-500/30",
+    bar: "from-sky-500 to-blue-500",
+    card: "border-sky-500/20 bg-gradient-to-br from-sky-500/[0.06] via-base to-base hover:border-sky-500/45",
+  },
+  {
+    badge: "bg-emerald-500/18 text-emerald-600 dark:text-emerald-300 border-emerald-500/30",
+    bar: "from-emerald-500 to-teal-500",
+    card: "border-emerald-500/20 bg-gradient-to-br from-emerald-500/[0.06] via-base to-base hover:border-emerald-500/45",
+  },
+  {
+    badge: "bg-amber-500/18 text-amber-600 dark:text-amber-300 border-amber-500/30",
+    bar: "from-amber-500 to-orange-500",
+    card: "border-amber-500/20 bg-gradient-to-br from-amber-500/[0.06] via-base to-base hover:border-amber-500/45",
+  },
+  {
+    badge: "bg-rose-500/18 text-rose-600 dark:text-rose-300 border-rose-500/30",
+    bar: "from-rose-500 to-pink-500",
+    card: "border-rose-500/20 bg-gradient-to-br from-rose-500/[0.06] via-base to-base hover:border-rose-500/45",
+  },
+  {
+    badge: "bg-cyan-500/18 text-cyan-600 dark:text-cyan-300 border-cyan-500/30",
+    bar: "from-cyan-500 to-sky-500",
+    card: "border-cyan-500/20 bg-gradient-to-br from-cyan-500/[0.06] via-base to-base hover:border-cyan-500/45",
+  },
+  {
+    badge: "bg-indigo-500/18 text-indigo-600 dark:text-indigo-300 border-indigo-500/30",
+    bar: "from-indigo-500 to-violet-500",
+    card: "border-indigo-500/20 bg-gradient-to-br from-indigo-500/[0.06] via-base to-base hover:border-indigo-500/45",
+  },
 ];
 
-function projectAccent(name: string): string {
+function projectAccent(name: string): ProjectAccent {
   let hash = 0;
   for (let i = 0; i < name.length; i += 1) {
     hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
@@ -139,76 +173,85 @@ export function ProjectsPage() {
         </Card>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {(projects.data ?? []).map((project) => (
-            <Link
-              key={project.id}
-              to="/projects/$projectId"
-              params={{ projectId: project.id }}
-              className="group"
-            >
-              <Card className="card-lift-hover h-full transition-[border-color,box-shadow,transform] duration-150 group-hover:-translate-y-px group-hover:border-brand/45">
-                <CardContent className="flex h-full flex-col p-4">
-                  <div className="flex items-start justify-between gap-2">
-                    <div
-                      className={cn(
-                        "flex h-9 w-9 items-center justify-center rounded-xl border text-[11.5px] font-bold tracking-tight",
-                        projectAccent(project.name),
-                      )}
-                    >
-                      {project.name.slice(0, 2).toUpperCase()}
+          {(projects.data ?? []).map((project) => {
+            const accent = projectAccent(project.name);
+            return (
+              <Link
+                key={project.id}
+                to="/projects/$projectId"
+                params={{ projectId: project.id }}
+                className="group"
+              >
+                <Card
+                  className={cn(
+                    "card-lift-hover relative h-full overflow-hidden transition-[border-color,box-shadow,transform] duration-150 group-hover:-translate-y-px",
+                    accent.card,
+                  )}
+                >
+                  <div className={cn("h-1 w-full bg-gradient-to-r", accent.bar)} />
+                  <CardContent className="flex h-full flex-col p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <div
+                        className={cn(
+                          "flex h-9 w-9 items-center justify-center rounded-xl border text-[11.5px] font-bold tracking-tight",
+                          accent.badge,
+                        )}
+                      >
+                        {project.name.slice(0, 2).toUpperCase()}
+                      </div>
+                      <span className="flex items-center gap-0.5">
+                        {isAdmin && (
+                          <>
+                            <button
+                              type="button"
+                              title="Edit project"
+                              aria-label={`Edit project ${project.name}`}
+                              className="cursor-pointer rounded-md p-1.5 text-faint transition-colors hover:bg-subtle hover:text-ink"
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setEditTarget(project);
+                                setEditName(project.name);
+                                setEditDescription(project.description ?? "");
+                              }}
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Delete project"
+                              aria-label={`Delete project ${project.name}`}
+                              className="cursor-pointer rounded-md p-1.5 text-faint transition-colors hover:bg-danger/10 hover:text-danger"
+                              onClick={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setDeleteTarget(project);
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </>
+                        )}
+                        <ChevronRight className="ml-0.5 h-4 w-4 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
+                      </span>
                     </div>
-                    <span className="flex items-center gap-0.5">
-                      {isAdmin && (
-                        <>
-                          <button
-                            type="button"
-                            title="Edit project"
-                            aria-label={`Edit project ${project.name}`}
-                            className="cursor-pointer rounded-md p-1.5 text-faint transition-colors hover:bg-subtle hover:text-ink"
-                            onClick={(event) => {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              setEditTarget(project);
-                              setEditName(project.name);
-                              setEditDescription(project.description ?? "");
-                            }}
-                          >
-                            <Pencil className="h-3.5 w-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            title="Delete project"
-                            aria-label={`Delete project ${project.name}`}
-                            className="cursor-pointer rounded-md p-1.5 text-faint transition-colors hover:bg-danger/10 hover:text-danger"
-                            onClick={(event) => {
-                              event.preventDefault();
-                              event.stopPropagation();
-                              setDeleteTarget(project);
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </>
-                      )}
-                      <ChevronRight className="ml-0.5 h-4 w-4 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
-                    </span>
-                  </div>
-                  <div className="mt-3.5 text-[14.5px] font-semibold tracking-tight text-ink">
-                    {project.name}
-                  </div>
-                  <div className="mt-1 line-clamp-2 flex-1 text-[12px] leading-relaxed text-muted">
-                    {project.description || "No description"}
-                  </div>
-                  <div className="mt-3.5 flex items-center justify-between border-t border-line/45 pt-2.5 text-[10.5px] text-faint">
-                    <span>Created {new Date(project.createdAt).toLocaleDateString()}</span>
-                    <span className="font-medium text-brand opacity-0 transition-opacity group-hover:opacity-100">
-                      Open →
-                    </span>
-                  </div>
-                </CardContent>
-              </Card>
-            </Link>
-          ))}
+                    <div className="mt-3.5 text-[14.5px] font-semibold tracking-tight text-ink">
+                      {project.name}
+                    </div>
+                    <div className="mt-1 line-clamp-2 flex-1 text-[12px] leading-relaxed text-muted">
+                      {project.description || "No description"}
+                    </div>
+                    <div className="mt-3.5 flex items-center justify-between border-t border-line/45 pt-2.5 text-[10.5px] text-faint">
+                      <span>Created {new Date(project.createdAt).toLocaleDateString()}</span>
+                      <span className="font-medium text-brand opacity-0 transition-opacity group-hover:opacity-100">
+                        Open →
+                      </span>
+                    </div>
+                  </CardContent>
+                </Card>
+              </Link>
+            );
+          })}
         </div>
       )}
 

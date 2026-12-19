@@ -339,31 +339,14 @@ export function ServiceDetailPage() {
     onError: (error) => toast.error(errorText(error)),
   });
 
-  if (serviceQuery.isLoading || !service) {
-    return (
-      <p className="py-10 text-center text-[12px] text-muted">
-        {serviceQuery.isError ? errorText(serviceQuery.error) : "Loading service..."}
-      </p>
-    );
-  }
-
-  const deploying = service.status === "deploying";
-  const running = service.status === "running";
-  const dirty =
-    form.name.trim() !== service.name ||
-    form.description !== (service.description ?? "") ||
-    form.endpointHost.trim() !== (service.endpointHost ?? "");
-  const containers = service.containers ?? [];
-  const runningContainers = containers.filter((c) => c.state === "running").length;
-  const stoppedContainers = containers.length - runningContainers;
-  const composeProject = `meghify-svc-${service.id.slice(0, 8)}`;
-
+  const containers = service?.containers ?? [];
+  const serviceIdShort = (service?.id ?? serviceId).slice(0, 8);
   const serviceUsage = useMemo(() => {
     const names = new Set(containers.map((c) => c.name.replace(/^\//, "")));
     return (usageQuery.data ?? []).filter(
-      (row) => names.has(row.name.replace(/^\//, "")) || row.name.includes(service.id.slice(0, 8)),
+      (row) => names.has(row.name.replace(/^\//, "")) || row.name.includes(serviceIdShort),
     );
-  }, [containers, usageQuery.data, service.id]);
+  }, [containers, usageQuery.data, serviceIdShort]);
 
   const usageTotals = useMemo(() => {
     let cpu = 0;
@@ -379,6 +362,24 @@ export function ServiceDetailPage() {
     () => parseComposeVolumes(composeQuery.data?.compose ?? ""),
     [composeQuery.data?.compose],
   );
+
+  if (serviceQuery.isLoading || !service) {
+    return (
+      <p className="py-10 text-center text-[12px] text-muted">
+        {serviceQuery.isError ? errorText(serviceQuery.error) : "Loading service..."}
+      </p>
+    );
+  }
+
+  const deploying = service.status === "deploying";
+  const running = service.status === "running";
+  const dirty =
+    form.name.trim() !== service.name ||
+    form.description !== (service.description ?? "") ||
+    form.endpointHost.trim() !== (service.endpointHost ?? "");
+  const runningContainers = containers.filter((c) => c.state === "running").length;
+  const stoppedContainers = containers.length - runningContainers;
+  const composeProject = `meghify-svc-${service.id.slice(0, 8)}`;
 
   const label = KIND_LABELS[service.kind] ?? service.kind;
   const monogram = KIND_MONOGRAMS[service.kind] ?? service.kind.slice(0, 2).toUpperCase();
@@ -960,6 +961,36 @@ export function ServiceDetailPage() {
                   detail={service.environmentName ?? "environment"}
                 />
               </div>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>Runtime &amp; resource limits</CardTitle>
+                  <Badge>Docker Compose stack</Badge>
+                </CardHeader>
+                <CardContent className="space-y-2.5 text-[12px] leading-relaxed text-muted">
+                  <p>
+                    {label} runs as a multi-container Compose stack (
+                    <span className="font-mono text-ink">{composeProject}</span>). Live CPU and
+                    memory usage across every container is tracked under{" "}
+                    <button
+                      type="button"
+                      onClick={() => setSection("metrics")}
+                      className="cursor-pointer font-medium text-brand hover:underline"
+                    >
+                      Metrics
+                    </button>
+                    .
+                  </p>
+                  <p className="text-[11.5px] text-faint">
+                    To protect small servers, Meghify&apos;s Resource Guard monitors every container
+                    in this stack automatically. Configure global CPU/RAM protection thresholds in{" "}
+                    <Link to="/resources" className="font-medium text-brand hover:underline">
+                      Resources
+                    </Link>
+                    .
+                  </p>
+                </CardContent>
+              </Card>
 
               <Card className="overflow-hidden">
                 <CardHeader>

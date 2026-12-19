@@ -44,8 +44,9 @@ function UpdatePage() {
           <div className="flex items-start gap-2.5">
             <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-ok" />
             <p>
-              <span className="font-medium text-ink">Then it just works.</span> The banner notices
-              the new version, reloads onto it, and the update check resets for the next release.
+              <span className="font-medium text-ink">Then it just works.</span> Once the new
+              version answers, the banner turns green with a <span className="font-medium text-ink">Refresh page</span> button
+              so you can load the updated interface cleanly.
               Docker installs update from the host with <code className="rounded border border-line/70 bg-recessed px-1 py-0.5 font-mono text-[11px] text-ink">meghify update</code> instead.
             </p>
           </div>

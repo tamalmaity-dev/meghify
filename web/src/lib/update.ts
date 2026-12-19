@@ -24,10 +24,9 @@ export function useUpdateCheck() {
   return useQuery({
     queryKey: ["update-check"],
     queryFn: () => api.get<UpdateStatus>("/update/check"),
-    staleTime: 30 * 60_000,
-    // The server caches the GitHub answer for an hour; 15 minutes keeps a
-    // long-lived tab reasonably fresh without spending that budget.
-    refetchInterval: 15 * 60_000,
+    staleTime: 5 * 60_000,
+    refetchInterval: 5 * 60_000,
+    refetchOnWindowFocus: true,
     retry: false,
   });
 }
@@ -45,7 +44,7 @@ export function normVersion(v: string | undefined | null): string {
 const SESSION_KEY = "meghify.update-session";
 const COMPLETED_KEY = "meghify.update-completed";
 const SESSION_EVENT = "meghify-update-session";
-const SESSION_TTL_MS = 15 * 60_000;
+const SESSION_TTL_MS = 5 * 60_000;
 
 export interface UpdateSession {
   to: string;
@@ -207,6 +206,8 @@ export interface UpdateState {
   completedTo: string | null;
   /** Terminal failure snapshot while it's fresh. */
   failed: UpdateProgress | null;
+  /** True when the download hasn't reported progress for > 2 minutes. */
+  stalled: boolean;
   stepIndex: number;
   /** 0-100, or -1 when unknown. */
   percent: number;
@@ -259,6 +260,7 @@ export function useUpdateState(): UpdateState {
     updatingFrom: candidateFrom,
     completedTo,
     failed,
+    stalled: Boolean(progress?.stalled),
     stepIndex: unreachable ? 2 : updateStepIndex(progress?.status),
     percent: progress && progress.percent >= 0 ? progress.percent : -1,
   };
