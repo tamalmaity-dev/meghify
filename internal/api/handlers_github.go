@@ -53,6 +53,38 @@ func (s *Server) getGitHubApp(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, gitHubAppViewOf(app))
 }
 
+// getGitHubAppSecrets returns the decrypted webhook secret and private key for
+// an admin who explicitly requests to reveal them. Every read is audited.
+func (s *Server) getGitHubAppSecrets(w http.ResponseWriter, r *http.Request) {
+	app, err := s.store.GitHub.GitHubAppByID(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	var webhookSecret, privateKey string
+	if app.WebhookSecretEnc != "" {
+		plain, err := s.auth.Open(app.WebhookSecretEnc)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not decrypt webhook secret")
+			return
+		}
+		webhookSecret = string(plain)
+	}
+	if app.PrivateKeyEnc != "" {
+		plain, err := s.auth.Open(app.PrivateKeyEnc)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "could not decrypt private key")
+			return
+		}
+		privateKey = string(plain)
+	}
+	s.audit(r.Context(), r, "github.app.secrets.view", "github_app", app.ID, map[string]any{"name": app.Name})
+	writeJSON(w, http.StatusOK, map[string]string{
+		"webhookSecret": webhookSecret,
+		"privateKey":    privateKey,
+	})
+}
+
 type gitHubAppRequest struct {
 	Name         string `json:"name"`
 	Organization string `json:"organization"`

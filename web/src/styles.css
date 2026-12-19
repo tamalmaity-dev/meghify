@@ -11,50 +11,52 @@
 :root,
 :root.dark {
   color-scheme: dark;
-  --app: oklch(13.8% 0.008 265);
-  --surface: oklch(17.2% 0.009 265);
-  --base: oklch(20.6% 0.01 265);
-  --recessed: oklch(15.6% 0.008 265);
-  --subtle: oklch(26.2% 0.011 265);
-  --line: oklch(30% 0.013 265);
+  --app: oklch(13.2% 0.012 268);
+  --surface: oklch(16.8% 0.013 268);
+  --base: oklch(20.2% 0.015 268);
+  --recessed: oklch(15.2% 0.012 268);
+  --subtle: oklch(25.8% 0.016 268);
+  --line: oklch(31% 0.018 268);
 
-  --ink: oklch(95.5% 0.004 265);
-  --muted: oklch(71% 0.012 265);
-  --faint: oklch(54% 0.01 265);
+  --ink: oklch(96% 0.005 268);
+  --muted: oklch(72% 0.014 268);
+  --faint: oklch(55% 0.012 268);
 
-  --brand: oklch(73.5% 0.175 292);
-  --brand-solid: oklch(56% 0.23 288);
-  --ok: oklch(74% 0.175 154);
-  --warn: oklch(80% 0.155 82);
-  --danger: oklch(68% 0.21 24);
+  --brand: oklch(72% 0.195 286);
+  --brand-solid: oklch(55% 0.24 282);
+  --info: oklch(73% 0.155 232);
+  --ok: oklch(74% 0.185 156);
+  --warn: oklch(81% 0.165 80);
+  --danger: oklch(67% 0.22 22);
 
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.04);
-  --shadow-card-hover: 0 6px 20px rgb(0 0 0 / 0.34), inset 0 1px 0 rgb(255 255 255 / 0.06);
-  --shadow-dropdown: 0 12px 32px rgb(0 0 0 / 0.48), 0 2px 8px rgb(0 0 0 / 0.28);
-  --shadow-modal: 0 28px 72px rgb(0 0 0 / 0.58);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.045);
+  --shadow-card-hover: 0 8px 24px rgb(0 0 0 / 0.36), inset 0 1px 0 rgb(255 255 255 / 0.07);
+  --shadow-dropdown: 0 12px 32px rgb(0 0 0 / 0.5), 0 2px 8px rgb(0 0 0 / 0.3);
+  --shadow-modal: 0 28px 72px rgb(0 0 0 / 0.62);
 }
 
 :root.light {
   color-scheme: light;
-  --app: oklch(97.2% 0.004 260);
+  --app: oklch(96.8% 0.006 264);
   --surface: oklch(100% 0 0);
   --base: oklch(100% 0 0);
-  --recessed: oklch(95.8% 0.005 260);
-  --subtle: oklch(93% 0.006 260);
-  --line: oklch(88.5% 0.008 260);
+  --recessed: oklch(95.4% 0.007 264);
+  --subtle: oklch(92.4% 0.009 264);
+  --line: oklch(87.5% 0.011 264);
 
-  --ink: oklch(19% 0.012 260);
-  --muted: oklch(44% 0.012 260);
-  --faint: oklch(57% 0.009 260);
+  --ink: oklch(18.5% 0.015 264);
+  --muted: oklch(43% 0.014 264);
+  --faint: oklch(56% 0.011 264);
 
-  --brand: oklch(52% 0.24 288);
-  --brand-solid: oklch(52% 0.24 288);
-  --ok: oklch(53% 0.175 154);
-  --warn: oklch(62% 0.165 72);
-  --danger: oklch(55% 0.22 25);
+  --brand: oklch(51% 0.25 282);
+  --brand-solid: oklch(51% 0.25 282);
+  --info: oklch(54% 0.175 235);
+  --ok: oklch(51% 0.18 156);
+  --warn: oklch(60% 0.17 72);
+  --danger: oklch(54% 0.23 24);
 
   --shadow-card: 0 1px 2px rgb(15 23 42 / 0.05), 0 1px 3px rgb(15 23 42 / 0.03);
-  --shadow-card-hover: 0 8px 22px rgb(15 23 42 / 0.08), 0 2px 6px rgb(15 23 42 / 0.04);
+  --shadow-card-hover: 0 8px 22px rgb(15 23 42 / 0.09), 0 2px 6px rgb(15 23 42 / 0.04);
   --shadow-dropdown: 0 12px 32px rgb(15 23 42 / 0.12), 0 2px 8px rgb(15 23 42 / 0.06);
   --shadow-modal: 0 28px 68px rgb(15 23 42 / 0.18);
 }
@@ -73,6 +75,7 @@
 
   --color-brand: var(--brand);
   --color-brand-solid: var(--brand-solid);
+  --color-info: var(--info);
   --color-ok: var(--ok);
   --color-warn: var(--warn);
   --color-danger: var(--danger);
@@ -185,4 +188,28 @@
 }
 .xterm-light .xterm .xterm-viewport::-webkit-scrollbar-thumb {
   background: rgba(0, 0, 0, 0.18);
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.animate-dialog-in {
+  animation: dialog-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-backdrop-in {
+  animation: backdrop-in 140ms ease-out;
 }

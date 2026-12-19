@@ -19,6 +19,11 @@ type hostSample struct {
 	NetRx int64
 	NetTx int64
 
+	// Load averages over 1, 5, and 15 minutes from /proc/loadavg.
+	Load1  float64
+	Load5  float64
+	Load15 float64
+
 	OS       string
 	Kernel   string
 	Arch     string

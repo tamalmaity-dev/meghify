@@ -476,6 +476,7 @@ func (s *Server) Router() http.Handler {
 			r.Get("/apps", s.listGitHubApps)
 			r.Post("/apps", s.createGitHubApp)
 			r.Get("/apps/{id}", s.getGitHubApp)
+			r.Get("/apps/{id}/secrets", s.getGitHubAppSecrets)
 			r.Get("/apps/{id}/manifest", s.gitHubAppManifest)
 			r.Post("/apps/{id}/credentials", s.setGitHubAppCredentials)
 			r.Post("/apps/{id}/sync", s.syncGitHubAppInstallations)

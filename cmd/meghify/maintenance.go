@@ -130,6 +130,9 @@ func collectMetrics(ctx context.Context, store *db.Store, client *docker.Client)
 		DiskTotal:  sample.DiskTotal,
 		NetRx:      sample.NetRx,
 		NetTx:      sample.NetTx,
+		Load1:      math.Round(sample.Load1*100) / 100,
+		Load5:      math.Round(sample.Load5*100) / 100,
+		Load15:     math.Round(sample.Load15*100) / 100,
 		RecordedAt: time.Now().UTC(),
 	})
 }

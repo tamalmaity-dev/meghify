@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Cpu, HardDrive, MemoryStick, Network } from "lucide-react";
+import { Activity, Cpu, HardDrive, MemoryStick, Network } from "lucide-react";
 import { api, formatBytes } from "@/lib/api";
 import {
   clockTime,
@@ -30,6 +30,9 @@ interface SeriesPoint {
   memory: number;
   rx: number;
   tx: number;
+  load1: number;
+  load5: number;
+  load15: number;
 }
 
 /**
@@ -54,15 +57,16 @@ function buildSeries(rows: NodeMetrics[]): SeriesPoint[] {
       memory: row.memTotal > 0 ? (row.memUsed / row.memTotal) * 100 : 0,
       rx,
       tx,
+      load1: row.load1 ?? 0,
+      load5: row.load5 ?? 0,
+      load15: row.load15 ?? 0,
     };
   });
 }
 
 /**
- * The machine section of the dashboard: live CPU, memory, storage and network
- * for the server the panel runs on, with history behind each chart. Pass a
- * nodeId to render the same charts for another server and a range to follow
- * the shared Resources range selector.
+ * The machine section of the dashboard: live CPU, memory, storage, load average
+ * and network for the server the panel runs on, with history behind each chart.
  */
 export function SystemMetrics({
   nodeId = "local",
@@ -101,13 +105,17 @@ export function SystemMetrics({
     let peakMem = 0;
     let peakRx = 0;
     let peakTx = 0;
+    let peakLoad = 0;
     for (const pt of series) {
       if (pt.cpu > peakCpu) peakCpu = pt.cpu;
       if (pt.memory > peakMem) peakMem = pt.memory;
       if (pt.rx > peakRx) peakRx = pt.rx;
       if (pt.tx > peakTx) peakTx = pt.tx;
+      if (pt.load1 > peakLoad) peakLoad = pt.load1;
+      if (pt.load5 > peakLoad) peakLoad = pt.load5;
+      if (pt.load15 > peakLoad) peakLoad = pt.load15;
     }
-    return { peakCpu, peakMem, peakRx, peakTx };
+    return { peakCpu, peakMem, peakRx, peakTx, peakLoad };
   }, [series]);
 
   const cpuMemorySeries = useMemo(
@@ -124,6 +132,15 @@ export function SystemMetrics({
       { dataKey: "tx", name: "Up", color: theme.tx },
     ],
     [theme.rx, theme.tx],
+  );
+
+  const loadSeries = useMemo(
+    () => [
+      { dataKey: "load1", name: "1m", color: theme.cpu },
+      { dataKey: "load5", name: "5m", color: theme.disk, fillOpacity: theme.isLight ? 0.12 : 0.16 },
+      { dataKey: "load15", name: "15m", color: theme.tx, fillOpacity: theme.isLight ? 0.08 : 0.12 },
+    ],
+    [theme.cpu, theme.disk, theme.tx, theme.isLight],
   );
 
   if (historyRows.length === 0) {
@@ -148,6 +165,9 @@ export function SystemMetrics({
 
   const memPercent = latest.memTotal > 0 ? (latest.memUsed / latest.memTotal) * 100 : 0;
   const diskPercent = latest.diskTotal > 0 ? (latest.diskUsed / latest.diskTotal) * 100 : 0;
+  const load1 = latest.load1 ?? 0;
+  const load5 = latest.load5 ?? 0;
+  const load15 = latest.load15 ?? 0;
   const sampledAt = latest.recordedAt ? Date.parse(latest.recordedAt) : last.t;
 
   return (
@@ -165,22 +185,28 @@ export function SystemMetrics({
         }
       />
 
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <MetricTile
           icon={<Cpu className="h-4 w-4" />}
           label="CPU"
           value={`${latest.cpuPercent.toFixed(1)}%`}
           detail={
-            summary ? `peak ${summary.peakCpu.toFixed(1)}% in ${metricsRangeLabel(range).toLowerCase()}` : "CPU time in use"
+            summary ? `peak ${summary.peakCpu.toFixed(1)}%` : "CPU time in use"
           }
           percent={latest.cpuPercent}
           tone={usageTone(latest.cpuPercent)}
         />
         <MetricTile
+          icon={<Activity className="h-4 w-4" />}
+          label="Load avg"
+          value={load1.toFixed(2)}
+          detail={`5m ${load5.toFixed(2)} · 15m ${load15.toFixed(2)}`}
+        />
+        <MetricTile
           icon={<MemoryStick className="h-4 w-4" />}
           label="Memory"
           value={formatBytes(latest.memUsed)}
-          detail={`of ${formatBytes(latest.memTotal)}${summary ? ` · peak ${summary.peakMem.toFixed(0)}%` : ""}`}
+          detail={`of ${formatBytes(latest.memTotal)}${summary ? ` · pk ${summary.peakMem.toFixed(0)}%` : ""}`}
           percent={memPercent}
           tone={usageTone(memPercent)}
         />
@@ -188,7 +214,7 @@ export function SystemMetrics({
           icon={<HardDrive className="h-4 w-4" />}
           label="Storage"
           value={formatBytes(latest.diskUsed)}
-          detail={`of ${formatBytes(latest.diskTotal)} · ${formatBytes(Math.max(0, latest.diskTotal - latest.diskUsed))} free`}
+          detail={`${formatBytes(Math.max(0, latest.diskTotal - latest.diskUsed))} free`}
           percent={diskPercent}
           tone={usageTone(diskPercent)}
         />
@@ -196,14 +222,13 @@ export function SystemMetrics({
           icon={<Network className="h-4 w-4" />}
           label="Network"
           value={`↓ ${formatBytes(last.rx)}/s`}
-          detail={`↑ ${formatBytes(last.tx)}/s · total ↓ ${formatBytes(latest.netRx)} ↑ ${formatBytes(latest.netTx)}`}
+          detail={`↑ ${formatBytes(last.tx)}/s`}
         />
       </div>
 
       <p className="mt-2.5 text-[11px] leading-relaxed text-faint">
         Memory is host-wide: it includes the panel, Docker, the build sandbox, the proxy and every
-        application. Docker images and build cache count toward storage, not this memory figure.
-        An idle build sandbox is stopped automatically and starts again on the next deployment.
+        application. Load average tracks runnable &amp; uninterruptible processes over 1, 5 and 15 minutes.
       </p>
 
       <div className="mt-3 grid gap-3 lg:grid-cols-2">
@@ -260,6 +285,31 @@ export function SystemMetrics({
             yTickFormatter={(v) => formatBytes(Number(v))}
             valueFormatter={(value) => `${formatBytes(value)}/s`}
             margin={{ left: -4 }}
+          />
+        </ChartCard>
+      </div>
+
+      <div className="mt-3">
+        <ChartCard
+          title="Load average"
+          icon={<Activity className="h-4 w-4 text-muted" />}
+          legend={[
+            { label: `1m ${load1.toFixed(2)}`, color: theme.cpu },
+            { label: `5m ${load5.toFixed(2)}`, color: theme.disk },
+            { label: `15m ${load15.toFixed(2)}`, color: theme.tx },
+          ]}
+          meta={summary ? `peak ${summary.peakLoad.toFixed(2)}` : undefined}
+        >
+          <AreaTrendChart
+            data={series}
+            series={loadSeries}
+            height={165}
+            seconds={seconds}
+            yDomain={[0, Math.max(1, Math.ceil(((summary?.peakLoad ?? 0) * 1.2) * 10) / 10)]}
+            yWidth={44}
+            yTickFormatter={(v) => Number(v).toFixed(1)}
+            valueFormatter={(value) => value.toFixed(2)}
+            margin={{ left: -14 }}
           />
         </ChartCard>
       </div>

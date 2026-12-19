@@ -1,15 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import {
+  Activity,
   ChevronLeft,
   ChevronRight,
   Copy,
+  Cpu,
   Download,
   ExternalLink,
   FileText,
+  Globe,
+  HardDrive,
   History,
   KeyRound,
+  MemoryStick,
   Play,
   RefreshCw,
   Settings,
@@ -19,28 +24,104 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "@/lib/utils";
-import { api } from "@/lib/api";
+import { api, formatBytes } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { RuntimeLogs } from "@/components/runtime-logs";
 import { useSession } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input, Label, Select } from "@/components/ui/input";
-import { Modal } from "@/components/ui/modal";
-import { StatusBadge } from "@/components/ui/badge";
+import { Input, Label } from "@/components/ui/input";
+import { ConfirmDialog, Modal } from "@/components/ui/modal";
+import { Dropdown } from "@/components/ui/dropdown";
+import { Badge, EmptyState, LiveIndicator, StatusBadge } from "@/components/ui/badge";
+import { MetricTile, ProgressBar, usageTone } from "@/components/ui/stat";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
-import type { Service, ServiceCredentials } from "@/lib/types";
+import type { DockerContainerUsage, Service, ServiceCredentials } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const SECTIONS = [
   { key: "general", label: "General", icon: Settings },
+  { key: "domains", label: "Domains", icon: Globe },
+  { key: "resources", label: "Resources", icon: Cpu },
+  { key: "metrics", label: "Metrics", icon: Activity },
+  { key: "storage", label: "Persistent storage", icon: HardDrive },
   { key: "credentials", label: "Credentials", icon: KeyRound },
   { key: "deploymentLogs", label: "Deployment log", icon: History },
   { key: "runtimeLogs", label: "Runtime logs", icon: FileText },
   { key: "danger", label: "Danger zone", icon: ShieldAlert },
 ] as const;
+
+interface ParsedVolumeMount {
+  service: string;
+  source: string;
+  target: string;
+  kind: "named volume" | "bind mount";
+}
+
+/** Extracts volume mounts from a rendered Docker Compose YAML string. */
+function parseComposeVolumes(compose: string): ParsedVolumeMount[] {
+  const mounts: ParsedVolumeMount[] = [];
+  const lines = compose.split(/\r?\n/);
+  let inServices = false;
+  let currentService = "";
+  let serviceIndent = -1;
+  let inVolumes = false;
+  let volumesIndent = -1;
+
+  for (const raw of lines) {
+    if (!raw.trim() || raw.trim().startsWith("#")) continue;
+    const indent = raw.search(/\S/);
+    const trimmed = raw.trim();
+
+    if (indent === 0) {
+      inServices = trimmed === "services:";
+      inVolumes = false;
+      currentService = "";
+      serviceIndent = -1;
+      continue;
+    }
+    if (!inServices) continue;
+
+    if (serviceIndent === -1 && trimmed.endsWith(":")) {
+      serviceIndent = indent;
+      currentService = trimmed.slice(0, -1);
+      inVolumes = false;
+      continue;
+    }
+    if (indent === serviceIndent && trimmed.endsWith(":")) {
+      currentService = trimmed.slice(0, -1);
+      inVolumes = false;
+      continue;
+    }
+    if (trimmed === "volumes:") {
+      inVolumes = true;
+      volumesIndent = indent;
+      continue;
+    }
+    if (inVolumes && indent <= volumesIndent) {
+      inVolumes = false;
+    }
+    if (inVolumes && trimmed.startsWith("- ")) {
+      const spec = trimmed.slice(2).replace(/^["']|["']$/g, "").trim();
+      const parts = spec.split(":");
+      if (parts.length >= 2) {
+        const source = parts[0].trim();
+        const target = parts[1].trim();
+        const isBind =
+          source.startsWith("/") || source.startsWith(".") || source.startsWith("~");
+        mounts.push({
+          service: currentService || "service",
+          source,
+          target,
+          kind: isBind ? "bind mount" : "named volume",
+        });
+      }
+    }
+  }
+  return mounts;
+}
 
 type Section = (typeof SECTIONS)[number]["key"];
 
@@ -183,7 +264,14 @@ export function ServiceDetailPage() {
   const composeQuery = useQuery({
     queryKey: ["service-compose", serviceId],
     queryFn: () => api.get<{ compose: string }>(`/services/${serviceId}/compose`),
-    enabled: composeOpen && isAdmin,
+    enabled: (composeOpen || section === "storage") && isAdmin,
+  });
+
+  const usageQuery = useQuery({
+    queryKey: ["docker-container-usage"],
+    queryFn: () => api.get<DockerContainerUsage[]>("/docker/containers/usage"),
+    enabled: section === "metrics" && isAdmin,
+    refetchInterval: section === "metrics" ? 15_000 : false,
   });
 
   const credentialsQuery = useQuery({
@@ -266,6 +354,32 @@ export function ServiceDetailPage() {
     form.description !== (service.description ?? "") ||
     form.endpointHost.trim() !== (service.endpointHost ?? "");
   const containers = service.containers ?? [];
+  const runningContainers = containers.filter((c) => c.state === "running").length;
+  const stoppedContainers = containers.length - runningContainers;
+  const composeProject = `meghify-svc-${service.id.slice(0, 8)}`;
+
+  const serviceUsage = useMemo(() => {
+    const names = new Set(containers.map((c) => c.name.replace(/^\//, "")));
+    return (usageQuery.data ?? []).filter(
+      (row) => names.has(row.name.replace(/^\//, "")) || row.name.includes(service.id.slice(0, 8)),
+    );
+  }, [containers, usageQuery.data, service.id]);
+
+  const usageTotals = useMemo(() => {
+    let cpu = 0;
+    let memory = 0;
+    for (const row of serviceUsage) {
+      cpu += row.cpuPercent;
+      memory += row.memoryBytes;
+    }
+    return { cpu, memory };
+  }, [serviceUsage]);
+
+  const volumeMounts = useMemo(
+    () => parseComposeVolumes(composeQuery.data?.compose ?? ""),
+    [composeQuery.data?.compose],
+  );
+
   const label = KIND_LABELS[service.kind] ?? service.kind;
   const monogram = KIND_MONOGRAMS[service.kind] ?? service.kind.slice(0, 2).toUpperCase();
   const creds = credentialsQuery.data;
@@ -735,26 +849,381 @@ export function ServiceDetailPage() {
             </Card>
           )}
 
+          {section === "domains" && (
+            <Card>
+              <CardHeader>
+                <CardTitle>
+                  <span className="inline-flex items-center gap-2">
+                    <Globe className="h-4 w-4 text-muted" />
+                    Domains &amp; routing
+                  </span>
+                </CardTitle>
+                {service.publicUrl && <LiveIndicator label="HTTPS active" />}
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="service-domain-host" className="mb-1">
+                      Public endpoint host
+                    </Label>
+                    {service.suggestedEndpointHost &&
+                      form.endpointHost.trim() !== service.suggestedEndpointHost && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setForm((current) => ({
+                              ...current,
+                              endpointHost: service.suggestedEndpointHost ?? "",
+                            }))
+                          }
+                          className="cursor-pointer text-[11px] font-medium text-brand hover:underline"
+                        >
+                          Use suggested ({service.suggestedEndpointHost})
+                        </button>
+                      )}
+                  </div>
+                  <Input
+                    id="service-domain-host"
+                    value={form.endpointHost}
+                    onChange={(event) =>
+                      setForm((current) => ({ ...current, endpointHost: event.target.value }))
+                    }
+                    placeholder={service.suggestedEndpointHost || "service.example.com"}
+                    className="font-mono"
+                    disabled={!isAdmin}
+                  />
+                  <p className="mt-1.5 text-[11.5px] leading-relaxed text-faint">
+                    Traefik routes HTTPS traffic for this hostname to the service gateway on the
+                    shared network. Saving a new hostname re-renders the stack configuration.
+                  </p>
+                </div>
+
+                <div className="space-y-2.5 rounded-xl border border-line/60 bg-recessed/35 p-3.5">
+                  <EndpointRow
+                    label="Console URL"
+                    value={service.consoleUrl ?? ""}
+                    href={service.consoleUrl}
+                  />
+                  <EndpointRow
+                    label="API endpoint"
+                    value={service.apiUrl ?? ""}
+                    href={service.apiUrl}
+                  />
+                  <EndpointRow
+                    label="Public URL"
+                    value={service.publicUrl ?? ""}
+                    href={service.publicUrl}
+                  />
+                </div>
+
+                {isAdmin && (
+                  <div className="flex justify-end border-t border-line/50 pt-3">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={!dirty || !form.name.trim() || save.isPending}
+                      onClick={() => save.mutate()}
+                    >
+                      {save.isPending ? "Saving…" : "Save domain"}
+                    </Button>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {section === "resources" && (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <MetricTile
+                  icon={<Cpu className="h-4 w-4" />}
+                  label="Containers"
+                  value={String(containers.length)}
+                  detail="in compose stack"
+                />
+                <MetricTile
+                  icon={<Activity className="h-4 w-4" />}
+                  label="Running"
+                  value={String(runningContainers)}
+                  detail={stoppedContainers > 0 ? `${stoppedContainers} stopped` : "all healthy"}
+                />
+                <MetricTile
+                  icon={<HardDrive className="h-4 w-4" />}
+                  label="Stack"
+                  value={label}
+                  detail={composeProject}
+                />
+                <MetricTile
+                  icon={<Globe className="h-4 w-4" />}
+                  label="Status"
+                  value={service.status}
+                  detail={service.environmentName ?? "environment"}
+                />
+              </div>
+
+              <Card className="overflow-hidden">
+                <CardHeader>
+                  <CardTitle>Stack containers</CardTitle>
+                  <Link
+                    to="/resources"
+                    className="text-[11.5px] font-medium text-brand hover:underline"
+                  >
+                    Host resources →
+                  </Link>
+                </CardHeader>
+                <CardContent className="p-0">
+                  {containers.length === 0 ? (
+                    <EmptyState
+                      compact
+                      title="No containers deployed yet"
+                      description="Deploy this service to start its compose stack containers."
+                      icon={<Cpu className="h-4 w-4" />}
+                    />
+                  ) : (
+                    <Table
+                      head={
+                        <>
+                          <Th>Service</Th>
+                          <Th>Container</Th>
+                          <Th>Image</Th>
+                          <Th align="right">State</Th>
+                        </>
+                      }
+                    >
+                      {containers.map((container) => (
+                        <Tr key={container.name}>
+                          <Td className="font-medium text-ink">{container.service}</Td>
+                          <Td className="font-mono text-[12px] text-muted">{container.name}</Td>
+                          <Td className="max-w-xs truncate font-mono text-[11.5px] text-faint">
+                            {container.image}
+                          </Td>
+                          <Td align="right">
+                            <StatusBadge status={container.state} />
+                          </Td>
+                        </Tr>
+                      ))}
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
+          {section === "metrics" && (
+            <div className="space-y-4">
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <MetricTile
+                  icon={<Cpu className="h-4 w-4" />}
+                  label="Stack CPU"
+                  value={`${usageTotals.cpu.toFixed(1)}%`}
+                  detail={`across ${serviceUsage.length} sampled container${serviceUsage.length === 1 ? "" : "s"}`}
+                  percent={Math.min(100, usageTotals.cpu)}
+                  tone={usageTone(usageTotals.cpu)}
+                />
+                <MetricTile
+                  icon={<MemoryStick className="h-4 w-4" />}
+                  label="Stack memory"
+                  value={formatBytes(usageTotals.memory)}
+                  detail="combined live container RAM"
+                />
+                <MetricTile
+                  icon={<Activity className="h-4 w-4" />}
+                  label="Containers"
+                  value={`${runningContainers}/${containers.length}`}
+                  detail="running in stack"
+                />
+              </div>
+
+              <Card className="overflow-hidden">
+                <CardHeader>
+                  <CardTitle>Per-container usage</CardTitle>
+                  <div className="flex items-center gap-2">
+                    <LiveIndicator label="15s" />
+                    <Link
+                      to="/resources"
+                      className="text-[11.5px] font-medium text-brand hover:underline"
+                    >
+                      Full history →
+                    </Link>
+                  </div>
+                </CardHeader>
+                <CardContent className="p-0">
+                  {!isAdmin ? (
+                    <EmptyState
+                      compact
+                      title="Metrics are admin-only"
+                      icon={<Activity className="h-4 w-4" />}
+                    />
+                  ) : usageQuery.isLoading ? (
+                    <EmptyState
+                      compact
+                      title="Sampling stack containers…"
+                      icon={<Activity className="h-4 w-4 animate-pulse" />}
+                    />
+                  ) : serviceUsage.length === 0 ? (
+                    <EmptyState
+                      compact
+                      title="No live samples for this service"
+                      description={
+                        running
+                          ? "The resource guard updates container stats every ~15–30 seconds."
+                          : "Start/deploy this service to begin collecting live container metrics."
+                      }
+                      icon={<Activity className="h-4 w-4" />}
+                    />
+                  ) : (
+                    <Table
+                      head={
+                        <>
+                          <Th>Container</Th>
+                          <Th>CPU</Th>
+                          <Th>Memory</Th>
+                          <Th align="right">State</Th>
+                        </>
+                      }
+                    >
+                      {serviceUsage.map((row) => {
+                        const limitSane =
+                          row.memoryLimitBytes > 0 && row.memoryLimitBytes < 2 ** 60;
+                        const memPct = limitSane
+                          ? (row.memoryBytes / row.memoryLimitBytes) * 100
+                          : 0;
+                        return (
+                          <Tr key={row.id}>
+                            <Td>
+                              <div className="font-mono text-[12px] font-medium text-ink">
+                                {row.name}
+                              </div>
+                              <div className="max-w-xs truncate font-mono text-[10.5px] text-faint">
+                                {row.image}
+                              </div>
+                            </Td>
+                            <Td className="min-w-28">
+                              <span className="font-mono text-[12px] tabular-nums text-ink">
+                                {row.cpuPercent.toFixed(1)}%
+                              </span>
+                              <ProgressBar
+                                percent={row.cpuPercent}
+                                tone={usageTone(row.cpuPercent)}
+                                className="mt-1"
+                              />
+                            </Td>
+                            <Td className="min-w-36">
+                              <span className="font-mono text-[12px] tabular-nums text-ink">
+                                {formatBytes(row.memoryBytes)}
+                              </span>
+                              {limitSane && (
+                                <>
+                                  <span className="text-[10.5px] tabular-nums text-faint">
+                                    {" "}
+                                    of {formatBytes(row.memoryLimitBytes)} · {memPct.toFixed(0)}%
+                                  </span>
+                                  <ProgressBar
+                                    percent={memPct}
+                                    tone={usageTone(memPct)}
+                                    className="mt-1"
+                                  />
+                                </>
+                              )}
+                            </Td>
+                            <Td align="right">
+                              <StatusBadge status={row.state} />
+                            </Td>
+                          </Tr>
+                        );
+                      })}
+                    </Table>
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          )}
+
+          {section === "storage" && (
+            <Card className="overflow-hidden">
+              <CardHeader>
+                <CardTitle>
+                  <span className="inline-flex items-center gap-2">
+                    <HardDrive className="h-4 w-4 text-muted" />
+                    Persistent storage
+                  </span>
+                </CardTitle>
+                <Badge>{volumeMounts.length} mount{volumeMounts.length === 1 ? "" : "s"}</Badge>
+              </CardHeader>
+              <CardContent className="p-0">
+                {!isAdmin ? (
+                  <EmptyState
+                    compact
+                    title="Storage details are admin-only"
+                    icon={<HardDrive className="h-4 w-4" />}
+                  />
+                ) : composeQuery.isLoading ? (
+                  <EmptyState
+                    compact
+                    title="Reading compose volume definitions…"
+                    icon={<HardDrive className="h-4 w-4 animate-pulse" />}
+                  />
+                ) : volumeMounts.length === 0 ? (
+                  <EmptyState
+                    compact
+                    title="No volume mounts found"
+                    description="Deploy this service or view its compose definition to see attached volumes."
+                    icon={<HardDrive className="h-4 w-4" />}
+                  />
+                ) : (
+                  <Table
+                    head={
+                      <>
+                        <Th>Service</Th>
+                        <Th>Volume / Source</Th>
+                        <Th>Mount path</Th>
+                        <Th align="right">Type</Th>
+                      </>
+                    }
+                  >
+                    {volumeMounts.map((mount, idx) => (
+                      <Tr key={`${mount.service}:${mount.source}:${mount.target}:${idx}`}>
+                        <Td className="font-medium text-ink">{mount.service}</Td>
+                        <Td className="font-mono text-[12px] text-ink">{mount.source}</Td>
+                        <Td className="font-mono text-[12px] text-muted">{mount.target}</Td>
+                        <Td align="right">
+                          <Badge>{mount.kind}</Badge>
+                        </Td>
+                      </Tr>
+                    ))}
+                  </Table>
+                )}
+              </CardContent>
+              <div className="border-t border-line/50 bg-recessed/35 px-4 py-2.5 text-[11.5px] text-faint">
+                Named volumes are retained across restarts and redeploys, and are only deleted if
+                you permanently remove this managed service from the Danger zone.
+              </div>
+            </Card>
+          )}
+
           {section === "runtimeLogs" && (
             <div className="space-y-3">
               {containers.length > 0 && (
                 <Card>
                   <CardContent className="flex flex-wrap items-center gap-3 p-3">
                     <span className="text-[12px] text-muted">Container</span>
-                    <Select
+                    <Dropdown
                       value={logContainer}
-                      onChange={(event) => setLogContainer(event.target.value)}
-                      className="max-w-md"
-                    >
-                      <option value="">
-                        Default ({service.kind === "supabase" ? "envoy" : "api"})
-                      </option>
-                      {containers.map((container) => (
-                        <option key={container.name} value={container.name}>
-                          {container.service} — {container.name}
-                        </option>
-                      ))}
-                    </Select>
+                      onChange={setLogContainer}
+                      ariaLabel="Log container"
+                      align="left"
+                      className="w-full max-w-md"
+                      options={[
+                        {
+                          value: "",
+                          label: `Default (${service.kind === "supabase" ? "envoy" : "api"})`,
+                        },
+                        ...containers.map((container) => ({
+                          value: container.name,
+                          label: `${container.service} — ${container.name}`,
+                        })),
+                      ]}
+                    />
                   </CardContent>
                 </Card>
               )}
@@ -791,34 +1260,15 @@ export function ServiceDetailPage() {
         </div>
       </div>
 
-      <Modal
+      <ConfirmDialog
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
+        onConfirm={() => remove.mutate()}
         title="Delete managed service"
-        footer={
-          <>
-            <Button
-              variant="neutral"
-              onClick={() => setConfirmDelete(false)}
-              disabled={remove.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              disabled={remove.isPending}
-              onClick={() => remove.mutate()}
-            >
-              {remove.isPending ? "Deleting..." : "Delete service"}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-[12.5px] leading-relaxed text-muted">
-          Delete <span className="font-medium text-ink">{service.name}</span> and all of its
-          containers, data volumes and routing? This is permanent and cannot be undone.
-        </p>
-      </Modal>
+        description={`Delete "${service.name}" and all of its containers, data volumes and routing? This is permanent and cannot be undone.`}
+        confirmLabel={remove.isPending ? "Deleting..." : "Delete service"}
+        loading={remove.isPending}
+      />
     </>
   );
 }

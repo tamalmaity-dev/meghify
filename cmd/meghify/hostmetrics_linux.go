@@ -52,7 +52,24 @@ func hostSampleNow() (hostSample, bool) {
 	}
 
 	s.NetRx, s.NetTx = readNetDev()
+	s.Load1, s.Load5, s.Load15 = readLoadAvg()
 	return s, true
+}
+
+// readLoadAvg reads the 1-, 5-, and 15-minute load averages from /proc/loadavg.
+func readLoadAvg() (l1, l5, l15 float64) {
+	raw, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0, 0, 0
+	}
+	fields := strings.Fields(string(raw))
+	if len(fields) < 3 {
+		return 0, 0, 0
+	}
+	l1, _ = strconv.ParseFloat(fields[0], 64)
+	l5, _ = strconv.ParseFloat(fields[1], 64)
+	l15, _ = strconv.ParseFloat(fields[2], 64)
+	return l1, l5, l15
 }
 
 // readCPUStat parses the aggregate "cpu" line of /proc/stat.

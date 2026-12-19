@@ -144,6 +144,9 @@ func collectRemoteNodeMetrics(
 		DiskTotal:  sample.DiskTotal,
 		NetRx:      sample.NetRx,
 		NetTx:      sample.NetTx,
+		Load1:      math.Round(sample.Load1*100) / 100,
+		Load5:      math.Round(sample.Load5*100) / 100,
+		Load15:     math.Round(sample.Load15*100) / 100,
 		RecordedAt: now,
 	}); err != nil {
 		logger.Warn("remote metrics: could not store sample", "node", n.ID, "error", err)
@@ -161,6 +164,7 @@ echo "@cpu1"; grep '^cpu ' /proc/stat
 echo "@mem"; cat /proc/meminfo
 echo "@disk"; df -kP /
 echo "@net"; cat /proc/net/dev
+echo "@load"; cat /proc/loadavg || true
 echo "@uptime"; cat /proc/uptime
 echo "@kernel"; uname -r
 echo "@os"; grep '^PRETTY_NAME=' /etc/os-release || true
@@ -266,6 +270,12 @@ echo "@cpu2"; grep '^cpu ' /proc/stat
 			sample.NetRx += rx
 			sample.NetTx += tx
 		}
+	}
+
+	if fields := strings.Fields(firstLine(sections["load"])); len(fields) >= 3 {
+		sample.Load1, _ = strconv.ParseFloat(fields[0], 64)
+		sample.Load5, _ = strconv.ParseFloat(fields[1], 64)
+		sample.Load15, _ = strconv.ParseFloat(fields[2], 64)
 	}
 
 	if fields := strings.Fields(firstLine(sections["uptime"])); len(fields) > 0 {

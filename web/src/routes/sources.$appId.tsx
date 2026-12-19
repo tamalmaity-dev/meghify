@@ -1,5 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronLeft, ExternalLink, Github, RefreshCw, Trash2 } from "lucide-react";
+import {
+  Check,
+  ChevronLeft,
+  Copy,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  Github,
+  Loader2,
+  Lock,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
@@ -8,8 +20,9 @@ import { displayHost } from "@/lib/utils";
 import { PageHeader } from "@/components/app-shell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input, Label, Select, Textarea } from "@/components/ui/input";
-import { Modal } from "@/components/ui/modal";
+import { Input, Label, Textarea } from "@/components/ui/input";
+import { ConfirmDialog, Modal } from "@/components/ui/modal";
+import { LiveIndicator } from "@/components/ui/badge";
 import type { GitHubApp, GitHubInstallation, GitHubManifest } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
 
@@ -29,6 +42,12 @@ export function SourceDetailPage() {
   const navigate = useNavigate();
 
   const [manualOpen, setManualOpen] = useState(false);
+  const [removeOpen, setRemoveOpen] = useState(false);
+  const [showWebhookSecret, setShowWebhookSecret] = useState(false);
+  const [showPrivateKey, setShowPrivateKey] = useState(false);
+  const [copiedField, setCopiedField] = useState<"webhook" | "key" | "endpoint" | null>(null);
+  const [secrets, setSecrets] = useState<{ webhookSecret: string; privateKey: string } | null>(null);
+  const [secretsLoading, setSecretsLoading] = useState(false);
   const [manual, setManual] = useState({
     appId: "",
     slug: "",
@@ -79,6 +98,42 @@ export function SourceDetailPage() {
     },
     onError: (error) => toast.error(errorText(error)),
   });
+
+  const revealSecret = async (field: "webhook" | "key") => {
+    const currentlyShown = field === "webhook" ? showWebhookSecret : showPrivateKey;
+    if (currentlyShown) {
+      if (field === "webhook") setShowWebhookSecret(false);
+      else setShowPrivateKey(false);
+      return;
+    }
+    if (!secrets) {
+      setSecretsLoading(true);
+      try {
+        const res = await api.get<{ webhookSecret: string; privateKey: string }>(
+          `/github/apps/${appId}/secrets`,
+        );
+        setSecrets(res);
+      } catch (error) {
+        toast.error(errorText(error));
+        return;
+      } finally {
+        setSecretsLoading(false);
+      }
+    }
+    if (field === "webhook") setShowWebhookSecret(true);
+    else setShowPrivateKey(true);
+  };
+
+  const copyText = async (value: string, field: "webhook" | "key" | "endpoint", label: string) => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopiedField(field);
+      window.setTimeout(() => setCopiedField(null), 1500);
+      toast.success(`${label} copied`);
+    } catch {
+      toast.error("Could not access clipboard");
+    }
+  };
 
   const remove = useMutation({
     mutationFn: () => api.delete(`/github/apps/${appId}`),
@@ -133,12 +188,7 @@ export function SourceDetailPage() {
         actions={
           source.configured ? (
             <>
-              {attached.length > 0 && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-ok/25 bg-ok/12 px-2.5 py-0.5 text-[10.5px] font-medium text-ok">
-                  <span className="h-1.5 w-1.5 rounded-full bg-ok" />
-                  Connected
-                </span>
-              )}
+              {attached.length > 0 && <LiveIndicator label="Connected" />}
               <Button variant="neutral" onClick={() => sync.mutate()} disabled={sync.isPending}>
                 <RefreshCw className={sync.isPending ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
                 Refresh
@@ -146,15 +196,7 @@ export function SourceDetailPage() {
               <Button
                 variant="danger"
                 disabled={remove.isPending}
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      `Remove "${source.name}" from Meghify? Applications keep deploying, but automatic deploys stop. The app on GitHub is not deleted.`,
-                    )
-                  ) {
-                    remove.mutate();
-                  }
-                }}
+                onClick={() => setRemoveOpen(true)}
               >
                 <Trash2 className="h-4 w-4" />
                 Remove
@@ -176,11 +218,27 @@ export function SourceDetailPage() {
             <CardContent className="space-y-4 text-[12px]">
               <div>
                 <Label>Webhook endpoint</Label>
-                <Select value="instance" onChange={() => undefined} disabled>
-                  <option value="instance">
+                <div className="mt-1 flex items-center gap-2 rounded-lg border border-line/75 bg-recessed px-2.5 py-1.5">
+                  <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-ink">
                     {manifest.data?.webhookUrl ?? "Loading endpoint…"}
-                  </option>
-                </Select>
+                  </span>
+                  {manifest.data?.webhookUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyText(manifest.data!.webhookUrl, "endpoint", "Webhook URL")
+                      }
+                      aria-label="Copy webhook URL"
+                      className="cursor-pointer rounded p-1 text-muted transition hover:bg-subtle hover:text-ink"
+                    >
+                      {copiedField === "endpoint" ? (
+                        <Check className="h-3.5 w-3.5 text-ok" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
                 <p className="mt-1 text-[10.5px] text-faint">
                   GitHub sends a push event here every time code lands on a tracked branch.
                 </p>
@@ -310,15 +368,119 @@ export function SourceDetailPage() {
                 </div>
                 <div>
                   <Label>Webhook secret</Label>
-                  <div className="mt-1 truncate rounded-lg border border-line/60 bg-recessed px-2.5 py-1.5 font-mono text-[11.5px] text-muted">
-                    •••••••••••• <span className="text-[10.5px]">sealed</span>
+                  <div className="mt-1 flex items-center gap-2 rounded-lg border border-line/70 bg-recessed px-2.5 py-1.5">
+                    {showWebhookSecret && secrets ? (
+                      <span className="min-w-0 flex-1 select-all truncate font-mono text-[11.5px] text-ink">
+                        {secrets.webhookSecret || "—"}
+                      </span>
+                    ) : (
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[11.5px] text-muted">
+                        <Lock className="h-3 w-3 shrink-0 text-faint" />
+                        ••••••••••••
+                        <span className="rounded bg-subtle/80 px-1.5 py-0.5 font-sans text-[10px] font-medium text-faint">
+                          sealed
+                        </span>
+                      </span>
+                    )}
+                    {showWebhookSecret && secrets?.webhookSecret && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void copyText(secrets.webhookSecret, "webhook", "Webhook secret")
+                        }
+                        title="Copy webhook secret"
+                        aria-label="Copy webhook secret"
+                        className="cursor-pointer rounded p-1 text-muted transition hover:bg-subtle hover:text-ink"
+                      >
+                        {copiedField === "webhook" ? (
+                          <Check className="h-3.5 w-3.5 text-ok" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void revealSecret("webhook")}
+                      disabled={secretsLoading}
+                      title={showWebhookSecret ? "Hide webhook secret" : "Reveal webhook secret"}
+                      aria-label={showWebhookSecret ? "Hide webhook secret" : "Reveal webhook secret"}
+                      className="cursor-pointer rounded p-1 text-muted transition hover:bg-subtle hover:text-ink disabled:opacity-50"
+                    >
+                      {secretsLoading ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : showWebhookSecret ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                    </button>
                   </div>
                 </div>
-                <div>
-                  <Label>Private key</Label>
-                  <div className="mt-1 truncate rounded-lg border border-line/60 bg-recessed px-2.5 py-1.5 font-mono text-[11.5px] text-muted">
-                    •••••••••••• <span className="text-[10.5px]">sealed</span>
+                <div className="sm:col-span-2">
+                  <div className="flex items-center justify-between">
+                    <Label className="mb-0">Private key</Label>
+                    <div className="flex items-center gap-1">
+                      {showPrivateKey && secrets?.privateKey && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void copyText(secrets.privateKey, "key", "Private key")
+                          }
+                          title="Copy private key"
+                          aria-label="Copy private key"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted transition hover:bg-subtle hover:text-ink"
+                        >
+                          {copiedField === "key" ? (
+                            <>
+                              <Check className="h-3 w-3 text-ok" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              Copy
+                            </>
+                          )}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void revealSecret("key")}
+                        disabled={secretsLoading}
+                        title={showPrivateKey ? "Hide private key" : "Reveal private key"}
+                        aria-label={showPrivateKey ? "Hide private key" : "Reveal private key"}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted transition hover:bg-subtle hover:text-ink disabled:opacity-50"
+                      >
+                        {secretsLoading ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : showPrivateKey ? (
+                          <>
+                            <EyeOff className="h-3 w-3" />
+                            Hide
+                          </>
+                        ) : (
+                          <>
+                            <Eye className="h-3 w-3" />
+                            Reveal
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
+                  {showPrivateKey && secrets ? (
+                    <pre className="mt-1 max-h-56 overflow-auto rounded-lg border border-line/70 bg-recessed p-3 font-mono text-[11px] leading-relaxed text-ink select-all whitespace-pre-wrap break-all">
+                      {secrets.privateKey || "—"}
+                    </pre>
+                  ) : (
+                    <div className="mt-1 flex items-center gap-1.5 rounded-lg border border-line/70 bg-recessed px-2.5 py-1.5 font-mono text-[11.5px] text-muted">
+                      <Lock className="h-3 w-3 shrink-0 text-faint" />
+                      ••••••••••••••••••••••••
+                      <span className="rounded bg-subtle/80 px-1.5 py-0.5 font-sans text-[10px] font-medium text-faint">
+                        sealed
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             </CardContent>
@@ -390,6 +552,16 @@ export function SourceDetailPage() {
           </Card>
         </div>
       )}
+
+      <ConfirmDialog
+        open={removeOpen}
+        onClose={() => setRemoveOpen(false)}
+        onConfirm={() => remove.mutate()}
+        title={`Remove "${source.name}"?`}
+        description="Applications keep deploying, but automatic deploys on push will stop. The app on GitHub itself is not deleted."
+        confirmLabel={remove.isPending ? "Removing…" : "Remove source"}
+        loading={remove.isPending}
+      />
 
       <Modal
         open={manualOpen}

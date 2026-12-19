@@ -696,6 +696,9 @@ export interface NodeMetrics {
   diskTotal: number;
   netRx: number;
   netTx: number;
+  load1?: number;
+  load5?: number;
+  load15?: number;
   recordedAt: string;
 }
 

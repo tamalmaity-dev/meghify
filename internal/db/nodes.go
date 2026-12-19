@@ -269,10 +269,10 @@ func (r *NodeRepo) DeleteSSHKey(ctx context.Context, id string) error {
 // InsertMetric stores a resource sample.
 func (r *NodeRepo) InsertMetric(ctx context.Context, m *NodeMetrics) error {
 	if _, err := r.db.ExecContext(ctx,
-		`INSERT INTO node_metrics (id, node_id, cpu_percent, mem_used, mem_total, disk_used, disk_total, net_rx, net_tx, recorded_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO node_metrics (id, node_id, cpu_percent, mem_used, mem_total, disk_used, disk_total, net_rx, net_tx, load_1, load_5, load_15, recorded_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		m.ID, m.NodeID, m.CPUPercent, m.MemUsed, m.MemTotal, m.DiskUsed, m.DiskTotal,
-		m.NetRx, m.NetTx, Text(m.RecordedAt)); err != nil {
+		m.NetRx, m.NetTx, m.Load1, m.Load5, m.Load15, Text(m.RecordedAt)); err != nil {
 		return fmt.Errorf("insert metric: %w", err)
 	}
 	return nil
@@ -281,7 +281,7 @@ func (r *NodeRepo) InsertMetric(ctx context.Context, m *NodeMetrics) error {
 // Metrics since the cutoff, oldest first, capped at limit rows.
 func (r *NodeRepo) Metrics(ctx context.Context, nodeID string, since time.Time, limit int) ([]*NodeMetrics, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, node_id, cpu_percent, mem_used, mem_total, disk_used, disk_total, net_rx, net_tx, recorded_at
+		`SELECT id, node_id, cpu_percent, mem_used, mem_total, disk_used, disk_total, net_rx, net_tx, load_1, load_5, load_15, recorded_at
 		   FROM node_metrics WHERE node_id = ? AND recorded_at >= ? ORDER BY recorded_at ASC LIMIT ?`,
 		nodeID, Text(since), limit)
 	if err != nil {
@@ -294,7 +294,7 @@ func (r *NodeRepo) Metrics(ctx context.Context, nodeID string, since time.Time, 
 		var m NodeMetrics
 		var recordedAt string
 		if err := rows.Scan(&m.ID, &m.NodeID, &m.CPUPercent, &m.MemUsed, &m.MemTotal,
-			&m.DiskUsed, &m.DiskTotal, &m.NetRx, &m.NetTx, &recordedAt); err != nil {
+			&m.DiskUsed, &m.DiskTotal, &m.NetRx, &m.NetTx, &m.Load1, &m.Load5, &m.Load15, &recordedAt); err != nil {
 			return nil, err
 		}
 		m.RecordedAt = Parse(recordedAt)
@@ -322,7 +322,7 @@ func (r *NodeRepo) MetricsBucketed(ctx context.Context, nodeID string, since tim
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT MIN(recorded_at), AVG(cpu_percent), CAST(AVG(mem_used) AS BIGINT),
 		        MAX(mem_total), CAST(AVG(disk_used) AS BIGINT), MAX(disk_total),
-		        MAX(net_rx), MAX(net_tx)
+		        MAX(net_rx), MAX(net_tx), AVG(load_1), AVG(load_5), AVG(load_15)
 		   FROM node_metrics
 		  WHERE node_id = ? AND recorded_at >= ?
 		  GROUP BY `+bucketExpr+`
@@ -339,7 +339,7 @@ func (r *NodeRepo) MetricsBucketed(ctx context.Context, nodeID string, since tim
 		var m NodeMetrics
 		var recorded string
 		if err := rows.Scan(&recorded, &m.CPUPercent, &m.MemUsed, &m.MemTotal,
-			&m.DiskUsed, &m.DiskTotal, &m.NetRx, &m.NetTx); err != nil {
+			&m.DiskUsed, &m.DiskTotal, &m.NetRx, &m.NetTx, &m.Load1, &m.Load5, &m.Load15); err != nil {
 			return nil, err
 		}
 		m.RecordedAt = Parse(recorded)
@@ -353,10 +353,10 @@ func (r *NodeRepo) LatestMetric(ctx context.Context, nodeID string) (*NodeMetric
 	var m NodeMetrics
 	var recordedAt string
 	err := r.db.QueryRowContext(ctx,
-		`SELECT id, node_id, cpu_percent, mem_used, mem_total, disk_used, disk_total, net_rx, net_tx, recorded_at
+		`SELECT id, node_id, cpu_percent, mem_used, mem_total, disk_used, disk_total, net_rx, net_tx, load_1, load_5, load_15, recorded_at
 		   FROM node_metrics WHERE node_id = ? ORDER BY recorded_at DESC LIMIT 1`, nodeID).
 		Scan(&m.ID, &m.NodeID, &m.CPUPercent, &m.MemUsed, &m.MemTotal,
-			&m.DiskUsed, &m.DiskTotal, &m.NetRx, &m.NetTx, &recordedAt)
+			&m.DiskUsed, &m.DiskTotal, &m.NetRx, &m.NetTx, &m.Load1, &m.Load5, &m.Load15, &recordedAt)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, nil

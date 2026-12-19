@@ -15,6 +15,7 @@ import {
   HardDrive,
   Layers,
   Package,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -34,7 +35,8 @@ import { ProjectResources } from "@/components/project-resources";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
-import { Modal } from "@/components/ui/modal";
+import { Modal, ConfirmDialog } from "@/components/ui/modal";
+import { Dropdown } from "@/components/ui/dropdown";
 import type {
   Application,
   Database,
@@ -651,7 +653,26 @@ export function ProjectDetailPage() {
   });
 
   const [deleteOpen, setDeleteOpen] = useState(false);
-  const [confirmDeleteName, setConfirmDeleteName] = useState("");
+  const [editOpen, setEditOpen] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+
+  const updateProject = useMutation({
+    mutationFn: () =>
+      api.put(`/projects/${projectId}`, {
+        name: editName.trim(),
+        description: editDescription.trim(),
+      }),
+    onSuccess: async () => {
+      toast.success("Project updated");
+      setEditOpen(false);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["projects"] }),
+        queryClient.invalidateQueries({ queryKey: ["projects", projectId] }),
+      ]);
+    },
+    onError: (error) => toast.error(errorText(error)),
+  });
 
   const deleteProject = useMutation({
     mutationFn: () => api.delete(`/projects/${projectId}`),
@@ -792,12 +813,21 @@ export function ProjectDetailPage() {
               isAdmin ? (
                 <div className="flex items-center gap-2">
                   <Button
-                    variant="danger"
+                    variant="neutral"
                     size="sm"
                     onClick={() => {
-                      setConfirmDeleteName("");
-                      setDeleteOpen(true);
+                      setEditName(project.data?.name ?? "");
+                      setEditDescription(project.data?.description ?? "");
+                      setEditOpen(true);
                     }}
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Edit
+                  </Button>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    onClick={() => setDeleteOpen(true)}
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     Delete project
@@ -813,17 +843,17 @@ export function ProjectDetailPage() {
 
           {(environments.data?.length ?? 0) > 1 && (
             <div className="mb-3">
-              <Select
+              <Dropdown
                 value={environmentId}
-                onChange={(event) => setEnvId(event.target.value)}
-                className="w-44"
-              >
-                {(environments.data ?? []).map((env) => (
-                  <option key={env.id} value={env.id}>
-                    {env.name}
-                  </option>
-                ))}
-              </Select>
+                onChange={setEnvId}
+                ariaLabel="Environment"
+                align="left"
+                className="w-48"
+                options={(environments.data ?? []).map((env) => ({
+                  value: env.id,
+                  label: env.name,
+                }))}
+              />
             </div>
           )}
 
@@ -2317,44 +2347,67 @@ export function ProjectDetailPage() {
       </Modal>
 
       <Modal
-        open={deleteOpen}
-        onClose={() => setDeleteOpen(false)}
-        title="Delete project"
-        description="This permanently deletes the project and everything inside it — all applications, databases, containers, volumes and data. This cannot be undone."
+        open={editOpen}
+        onClose={() => setEditOpen(false)}
+        title="Edit project"
+        description="Update the project name and description."
+        icon={<Pencil className="h-4 w-4" />}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setDeleteOpen(false)} disabled={deleteProject.isPending}>
+            <Button variant="ghost" onClick={() => setEditOpen(false)} disabled={updateProject.isPending}>
               Cancel
             </Button>
             <Button
-              variant="danger"
-              disabled={
-                confirmDeleteName.trim() !== (project.data?.name ?? "") ||
-                deleteProject.isPending
-              }
-              onClick={() => deleteProject.mutate()}
+              variant="primary"
+              disabled={!editName.trim() || updateProject.isPending}
+              onClick={() => updateProject.mutate()}
             >
-              {deleteProject.isPending ? "Deleting…" : "Delete project"}
+              {updateProject.isPending ? "Saving…" : "Save changes"}
             </Button>
           </>
         }
       >
-        <div className="space-y-2">
-          <p className="text-[12px] text-muted">
-            This project contains {projectAppCount} application
-            {projectAppCount === 1 ? "" : "s"} and {projectDbCount} database
-            {projectDbCount === 1 ? "" : "s"}. Type{" "}
-            <span className="font-medium text-ink">{project.data?.name}</span> to confirm.
-          </p>
-          <Input
-            value={confirmDeleteName}
-            onChange={(event) => setConfirmDeleteName(event.target.value)}
-            placeholder={project.data?.name ?? ""}
-            autoComplete="off"
-            spellCheck={false}
-          />
+        <div className="space-y-3">
+          <div>
+            <Label htmlFor="detail-edit-name">Name</Label>
+            <Input
+              id="detail-edit-name"
+              value={editName}
+              onChange={(event) => setEditName(event.target.value)}
+              placeholder="Project name"
+              autoFocus
+            />
+          </div>
+          <div>
+            <Label htmlFor="detail-edit-description">Description</Label>
+            <Textarea
+              id="detail-edit-description"
+              rows={3}
+              value={editDescription}
+              onChange={(event) => setEditDescription(event.target.value)}
+              placeholder="What lives inside this project?"
+              className="font-sans text-[13px]"
+            />
+          </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        onConfirm={() => deleteProject.mutate()}
+        title="Delete project"
+        description="This permanently deletes the project and everything inside it — all applications, databases, containers, volumes and data. This cannot be undone."
+        confirmLabel={deleteProject.isPending ? "Deleting…" : "Delete project"}
+        requireText={project.data?.name ?? ""}
+        loading={deleteProject.isPending}
+      >
+        <p className="text-[12px] text-muted">
+          This project contains {projectAppCount} application
+          {projectAppCount === 1 ? "" : "s"} and {projectDbCount} database
+          {projectDbCount === 1 ? "" : "s"}.
+        </p>
+      </ConfirmDialog>
 
       <GitHubAppDialog open={newAppOpen} onClose={() => setNewAppOpen(false)} />
     </>

@@ -13,12 +13,14 @@ export interface DropdownProps<T extends string = string> {
   value: T;
   options: readonly DropdownOption<T>[];
   onChange: (value: T) => void;
+  placeholder?: string;
   ariaLabel?: string;
   className?: string;
   buttonClassName?: string;
   /** Leading icon rendered before the selected value. */
   icon?: ReactNode;
   align?: "left" | "right";
+  size?: "sm" | "default";
   disabled?: boolean;
 }
 
@@ -31,11 +33,13 @@ export function Dropdown<T extends string = string>({
   value,
   options,
   onChange,
+  placeholder,
   ariaLabel,
   className,
   buttonClassName,
   icon,
   align = "right",
+  size = "default",
   disabled,
 }: DropdownProps<T>) {
   const [open, setOpen] = useState(false);
@@ -69,8 +73,9 @@ export function Dropdown<T extends string = string>({
         aria-label={ariaLabel}
         onClick={() => setOpen((current) => !current)}
         className={cn(
-          "inline-flex h-8 w-full items-center justify-between gap-2 rounded-lg border border-line/85 bg-recessed px-2.5",
-          "text-left text-[13px] text-ink outline-none transition-[border-color,box-shadow]",
+          "inline-flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-line/85 bg-recessed px-2.5",
+          size === "sm" ? "h-7 text-[12px]" : "h-8 text-[13px]",
+          "text-left text-ink outline-none transition-[border-color,box-shadow]",
           "hover:border-line focus:border-brand focus:ring-2 focus:ring-brand/25",
           "disabled:cursor-not-allowed disabled:opacity-50",
           buttonClassName,
@@ -78,7 +83,9 @@ export function Dropdown<T extends string = string>({
       >
         <span className="flex min-w-0 items-center gap-2">
           {icon ? <span className="shrink-0 text-muted">{icon}</span> : null}
-          <span className="truncate">{active?.label ?? value}</span>
+          <span className={cn("truncate", !active && placeholder && "text-faint")}>
+            {active?.label ?? (placeholder || value)}
+          </span>
         </span>
         <ChevronDown
           className={cn(
