@@ -14,6 +14,12 @@ import (
 // including the generated password, so it is written with mode 0600.
 const DatabaseSelectionFile = "database.json"
 
+// PanelPostgresVolume is the named Docker volume that holds a locally managed
+// PostgreSQL control-plane database. It is shared with the cleanup protection
+// so no prune pass (even with unused-volume removal enabled) can delete the
+// panel's own store while its container is stopped or being recreated.
+const PanelPostgresVolume = "meghify-postgres-data"
+
 // DatabaseSelection is the persisted result of the database chooser.
 type DatabaseSelection struct {
 	Dialect Dialect `json:"dialect"`

@@ -4,8 +4,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tamalmaity-dev/meghify/internal/config"
 	"github.com/tamalmaity-dev/meghify/internal/db"
 )
+
+// The control-plane PostgreSQL image is infrastructure: the Cleanup page must
+// never offer it for deletion, even when its container is stopped.
+func TestDockerSystemImageRefsProtectsPanelPostgres(t *testing.T) {
+	refs := dockerSystemImageRefs(&config.Config{})
+	if !refs[localPostgresImage] {
+		t.Fatalf("system refs do not include %q: %v", localPostgresImage, refs)
+	}
+}
 
 func TestDockerUsageCacheFresh(t *testing.T) {
 	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)

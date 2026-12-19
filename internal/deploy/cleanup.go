@@ -125,7 +125,10 @@ func RunDockerCleanup(ctx context.Context, client *docker.Client, store *db.Stor
 		CacheKeep:      ResolveCacheKeep(ctx, client, store, cfg.BuildCacheKeepBytes()),
 		HelperImage:    cfg.EffectiveHelperImage(),
 		ProxyImage:     cfg.ProxyImage,
-		UnusedVolumes:  unusedVolumes,
+		UnusedVolumes: unusedVolumes,
+		// The panel's own PostgreSQL volume is infrastructure, not junk;
+		// every other unused panel volume is still reclaimed.
+		ProtectVolumes: map[string]struct{}{config.PanelPostgresVolume: {}},
 		UnusedNetworks: unusedNetworks,
 	})
 	return result, finish(cleanupErr)

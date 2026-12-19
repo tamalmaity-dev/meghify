@@ -955,18 +955,59 @@ func (c *Client) PruneImages(ctx context.Context) (int64, error) {
 	return int64(report.SpaceReclaimed), nil
 }
 
-// PruneVolumes removes unused panel-created volumes. The label filter keeps
-// operator volumes outside the panel's namespace out of the sweep. Volumes
-// attached to stopped containers are considered in use by the engine, so the
-// UI warning about stopped-container data is accurate.
-func (c *Client) PruneVolumes(ctx context.Context) (int64, int, error) {
-	report, err := c.cli.VolumesPrune(ctx, filters.NewArgs(
+// PruneVolumesExcept removes unused panel-created volumes, always keeping the
+// names in protect. The label filter keeps operator volumes outside the
+// panel's namespace out of the sweep. Volumes attached to stopped containers
+// are considered in use by the engine, so the UI warning about
+// stopped-container data is accurate; the prune is done volume by volume (not
+// via the daemon's prune call) precisely so protected volumes can be excluded
+// even while their container is stopped or gone.
+func (c *Client) PruneVolumesExcept(ctx context.Context, protect map[string]struct{}) (int64, int, error) {
+	list, err := c.cli.VolumeList(ctx, volume.ListOptions{Filters: filters.NewArgs(
 		filters.Arg("label", "meghify.managed=true"),
-	))
+	)})
 	if err != nil {
-		return 0, 0, fmt.Errorf("prune volumes: %w", err)
+		return 0, 0, fmt.Errorf("list volumes: %w", err)
 	}
-	return int64(report.SpaceReclaimed), len(report.VolumesDeleted), nil
+	var reclaimed int64
+	removed := 0
+	for _, v := range selectVolumesToPrune(list.Volumes, protect) {
+		var size int64
+		if v.UsageData != nil {
+			size = v.UsageData.Size
+		}
+		// A volume still referenced by any container fails here and is
+		// skipped, matching the daemon prune's "unused only" rule.
+		if err := c.cli.VolumeRemove(ctx, v.Name, false); err != nil {
+			continue
+		}
+		// Size is -1 when the driver cannot report it; never subtract that
+		// from the reclaimed total.
+		if size > 0 {
+			reclaimed += size
+		}
+		removed++
+	}
+	return reclaimed, removed, nil
+}
+
+// selectVolumesToPrune keeps protected volumes and volumes still referenced by
+// a container. Pure and unit tested.
+func selectVolumesToPrune(volumes []*volume.Volume, protect map[string]struct{}) []*volume.Volume {
+	out := make([]*volume.Volume, 0, len(volumes))
+	for _, v := range volumes {
+		if v == nil {
+			continue
+		}
+		if _, keep := protect[v.Name]; keep {
+			continue
+		}
+		if v.UsageData != nil && v.UsageData.RefCount > 0 {
+			continue
+		}
+		out = append(out, v)
+	}
+	return out
 }
 
 // PruneNetworks removes panel-created networks with no containers attached.

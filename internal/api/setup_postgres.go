@@ -26,7 +26,7 @@ const (
 	// prefixes it to "meghify-panel-postgres".
 	localPostgresName    = "panel-postgres"
 	localPostgresImage   = "postgres:17-alpine"
-	localPostgresVolume  = "meghify-postgres-data"
+	localPostgresVolume  = config.PanelPostgresVolume
 	localPostgresUser    = "meghify"
 	localPostgresDB      = "meghify"
 	localPostgresNetwork = "meghify"

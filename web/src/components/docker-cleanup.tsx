@@ -359,7 +359,7 @@ export function DockerCleanupPanel() {
                 {form.applicationImages === "remove" &&
                   "Retained application images are rollback points; removing them keeps only what current containers reference. "}
                 {(form.unusedVolumes || form.unusedNetworks) &&
-                  "Unused volumes may contain data you still need. Only panel-labelled volumes and networks are touched, and only volumes no container references are removed; unrelated Docker resources stay put."}
+                  "Unused volumes may contain data you still need. Only panel-labelled volumes and networks are touched, and only volumes no container references are removed; Meghify's own PostgreSQL volume is always kept and unrelated Docker resources stay put."}
               </span>
             </div>
           )}

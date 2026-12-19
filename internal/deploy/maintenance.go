@@ -59,7 +59,11 @@ type CleanupOptions struct {
 	// UnusedVolumes and UnusedNetworks are opt-in because they can remove
 	// data from stopped containers. Prune methods are label-scoped, so only
 	// panel-created volumes and networks participate.
-	UnusedVolumes  bool
+	UnusedVolumes bool
+	// ProtectVolumes always survives an UnusedVolumes pass: the panel's own
+	// control-plane store is never "unused junk", even while its container is
+	// stopped.
+	ProtectVolumes map[string]struct{}
 	UnusedNetworks bool
 }
 
@@ -139,7 +143,7 @@ func CleanupEngine(ctx context.Context, client *docker.Client, opts CleanupOptio
 	}
 
 	if opts.UnusedVolumes {
-		if bytes, removed, err := client.PruneVolumes(ctx); err != nil {
+		if bytes, removed, err := client.PruneVolumesExcept(ctx, opts.ProtectVolumes); err != nil {
 			errs = append(errs, err)
 		} else {
 			result.Reclaimed += bytes

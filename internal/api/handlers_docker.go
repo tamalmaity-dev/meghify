@@ -32,6 +32,10 @@ func dockerSystemImageRefs(cfg *config.Config) map[string]bool {
 		terminalHelperImage:                 true,
 		s3EngineImage(db.S3EngineSeaweedFS): true,
 		s3EngineImage(db.S3EngineGarage):    true,
+		// The control-plane PostgreSQL image backs DATA_DIR/database.json's
+		// managed local database; deleting it from the Cleanup page would
+		// break the panel on its next restart.
+		localPostgresImage: true,
 	}
 	if cfg != nil {
 		for _, ref := range []string{cfg.BuildSandboxImage, cfg.ProxyImage, cfg.EffectiveHelperImage()} {
