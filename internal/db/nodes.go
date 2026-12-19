@@ -61,19 +61,30 @@ func (r *NodeRepo) EnsureLocalNode(ctx context.Context) error {
 // wipe facts that were already discovered.
 func (r *NodeRepo) UpdateLocalNodeFacts(ctx context.Context, osName, kernel, arch, dockerVersion string, cpus int, memoryBytes int64, bootTime *time.Time) error {
 	now := Text(time.Now().UTC())
+	// Pass NULL instead of 0 for numeric columns so PostgreSQL infers the
+	// parameter type from the target column (memory_bytes is BIGINT). Using a
+	// literal 0 in CASE/NULLIF causes PostgreSQL to infer 32-bit INTEGER and
+	// reject >=2 GiB RAM values with SQLSTATE 22003.
+	var cpusArg, memArg any
+	if cpus > 0 {
+		cpusArg = cpus
+	}
+	if memoryBytes > 0 {
+		memArg = memoryBytes
+	}
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE nodes SET
 		    os = COALESCE(NULLIF(?, ''), os),
 		    kernel = COALESCE(NULLIF(?, ''), kernel),
 		    arch = COALESCE(NULLIF(?, ''), arch),
 		    docker_version = COALESCE(NULLIF(?, ''), docker_version),
-		    cpus = COALESCE(NULLIF(?, 0), cpus),
-		    memory_bytes = COALESCE(NULLIF(?, 0), memory_bytes),
+		    cpus = COALESCE(?, cpus),
+		    memory_bytes = COALESCE(?, memory_bytes),
 		    boot_time = COALESCE(?, boot_time),
 		    last_seen_at = ?, updated_at = ?
 		  WHERE id = ?`,
 		osName, kernel, arch, dockerVersion,
-		cpus, memoryBytes,
+		cpusArg, memArg,
 		TextOptional(bootTime), now, now, LocalNodeID)
 	if err != nil {
 		return fmt.Errorf("update local node facts: %w", err)
@@ -153,19 +164,28 @@ func (r *NodeRepo) UpdateNode(ctx context.Context, n *Node) error {
 // without touching its name, connection details or status. Empty strings and a
 // nil boot time leave the stored value alone.
 func (r *NodeRepo) UpdateNodeFacts(ctx context.Context, id, osName, kernel, arch, dockerVersion string, cpus int, memory int64, bootTime *time.Time, lastSeen time.Time) error {
+	// Pass NULL instead of 0 for numeric columns so PostgreSQL infers the
+	// parameter type from the target column (memory_bytes is BIGINT).
+	var cpusArg, memArg any
+	if cpus > 0 {
+		cpusArg = cpus
+	}
+	if memory > 0 {
+		memArg = memory
+	}
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE nodes SET
 		    os = COALESCE(NULLIF(?, ''), os),
 		    kernel = COALESCE(NULLIF(?, ''), kernel),
 		    arch = COALESCE(NULLIF(?, ''), arch),
 		    docker_version = COALESCE(NULLIF(?, ''), docker_version),
-		    cpus = COALESCE(NULLIF(?, 0), cpus),
-		    memory_bytes = COALESCE(NULLIF(?, 0), memory_bytes),
+		    cpus = COALESCE(?, cpus),
+		    memory_bytes = COALESCE(?, memory_bytes),
 		    boot_time = COALESCE(?, boot_time),
 		    last_seen_at = ?, updated_at = ?
 		  WHERE id = ?`,
 		osName, kernel, arch, dockerVersion,
-		cpus, memory,
+		cpusArg, memArg,
 		TextOptional(bootTime), Text(lastSeen), Text(time.Now().UTC()), id)
 	if err != nil {
 		return err

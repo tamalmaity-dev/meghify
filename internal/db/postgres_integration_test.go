@@ -35,6 +35,11 @@ func TestPostgresMigrationsAndRepos(t *testing.T) {
 	if err := store.Nodes.EnsureLocalNode(ctx); err != nil {
 		t.Fatalf("ensure local node: %v", err)
 	}
+	// Regression: >=2 GiB memory values must not trigger SQLSTATE 22003 (int4 overflow).
+	boot := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	if err := store.Nodes.UpdateLocalNodeFacts(ctx, "Ubuntu", "6.8.0", "amd64", "27.0", 4, 8327639040, &boot); err != nil {
+		t.Fatalf("update local node facts with >2 GiB RAM: %v", err)
+	}
 
 	// Bucketed history uses a Postgres-specific epoch expression and scans
 	// TIMESTAMPTZ into the panel's string convention.
