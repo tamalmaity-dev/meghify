@@ -40,6 +40,7 @@ import { DestructiveDeleteDialog, Modal } from "@/components/ui/modal";
 import { Dropdown } from "@/components/ui/dropdown";
 import { Badge, EmptyState, LiveIndicator, StatusBadge } from "@/components/ui/badge";
 import { MetricTile, ProgressBar, usageTone } from "@/components/ui/stat";
+import { ContainerMetrics } from "@/components/container-metrics";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
 import type { DockerContainerUsage, Service, ServiceCredentials } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
@@ -1294,6 +1295,10 @@ export function ServiceDetailPage() {
                   detail="running in stack"
                 />
               </div>
+
+              {isAdmin && (
+                <ContainerMetrics endpoint={`/services/${serviceId}/metrics`} />
+              )}
 
               <Card className="overflow-hidden">
                 <CardHeader>
