@@ -268,20 +268,24 @@ type Application struct {
 
 // Service is a Docker Compose stack managed by the panel.
 type Service struct {
-	ID               string    `json:"id"`
-	EnvironmentID    string    `json:"environmentId"`
-	NodeID           string    `json:"nodeId,omitempty"`
-	Name             string    `json:"name"`
-	Kind             string    `json:"kind"`
-	Compose          string    `json:"compose"`
-	Status           string    `json:"status"`
-	Description      string    `json:"description,omitempty"`
-	EndpointHost     string    `json:"endpointHost,omitempty"`
-	CredentialsEnc   string    `json:"-"`
-	Assets           string    `json:"-"`
-	LastOperationLog string    `json:"lastOperationLog,omitempty"`
-	CreatedAt        time.Time `json:"createdAt"`
-	UpdatedAt        time.Time `json:"updatedAt"`
+	ID               string `json:"id"`
+	EnvironmentID    string `json:"environmentId"`
+	NodeID           string `json:"nodeId,omitempty"`
+	Name             string `json:"name"`
+	Kind             string `json:"kind"`
+	Compose          string `json:"compose"`
+	Status           string `json:"status"`
+	Description      string `json:"description,omitempty"`
+	EndpointHost     string `json:"endpointHost,omitempty"`
+	CredentialsEnc   string `json:"-"`
+	Assets           string `json:"-"`
+	LastOperationLog string `json:"lastOperationLog,omitempty"`
+	// DeployedComposeHash is the hash of Compose at the last successful
+	// deploy; empty for services deployed before it was tracked. Saved
+	// edits whose hash differs are pending a redeploy.
+	DeployedComposeHash string    `json:"-"`
+	CreatedAt           time.Time `json:"createdAt"`
+	UpdatedAt           time.Time `json:"updatedAt"`
 }
 
 // Database is a provisioned database instance.

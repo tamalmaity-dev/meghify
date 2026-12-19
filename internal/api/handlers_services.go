@@ -27,23 +27,26 @@ type serviceContainerRow struct {
 }
 
 type servicePayload struct {
-	ID                    string                `json:"id"`
-	EnvironmentID         string                `json:"environmentId"`
-	NodeID                string                `json:"nodeId,omitempty"`
-	Name                  string                `json:"name"`
-	Kind                  string                `json:"kind"`
-	Status                string                `json:"status"`
-	Description           string                `json:"description,omitempty"`
-	EndpointHost          string                `json:"endpointHost,omitempty"`
-	LastOperationLog      string                `json:"lastOperationLog,omitempty"`
-	CreatedAt             time.Time             `json:"createdAt"`
-	UpdatedAt             time.Time             `json:"updatedAt"`
-	ProjectID             string                `json:"projectId,omitempty"`
-	ProjectName           string                `json:"projectName,omitempty"`
-	EnvironmentName       string                `json:"environmentName,omitempty"`
-	PublicURL             string                `json:"publicUrl,omitempty"`
-	ConsoleURL            string                `json:"consoleUrl,omitempty"`
-	APIURL                string                `json:"apiUrl,omitempty"`
+	ID               string    `json:"id"`
+	EnvironmentID    string    `json:"environmentId"`
+	NodeID           string    `json:"nodeId,omitempty"`
+	Name             string    `json:"name"`
+	Kind             string    `json:"kind"`
+	Status           string    `json:"status"`
+	Description      string    `json:"description,omitempty"`
+	EndpointHost     string    `json:"endpointHost,omitempty"`
+	LastOperationLog string    `json:"lastOperationLog,omitempty"`
+	CreatedAt        time.Time `json:"createdAt"`
+	UpdatedAt        time.Time `json:"updatedAt"`
+	ProjectID        string    `json:"projectId,omitempty"`
+	ProjectName      string    `json:"projectName,omitempty"`
+	EnvironmentName  string    `json:"environmentName,omitempty"`
+	PublicURL        string    `json:"publicUrl,omitempty"`
+	ConsoleURL       string    `json:"consoleUrl,omitempty"`
+	APIURL           string    `json:"apiUrl,omitempty"`
+	// PendingRedeploy is true when the saved compose differs from the
+	// definition the last successful deploy applied.
+	PendingRedeploy       bool                  `json:"pendingRedeploy,omitempty"`
 	SuggestedEndpointHost string                `json:"suggestedEndpointHost,omitempty"`
 	Containers            []serviceContainerRow `json:"containers,omitempty"`
 }
@@ -82,6 +85,8 @@ func (s *Server) servicePayload(ctx context.Context, service *db.Service, withCo
 	if withContainers {
 		payload.Containers = s.serviceContainerRows(ctx, service)
 	}
+	payload.PendingRedeploy = service.DeployedComposeHash != "" &&
+		db.ServiceComposeHash(service.Compose) != service.DeployedComposeHash
 	return payload
 }
 
@@ -346,6 +351,10 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 
 	if existing.Kind == services.KindCompose {
 		if strings.TrimSpace(req.Compose) != "" {
+			if err := validateServiceCompose(req.Compose); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
 			existing.Compose = req.Compose
 		}
 		if err := s.store.Resources.UpdateService(ctx, existing); err != nil {
@@ -404,6 +413,24 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 			existing.Assets = string(bundleJSON)
 			hostChanged = true
 		}
+	}
+	// Edited compose (Compose editor / env Developer View) is saved as-is
+	// for managed services too: the stored definition is what the next
+	// deploy applies, and the hash comparison flags it pending-redeploy
+	// until then. A simultaneous host change re-renders from the template
+	// and wins, so the editor text is not applied on top of it.
+	if strings.TrimSpace(req.Compose) != "" && !hostChanged {
+		if err := validateServiceCompose(req.Compose); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		compose := req.Compose
+		if services.IsManaged(existing.Kind) {
+			// The editor shows the rendered asset root; store the token
+			// form deployment expands again.
+			compose = strings.ReplaceAll(compose, deploy.ServiceAssetHostRoot(existing.ID), services.AssetRootToken)
+		}
+		existing.Compose = compose
 	}
 	if err := s.store.Resources.UpdateService(ctx, existing); err != nil {
 		mapError(w, err)
@@ -576,6 +603,32 @@ func (s *Server) serviceCredentials(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r.Context(), r, "service.credentials_reveal", "service", service.ID, nil)
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// validateServiceCompose is the light shape check for editor-saved compose
+// definitions: a top-level `services:` block with at least one service.
+// Full YAML validation happens at deploy time via `docker compose`, whose
+// error surfaces in the deployment log.
+func validateServiceCompose(compose string) error {
+	if strings.TrimSpace(compose) == "" {
+		return errors.New("compose definition is required")
+	}
+	inServices := false
+	for _, line := range strings.Split(compose, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		if indent == 0 {
+			inServices = trimmed == "services:"
+			continue
+		}
+		if inServices && strings.HasSuffix(trimmed, ":") && !strings.Contains(trimmed, ": ") {
+			return nil // first service key under services:
+		}
+	}
+	return errors.New("compose definition must define at least one service under a top-level `services:` block")
 }
 
 func (s *Server) serviceCompose(w http.ResponseWriter, r *http.Request) {

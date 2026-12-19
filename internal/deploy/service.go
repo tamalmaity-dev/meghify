@@ -51,7 +51,13 @@ func (p *Pipeline) DeployService(ctx context.Context, serviceID string) error {
 		return err
 	}
 	_ = p.store.Resources.PatchServiceOperation(ctx, service.ID, "Deployment succeeded.")
-	return p.store.Resources.PatchServiceStatus(ctx, service.ID, db.StatusRunning)
+	if err := p.store.Resources.PatchServiceStatus(ctx, service.ID, db.StatusRunning); err != nil {
+		return err
+	}
+	// Stamp the definition that was just applied: saved edits made after
+	// this point hash differently and surface as pending a redeploy.
+	_ = p.store.Resources.PatchServiceDeployedHash(ctx, service.ID, db.ServiceComposeHash(service.Compose))
+	return nil
 }
 
 // RemoveService brings a compose stack down before its database row is

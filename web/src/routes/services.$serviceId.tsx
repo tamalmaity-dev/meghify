@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import {
@@ -140,6 +140,173 @@ function parseComposeEnv(compose: string): ParsedEnvEntry[] {
     }
   }
   return entries;
+}
+
+/**
+ * Parses the editable Developer View text (`# service` group headers with
+ * KEY=value lines) into per-service desired env entries. Later duplicates
+ * of a key win; lines outside any group are ignored.
+ */
+function parseDeveloperEnv(text: string): Map<string, { key: string; value: string }[]> {
+  const groups = new Map<string, Map<string, string>>();
+  let current = "";
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith("#")) {
+      current = line.replace(/^#+\s*/, "").trim();
+      continue;
+    }
+    const eq = line.indexOf("=");
+    if (!current || eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
+    const value = line.slice(eq + 1).trim();
+    let group = groups.get(current);
+    if (!group) {
+      group = new Map();
+      groups.set(current, group);
+    }
+    group.set(key, value);
+  }
+  const out = new Map<string, { key: string; value: string }[]>();
+  for (const [service, entries] of groups) {
+    out.set(
+      service,
+      Array.from(entries, ([key, value]) => ({ key, value })),
+    );
+  }
+  return out;
+}
+
+/** Renders one env value as a YAML-safe plain or single-quoted scalar. */
+function yamlEnvScalar(value: string): string {
+  if (value === "") return "";
+  if (/:\s|\s#|^[\s\-?:,\[\]{}#&*!|>'"%@`]/.test(value)) {
+    return `'${value.replace(/'/g, "''")}'`;
+  }
+  return value;
+}
+
+function indentOf(line: string): number {
+  const match = line.match(/^\s*/);
+  return match ? match[0].length : 0;
+}
+
+/**
+ * Rewrites each listed service's `environment:` block in a compose text to
+ * match the desired entries (added keys appended, removed lines dropped),
+ * preserving the block's existing list (`- K=V`) or map (`K: V`) style and
+ * indentation. Services absent from `desired` are left untouched.
+ */
+function applyEnvEntriesToCompose(
+  compose: string,
+  desired: Map<string, { key: string; value: string }[]>,
+): string {
+  const lines = compose.split("\n");
+  const indentOfLine = (idx: number) => indentOf(lines[idx] ?? "");
+  const isBlankOrComment = (idx: number) => {
+    const t = (lines[idx] ?? "").trim();
+    return t === "" || t.startsWith("#");
+  };
+
+  const servicesIdx = lines.findIndex(
+    (line) => indentOf(line) === 0 && line.trim() === "services:",
+  );
+  if (servicesIdx === -1) return compose;
+
+  let servicesEnd = lines.length;
+  for (let i = servicesIdx + 1; i < lines.length; i++) {
+    if (!isBlankOrComment(i) && indentOfLine(i) === 0) {
+      servicesEnd = i;
+      break;
+    }
+  }
+
+  // Service headers sit at the first indented level below `services:`.
+  let serviceIndent = -1;
+  for (let i = servicesIdx + 1; i < servicesEnd; i++) {
+    if (!isBlankOrComment(i)) {
+      serviceIndent = indentOfLine(i);
+      break;
+    }
+  }
+  if (serviceIndent === -1) return compose;
+
+  interface Block {
+    name: string;
+    start: number;
+    end: number;
+  }
+  const blocks: Block[] = [];
+  for (let i = servicesIdx + 1; i < servicesEnd; i++) {
+    if (isBlankOrComment(i) || indentOfLine(i) !== serviceIndent) continue;
+    const header = lines[i].trim().replace(/:\s*$/, "").replace(/^["']|["']$/g, "");
+    if (!header || header.includes(" ")) continue;
+    if (blocks.length > 0) blocks[blocks.length - 1].end = i;
+    blocks.push({ name: header, start: i, end: servicesEnd });
+  }
+  if (blocks.length === 0) return compose;
+
+  const formatEntries = (
+    entries: { key: string; value: string }[],
+    style: "list" | "map",
+    indent: number,
+  ) =>
+    entries.map((entry) =>
+      style === "list"
+        ? `${" ".repeat(indent)}- ${entry.key}=${yamlEnvScalar(entry.value)}`
+        : `${" ".repeat(indent)}${entry.key}: ${yamlEnvScalar(entry.value)}`.trimEnd(),
+    );
+
+  // Rewrite from the last block backwards so indices stay valid.
+  for (let b = blocks.length - 1; b >= 0; b--) {
+    const block = blocks[b];
+    const wanted = desired.get(block.name);
+    if (!wanted) continue;
+
+    let envIdx = -1;
+    for (let i = block.start + 1; i < block.end; i++) {
+      if (!isBlankOrComment(i) && lines[i].trim() === "environment:") {
+        envIdx = i;
+        break;
+      }
+    }
+
+    if (envIdx === -1) {
+      const envIndent = serviceIndent + 2;
+      lines.splice(
+        block.end,
+        0,
+        `${" ".repeat(envIndent)}environment:`,
+        ...formatEntries(wanted, "list", envIndent + 2),
+      );
+      continue;
+    }
+
+    const envIndent = indentOfLine(envIdx);
+    let entryIndent = envIndent + 2;
+    let style: "list" | "map" = "list";
+    let blockEnd = envIdx + 1;
+    for (let i = envIdx + 1; i < block.end; i++) {
+      if (isBlankOrComment(i)) {
+        blockEnd = i + 1;
+        continue;
+      }
+      if (indentOfLine(i) <= envIndent) break;
+      if (i === envIdx + 1 || entryIndent === envIndent + 2) {
+        entryIndent = indentOfLine(i);
+        style = lines[i].trim().startsWith("-") ? "list" : "map";
+      }
+      blockEnd = i + 1;
+    }
+    lines.splice(
+      envIdx + 1,
+      blockEnd - envIdx - 1,
+      ...formatEntries(wanted, style, entryIndent),
+    );
+  }
+  return lines.join("\n");
 }
 
 interface DatabaseCredItem {
@@ -381,6 +548,10 @@ export function ServiceDetailPage() {
   const [logContainer, setLogContainer] = useState("");
   const [envSearch, setEnvSearch] = useState("");
   const [envView, setEnvView] = useState<"normal" | "developer">("normal");
+  const [envDraft, setEnvDraft] = useState<string | null>(null);
+  const [composeDraft, setComposeDraft] = useState("");
+  const [composeSaving, setComposeSaving] = useState(false);
+  const composeGutterRef = useRef<HTMLDivElement>(null);
   const [revealedEnvKeys, setRevealedEnvKeys] = useState<Record<string, boolean>>({});
   const [revealedDbCreds, setRevealedDbCreds] = useState<Record<string, boolean>>({});
 
@@ -433,6 +604,21 @@ export function ServiceDetailPage() {
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: ["service", serviceId] });
     await queryClient.invalidateQueries({ queryKey: ["services"] });
+  };
+
+  /** Persists an edited compose definition; the stack picks it up on next deploy. */
+  const saveComposeText = async (compose: string): Promise<boolean> => {
+    try {
+      await api.put<Service>(`/services/${serviceId}`, { compose });
+      await queryClient.invalidateQueries({
+        queryKey: ["service-compose", serviceId],
+      });
+      await invalidate();
+      return true;
+    } catch (error) {
+      toast.error(errorText(error));
+      return false;
+    }
   };
 
   const save = useMutation({
@@ -523,9 +709,11 @@ export function ServiceDetailPage() {
 
   const dbCreds = useMemo(() => extractDatabaseCredentials(envEntries), [envEntries]);
 
+  // The editable Developer View always covers every variable (never the
+  // search-filtered subset), because saving rewrites compose env blocks.
   const developerEnvText = useMemo(() => {
     const groups = new Map<string, ParsedEnvEntry[]>();
-    for (const entry of filteredEnv) {
+    for (const entry of envEntries) {
       const list = groups.get(entry.service) ?? [];
       list.push(entry);
       groups.set(entry.service, list);
@@ -536,7 +724,35 @@ export function ServiceDetailPage() {
       blocks.push(`# ${svcName}\n${lines.join("\n")}`);
     }
     return blocks.join("\n\n");
-  }, [filteredEnv]);
+  }, [envEntries]);
+
+  const envDraftText = envDraft ?? developerEnvText;
+  const envDirty = envDraft !== null && envDraft !== developerEnvText;
+
+  const saveDeveloperEnv = async () => {
+    const compose = composeQuery.data?.compose;
+    if (!compose || !envDirty) return;
+    const next = applyEnvEntriesToCompose(compose, parseDeveloperEnv(envDraftText));
+    if (next === compose) {
+      toast.info("No environment changes detected");
+      return;
+    }
+    setComposeSaving(true);
+    const ok = await saveComposeText(next);
+    setComposeSaving(false);
+    if (ok) {
+      toast.success("Environment saved — redeploy to apply");
+      setEnvDraft(null);
+    }
+  };
+
+  // Opening the compose editor starts from the stored definition.
+  useEffect(() => {
+    if (composeOpen) {
+      setComposeDraft(composeQuery.data?.compose ?? "");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composeOpen, composeQuery.data?.compose]);
 
   if (serviceQuery.isLoading || !service) {
     return (
@@ -605,6 +821,13 @@ export function ServiceDetailPage() {
         description={`${label} managed service${service.description ? ` - ${service.description}` : ""}`}
         actions={
           <div className="flex items-center gap-2">
+            {service.pendingRedeploy && (
+              <span title="Saved compose or environment changes are not deployed yet">
+                <Badge className="border-warn/25 bg-warn/12 text-warn">
+                  Pending redeploy
+                </Badge>
+              </span>
+            )}
             <StatusBadge status={service.status} />
             {running && (
               <Button
@@ -936,21 +1159,43 @@ export function ServiceDetailPage() {
               <Modal
                 open={composeOpen}
                 onClose={() => setComposeOpen(false)}
-                title="Docker Compose (generated)"
-                description="Rendered from the built-in service template with your credentials and public host. Config files are materialized from the stored asset bundle at deploy time."
+                title="Docker Compose"
+                description="The generated definition this service deploys from, with credentials and public host applied. Config files are materialized from the stored asset bundle at deploy time."
+                size="xl"
                 footer={
                   <>
                     <Button
                       variant="neutral"
-                      onClick={() =>
-                        composeQuery.data && void copyText("Compose file", composeQuery.data.compose)
-                      }
-                      disabled={!composeQuery.data}
+                      onClick={() => void copyText("Compose file", composeDraft)}
+                      disabled={!composeDraft}
                     >
                       <Copy className="h-3.5 w-3.5" /> Copy
                     </Button>
-                    <Button variant="primary" onClick={() => setComposeOpen(false)}>
-                      Close
+                    <Button variant="ghost" onClick={() => setComposeOpen(false)}>
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="primary"
+                      disabled={
+                        !isAdmin ||
+                        composeSaving ||
+                        !composeQuery.data ||
+                        composeDraft === (composeQuery.data?.compose ?? "")
+                      }
+                      onClick={() => {
+                        void (async () => {
+                          setComposeSaving(true);
+                          const ok = await saveComposeText(composeDraft);
+                          setComposeSaving(false);
+                          if (ok) {
+                            toast.success("Compose saved — redeploy to apply");
+                            setEnvDraft(null);
+                            setComposeOpen(false);
+                          }
+                        })();
+                      }}
+                    >
+                      {composeSaving ? "Saving…" : "Save Changes"}
                     </Button>
                   </>
                 }
@@ -960,9 +1205,52 @@ export function ServiceDetailPage() {
                 ) : composeQuery.isError ? (
                   <p className="text-[12px] text-danger">{errorText(composeQuery.error)}</p>
                 ) : (
-                  <pre className="max-h-[55vh] overflow-auto rounded-lg bg-[#0f1117] p-3.5 font-mono text-[11px] leading-relaxed whitespace-pre text-zinc-200">
-                    {composeQuery.data?.compose}
-                  </pre>
+                  <div className="space-y-2.5">
+                    <p className="flex items-start gap-2 rounded-lg border border-line/70 bg-recessed/50 px-3 py-2 text-[11.5px] leading-relaxed text-muted">
+                      <HardDrive className="mt-0.5 h-3.5 w-3.5 shrink-0 text-faint" />
+                      <span>
+                        Volume names already carry this service&apos;s unique prefix — keep them
+                        unique to this service when you edit, so other stacks do not collide.
+                        Saved changes apply on the next deploy.
+                      </span>
+                    </p>
+                    <div className="flex overflow-hidden rounded-lg border border-line bg-[#0f1117]">
+                      <div
+                        ref={composeGutterRef}
+                        aria-hidden
+                        className="h-[52vh] shrink-0 overflow-hidden py-3.5 pr-2.5 pl-3 text-right font-mono text-[11px] leading-relaxed whitespace-pre text-zinc-500 select-none"
+                      >
+                        {composeDraft.split("\n").map((_, idx) => idx + 1).join("\n")}
+                      </div>
+                      <textarea
+                        value={composeDraft}
+                        onChange={(event) => setComposeDraft(event.target.value)}
+                        onScroll={(event) => {
+                          if (composeGutterRef.current) {
+                            composeGutterRef.current.scrollTop = event.currentTarget.scrollTop;
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key !== "Tab") return;
+                          event.preventDefault();
+                          const target = event.currentTarget;
+                          const { selectionStart, selectionEnd } = target;
+                          const next =
+                            composeDraft.slice(0, selectionStart) +
+                            "  " +
+                            composeDraft.slice(selectionEnd);
+                          setComposeDraft(next);
+                          requestAnimationFrame(() => {
+                            target.selectionStart = target.selectionEnd = selectionStart + 2;
+                          });
+                        }}
+                        spellCheck={false}
+                        readOnly={!isAdmin}
+                        aria-label="Docker Compose definition"
+                        className="h-[52vh] min-w-0 flex-1 resize-none overflow-auto bg-transparent py-3.5 pr-3.5 pl-2 font-mono text-[11px] leading-relaxed whitespace-pre text-zinc-200 outline-none"
+                      />
+                    </div>
+                  </div>
                 )}
               </Modal>
             </>
@@ -1182,18 +1470,30 @@ export function ServiceDetailPage() {
                 </CardTitle>
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge>{filteredEnv.length} vars</Badge>
+                  {service.pendingRedeploy && (
+                    <span title="Saved changes apply on the next deploy">
+                      <Badge className="border-warn/25 bg-warn/12 text-warn">
+                        Pending redeploy
+                      </Badge>
+                    </span>
+                  )}
                   {isAdmin && (
                     <>
                       <Button
                         variant="neutral"
                         size="sm"
-                        onClick={() => setEnvView(envView === "normal" ? "developer" : "normal")}
+                        onClick={() => {
+                          if (envView === "normal" && envDraft === null) {
+                            setEnvDraft(developerEnvText);
+                          }
+                          setEnvView(envView === "normal" ? "developer" : "normal");
+                        }}
                       >
                         {envView === "normal" ? "Developer View" : "Normal View"}
                       </Button>
                       <Button variant="neutral" size="sm" onClick={() => setComposeOpen(true)}>
                         <FileCode2 className="h-3.5 w-3.5" />
-                        View Docker Compose
+                        Docker Compose
                       </Button>
                     </>
                   )}
@@ -1231,24 +1531,54 @@ export function ServiceDetailPage() {
                   />
                 ) : envView === "developer" ? (
                   <div className="space-y-2.5 p-4 pt-1">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-[11.5px] text-muted">
-                        Read-only <span className="font-mono">.env</span> view generated from the
-                        service Compose stack. Edit the Compose template or redeploy to change
-                        values.
+                        Editable <span className="font-mono">.env</span> view of the service
+                        Compose stack, grouped by service. Saving rewrites the matching
+                        environment blocks; running containers keep the old values until you
+                        redeploy.
                       </p>
-                      <Button
-                        variant="neutral"
-                        size="sm"
-                        onClick={() => void copyText("Environment variables", developerEnvText)}
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                        Copy all
-                      </Button>
+                      <div className="flex items-center gap-2">
+                        {envDirty && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={composeSaving}
+                            onClick={() => setEnvDraft(developerEnvText)}
+                          >
+                            Reset
+                          </Button>
+                        )}
+                        <Button
+                          variant="neutral"
+                          size="sm"
+                          onClick={() => void copyText("Environment variables", envDraftText)}
+                        >
+                          <Copy className="h-3.5 w-3.5" />
+                          Copy all
+                        </Button>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          disabled={!envDirty || composeSaving}
+                          onClick={() => void saveDeveloperEnv()}
+                        >
+                          {composeSaving ? "Saving…" : "Save environment"}
+                        </Button>
+                      </div>
                     </div>
-                    <pre className="max-h-[520px] overflow-auto rounded-[var(--radius-sm)] border border-line bg-recessed p-3.5 font-mono text-[12px] leading-relaxed text-ink select-all">
-                      {developerEnvText}
-                    </pre>
+                    <textarea
+                      value={envDraftText}
+                      onChange={(event) => setEnvDraft(event.target.value)}
+                      spellCheck={false}
+                      aria-label="Environment variables (.env)"
+                      className="max-h-[520px] min-h-[280px] w-full resize-y overflow-auto rounded-[var(--radius-sm)] border border-line bg-recessed p-3.5 font-mono text-[12px] leading-relaxed text-ink outline-none focus:border-brand/60"
+                    />
+                    <p className="text-[11px] text-faint">
+                      One <span className="font-mono">KEY=value</span> per line under a{" "}
+                      <span className="font-mono"># service</span> header. Add lines to create
+                      variables, delete lines to remove them.
+                    </p>
                   </div>
                 ) : (
                   <Table

@@ -2,7 +2,9 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -13,15 +15,23 @@ type ResourceRepo struct{ db *sql.DB }
 
 // --- services ---
 
+// ServiceComposeHash fingerprints a stored compose definition. The API
+// compares it against DeployedComposeHash to flag pending redeploys, and
+// the deploy pipeline stamps it after a successful deploy.
+func ServiceComposeHash(compose string) string {
+	sum := sha256.Sum256([]byte(compose))
+	return hex.EncodeToString(sum[:])
+}
+
 // CreateService inserts a Compose service record.
 func (r *ResourceRepo) CreateService(ctx context.Context, s *Service) error {
 	now := Text(time.Now().UTC())
 	if _, err := r.db.ExecContext(ctx,
 		`INSERT INTO services (id, environment_id, node_id, name, kind, compose, status,
-		   description, endpoint_host, credentials_enc, assets, last_operation_log, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   description, endpoint_host, credentials_enc, assets, last_operation_log, deployed_compose_hash, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, s.EnvironmentID, NullString(s.NodeID), s.Name, s.Kind, s.Compose, s.Status,
-		s.Description, s.EndpointHost, s.CredentialsEnc, s.Assets, s.LastOperationLog, now, now); err != nil {
+		s.Description, s.EndpointHost, s.CredentialsEnc, s.Assets, s.LastOperationLog, s.DeployedComposeHash, now, now); err != nil {
 		return fmt.Errorf("insert service: %w", err)
 	}
 	s.CreatedAt, s.UpdatedAt = Parse(now), Parse(now)
@@ -29,13 +39,13 @@ func (r *ResourceRepo) CreateService(ctx context.Context, s *Service) error {
 }
 
 const serviceColumns = `id, environment_id, node_id, name, kind, compose, status,
-	description, endpoint_host, credentials_enc, assets, last_operation_log, created_at, updated_at`
+	description, endpoint_host, credentials_enc, assets, last_operation_log, deployed_compose_hash, created_at, updated_at`
 
 func scanService(scanner interface{ Scan(...any) error }) (*Service, error) {
 	var s Service
 	var nodeID, createdAt, updatedAt sql.NullString
 	err := scanner.Scan(&s.ID, &s.EnvironmentID, &nodeID, &s.Name, &s.Kind, &s.Compose, &s.Status,
-		&s.Description, &s.EndpointHost, &s.CredentialsEnc, &s.Assets, &s.LastOperationLog,
+		&s.Description, &s.EndpointHost, &s.CredentialsEnc, &s.Assets, &s.LastOperationLog, &s.DeployedComposeHash,
 		&createdAt, &updatedAt)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -103,10 +113,10 @@ func (r *ResourceRepo) UpdateService(ctx context.Context, s *Service) error {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE services SET node_id = ?, name = ?, kind = ?, compose = ?, status = ?,
 		   description = ?, endpoint_host = ?, credentials_enc = ?, assets = ?, last_operation_log = ?,
-		   updated_at = ? WHERE id = ?`,
+		   deployed_compose_hash = ?, updated_at = ? WHERE id = ?`,
 		NullString(s.NodeID), s.Name, s.Kind, s.Compose, s.Status,
 		s.Description, s.EndpointHost, s.CredentialsEnc, s.Assets, s.LastOperationLog,
-		Text(time.Now().UTC()), s.ID)
+		s.DeployedComposeHash, Text(time.Now().UTC()), s.ID)
 	if err != nil {
 		return err
 	}
@@ -118,6 +128,18 @@ func (r *ResourceRepo) PatchServiceOperation(ctx context.Context, id, log string
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE services SET last_operation_log = ?, updated_at = ? WHERE id = ?`,
 		log, Text(time.Now().UTC()), id)
+	if err != nil {
+		return err
+	}
+	return rowsAffected(res)
+}
+
+// PatchServiceDeployedHash records which compose definition the last
+// successful deploy applied. Saved edits hash differently and read as
+// pending a redeploy until the next successful deploy stamps them.
+func (r *ResourceRepo) PatchServiceDeployedHash(ctx context.Context, id, hash string) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE services SET deployed_compose_hash = ? WHERE id = ?`, hash, id)
 	if err != nil {
 		return err
 	}

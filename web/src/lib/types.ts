@@ -426,6 +426,8 @@ export interface Service {
   description?: string;
   endpointHost?: string;
   lastOperationLog?: string;
+  /** Saved compose/environment edits exist that the running stack does not have yet. */
+  pendingRedeploy?: boolean;
   projectId?: string;
   projectName?: string;
   environmentName?: string;
