@@ -66,14 +66,31 @@ func (p *Pipeline) RemoveService(ctx context.Context, service *db.Service) error
 	return target.applyService(ctx, io.Discard, service, "down")
 }
 
-// RemoveServiceAndVolumes brings a stack down and removes its named volumes.
+// RemoveServiceAndVolumes brings a stack down and purges all of its containers,
+// anonymous/named volumes, project networks, and local service assets.
 // Used when a managed service is deleted (stop/restart keep data intact).
 func (p *Pipeline) RemoveServiceAndVolumes(ctx context.Context, service *db.Service) error {
 	if service == nil {
 		return nil
 	}
 	target := p.forNode(ctx, service.NodeID)
-	return target.applyService(ctx, io.Discard, service, "purge")
+	composeErr := target.applyService(ctx, io.Discard, service, "purge")
+	// Always run a direct Docker API sweep after `compose down -v` so orphaned
+	// containers, anonymous/named volumes, and project networks cannot survive
+	// a partial compose teardown (common on large stacks like Appwrite).
+	var purgeErr error
+	if target.client != nil {
+		purgeErr = target.client.PurgeComposeProject(ctx, ComposeServiceProject(service))
+	}
+	// Remove host-side service directory if running on the local panel node.
+	if service.NodeID == "" || service.NodeID == "local" || service.NodeID == db.LocalNodeID {
+		_ = os.RemoveAll(filepath.Join(p.dataDir, "services", service.ID))
+		_ = os.RemoveAll(filepath.Dir(serviceAssetHostRoot(service.ID)))
+	}
+	if purgeErr != nil {
+		return purgeErr
+	}
+	return composeErr
 }
 
 func (p *Pipeline) applyService(ctx context.Context, sink io.Writer, service *db.Service, action string) error {
@@ -120,6 +137,10 @@ func (p *Pipeline) applyService(ctx context.Context, sink io.Writer, service *db
 		}
 		if err := build.run(ctx, "sh", "-c", command); err != nil {
 			return fmt.Errorf("compose %s: %w", action, err)
+		}
+		if action == "purge" {
+			// Best-effort remove seeded host config assets when running inside the helper.
+			_ = build.run(ctx, "sh", "-c", "rm -rf "+shellQuote(filepath.Dir(hostRoot)))
 		}
 		return nil
 	}

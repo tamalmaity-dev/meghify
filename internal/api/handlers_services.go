@@ -484,7 +484,7 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 	// Bring the stack down before losing the compose definition and project
 	// name. Best effort: a dead node must not prevent deleting its panel row.
 	if s.pipeline != nil {
-		runCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		runCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
 		var removeErr error
 		if services.IsManaged(service.Kind) {
 			// Managed stacks own their generated data volumes; raw compose

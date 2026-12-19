@@ -1244,6 +1244,76 @@ func (c *Client) RemoveVolume(ctx context.Context, name string) error {
 	return nil
 }
 
+// PurgeComposeProject forcefully removes any remaining containers (along with
+// anonymous volumes), named volumes, and project-scoped networks belonging to
+// a Docker Compose project. It is safe to run after `docker compose down -v`
+// (or when compose down partially failed/timed out) to guarantee no leftovers.
+func (c *Client) PurgeComposeProject(ctx context.Context, project string) error {
+	project = strings.TrimSpace(project)
+	if project == "" {
+		return nil
+	}
+	var firstErr error
+	record := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	// 1. Containers labeled with this compose project (including stopped/created).
+	if containers, err := c.cli.ContainerList(ctx, container.ListOptions{
+		All:     true,
+		Filters: filters.NewArgs(filters.Arg("label", "com.docker.compose.project="+project)),
+	}); err == nil {
+		for _, ctr := range containers {
+			if rerr := c.cli.ContainerRemove(ctx, ctr.ID, container.RemoveOptions{
+				Force:         true,
+				RemoveVolumes: true,
+			}); rerr != nil && !isNotFound(rerr) {
+				record(fmt.Errorf("remove container %s: %w", ctr.ID, rerr))
+			}
+		}
+	} else {
+		record(fmt.Errorf("list project containers: %w", err))
+	}
+
+	// 2. Named volumes labeled with this project OR prefixed "<project>_".
+	if list, err := c.cli.VolumeList(ctx, volume.ListOptions{}); err == nil {
+		prefix := project + "_"
+		for _, v := range list.Volumes {
+			if v == nil {
+				continue
+			}
+			if v.Labels["com.docker.compose.project"] == project || strings.HasPrefix(v.Name, prefix) {
+				if rerr := c.RemoveVolume(ctx, v.Name); rerr != nil {
+					record(rerr)
+				}
+			}
+		}
+	} else {
+		record(fmt.Errorf("list volumes: %w", err))
+	}
+
+	// 3. Project-scoped networks (never remove shared or built-in networks).
+	if nets, err := c.cli.NetworkList(ctx, network.ListOptions{
+		Filters: filters.NewArgs(filters.Arg("label", "com.docker.compose.project="+project)),
+	}); err == nil {
+		for _, n := range nets {
+			switch n.Name {
+			case "bridge", "host", "none", "meghify":
+				continue
+			}
+			if rerr := c.RemoveNetwork(ctx, n.Name); rerr != nil {
+				record(rerr)
+			}
+		}
+	} else {
+		record(fmt.Errorf("list project networks: %w", err))
+	}
+
+	return firstErr
+}
+
 // Close releases the underlying HTTP connections.
 func (c *Client) Close() error { return c.cli.Close() }
 

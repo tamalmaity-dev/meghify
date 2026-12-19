@@ -7,7 +7,7 @@ import { Dropdown } from "@/components/ui/dropdown";
 import { TableToolbar } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
-const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
 
 /** Removes terminal ANSI color/formatting codes so logs render cleanly. */
 function stripAnsi(text: string): string {
@@ -37,7 +37,7 @@ function formatLogTimestamp(ts: string): string {
 function visibleLogLine(line: string, showTimestamps: boolean): string {
   const clean = stripAnsi(line);
   const { ts, rest } = splitLogTimestamp(clean);
-  if (!ts) return line;
+  if (!ts) return clean;
   return showTimestamps ? `${formatLogTimestamp(ts)} ${rest}` : rest;
 }
 
@@ -102,7 +102,7 @@ function LogLine({
   needle: string;
   showTimestamps: boolean;
 }) {
-  const { ts, rest } = splitLogTimestamp(line);
+  const { ts, rest } = splitLogTimestamp(stripAnsi(line));
   const match = needle !== "" && rest.toLowerCase().includes(needle);
   const parts = match ? highlight(rest, needle) : [rest];
   return (

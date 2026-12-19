@@ -142,6 +142,54 @@ function parseComposeEnv(compose: string): ParsedEnvEntry[] {
   return entries;
 }
 
+interface DatabaseCredItem {
+  id: string;
+  label: string;
+  value: string;
+  secret: boolean;
+}
+
+const DB_CRED_MATCHERS: {
+  key: RegExp;
+  label: (service: string) => string;
+  secret: boolean;
+}[] = [
+  { key: /^POSTGRES_USER$/i, label: () => "PostgreSQL - User", secret: false },
+  { key: /^POSTGRES_PASSWORD$/i, label: () => "PostgreSQL - Password", secret: true },
+  { key: /^(MARIADB_USER|MYSQL_USER)$/i, label: () => "MariaDB / MySQL - User", secret: false },
+  { key: /^(MARIADB_PASSWORD|MYSQL_PASSWORD)$/i, label: () => "MariaDB / MySQL - Password", secret: true },
+  { key: /^(MARIADB_ROOT_PASSWORD|MYSQL_ROOT_PASSWORD)$/i, label: () => "MariaDB / MySQL - Root Password", secret: true },
+  { key: /^_APP_DB_USER$/i, label: () => "Database - User", secret: false },
+  { key: /^_APP_DB_PASS$/i, label: () => "Database - Password", secret: true },
+  { key: /^_APP_DB_ROOT_PASS$/i, label: () => "Database - Root Password", secret: true },
+  { key: /^CLICKHOUSE_USER$/i, label: () => "ClickHouse - User", secret: false },
+  { key: /^CLICKHOUSE_PASSWORD$/i, label: () => "ClickHouse - Password", secret: true },
+  { key: /^(REDIS_PASSWORD|_APP_REDIS_PASS)$/i, label: () => "Redis - Password", secret: true },
+];
+
+/** Extracts database username/password entries from parsed compose env vars. */
+function extractDatabaseCredentials(entries: ParsedEnvEntry[]): DatabaseCredItem[] {
+  const seen = new Set<string>();
+  const out: DatabaseCredItem[] = [];
+  for (const matcher of DB_CRED_MATCHERS) {
+    for (const entry of entries) {
+      if (!matcher.key.test(entry.key)) continue;
+      const val = entry.value.trim();
+      if (!val || /^\$\{.*\}$/.test(val)) continue;
+      const label = matcher.label(entry.service);
+      if (seen.has(label)) continue;
+      seen.add(label);
+      out.push({
+        id: `${entry.service}:${entry.key}`,
+        label,
+        value: val,
+        secret: matcher.secret,
+      });
+    }
+  }
+  return out;
+}
+
 interface ParsedVolumeMount {
   service: string;
   source: string;
@@ -332,7 +380,9 @@ export function ServiceDetailPage() {
   const [revealCredentials, setRevealCredentials] = useState(false);
   const [logContainer, setLogContainer] = useState("");
   const [envSearch, setEnvSearch] = useState("");
+  const [envView, setEnvView] = useState<"normal" | "developer">("normal");
   const [revealedEnvKeys, setRevealedEnvKeys] = useState<Record<string, boolean>>({});
+  const [revealedDbCreds, setRevealedDbCreds] = useState<Record<string, boolean>>({});
 
   const serviceQuery = useQuery({
     queryKey: ["service", serviceId],
@@ -354,7 +404,9 @@ export function ServiceDetailPage() {
   const composeQuery = useQuery({
     queryKey: ["service-compose", serviceId],
     queryFn: () => api.get<{ compose: string }>(`/services/${serviceId}/compose`),
-    enabled: (composeOpen || section === "storage" || section === "env") && isAdmin,
+    enabled:
+      (composeOpen || section === "general" || section === "storage" || section === "env") &&
+      isAdmin,
   });
 
   const usageQuery = useQuery({
@@ -468,6 +520,23 @@ export function ServiceDetailPage() {
         item.value.toLowerCase().includes(q),
     );
   }, [envEntries, envSearch]);
+
+  const dbCreds = useMemo(() => extractDatabaseCredentials(envEntries), [envEntries]);
+
+  const developerEnvText = useMemo(() => {
+    const groups = new Map<string, ParsedEnvEntry[]>();
+    for (const entry of filteredEnv) {
+      const list = groups.get(entry.service) ?? [];
+      list.push(entry);
+      groups.set(entry.service, list);
+    }
+    const blocks: string[] = [];
+    for (const [svcName, items] of groups) {
+      const lines = items.map((item) => `${item.key}=${item.value}`);
+      blocks.push(`# ${svcName}\n${lines.join("\n")}`);
+    }
+    return blocks.join("\n\n");
+  }, [filteredEnv]);
 
   if (serviceQuery.isLoading || !service) {
     return (
@@ -733,6 +802,68 @@ export function ServiceDetailPage() {
                   </p>
                 </CardContent>
               </Card>
+
+              {isAdmin && dbCreds.length > 0 && (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>Service configuration</CardTitle>
+                    <span className="text-[11px] text-faint">
+                      Database credentials detected in this stack
+                    </span>
+                  </CardHeader>
+                  <CardContent>
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      {dbCreds.map((item) => {
+                        const shown = !item.secret || Boolean(revealedDbCreds[item.id]);
+                        return (
+                          <div key={item.id} className="space-y-1.5">
+                            <Label>{item.label}</Label>
+                            <div className="flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-line bg-recessed px-2.5 py-1.5">
+                              <span
+                                className={cn(
+                                  "min-w-0 flex-1 truncate font-mono text-[12px]",
+                                  shown ? "text-ink" : "tracking-wider text-faint",
+                                )}
+                              >
+                                {shown ? item.value : "••••••••••••••••"}
+                              </span>
+                              {item.secret && (
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-6 w-6 shrink-0"
+                                  title={shown ? "Hide value" : "Reveal value"}
+                                  onClick={() =>
+                                    setRevealedDbCreds((prev) => ({
+                                      ...prev,
+                                      [item.id]: !prev[item.id],
+                                    }))
+                                  }
+                                >
+                                  {shown ? (
+                                    <EyeOff className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Eye className="h-3.5 w-3.5" />
+                                  )}
+                                </Button>
+                              )}
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6 shrink-0"
+                                title={`Copy ${item.label}`}
+                                onClick={() => void copyText(item.label, item.value)}
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </CardContent>
+                </Card>
+              )}
 
               <Card>
                 <CardHeader>
@@ -1049,13 +1180,22 @@ export function ServiceDetailPage() {
                     Environment variables
                   </span>
                 </CardTitle>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Badge>{filteredEnv.length} vars</Badge>
                   {isAdmin && (
-                    <Button variant="neutral" size="sm" onClick={() => setComposeOpen(true)}>
-                      <FileCode2 className="h-3.5 w-3.5" />
-                      View Docker Compose
-                    </Button>
+                    <>
+                      <Button
+                        variant="neutral"
+                        size="sm"
+                        onClick={() => setEnvView(envView === "normal" ? "developer" : "normal")}
+                      >
+                        {envView === "normal" ? "Developer View" : "Normal View"}
+                      </Button>
+                      <Button variant="neutral" size="sm" onClick={() => setComposeOpen(true)}>
+                        <FileCode2 className="h-3.5 w-3.5" />
+                        View Docker Compose
+                      </Button>
+                    </>
                   )}
                 </div>
               </CardHeader>
@@ -1089,6 +1229,27 @@ export function ServiceDetailPage() {
                     title={envSearch ? "No variables match your search" : "No environment variables found"}
                     icon={<Variable className="h-4 w-4" />}
                   />
+                ) : envView === "developer" ? (
+                  <div className="space-y-2.5 p-4 pt-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-[11.5px] text-muted">
+                        Read-only <span className="font-mono">.env</span> view generated from the
+                        service Compose stack. Edit the Compose template or redeploy to change
+                        values.
+                      </p>
+                      <Button
+                        variant="neutral"
+                        size="sm"
+                        onClick={() => void copyText("Environment variables", developerEnvText)}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        Copy all
+                      </Button>
+                    </div>
+                    <pre className="max-h-[520px] overflow-auto rounded-[var(--radius-sm)] border border-line bg-recessed p-3.5 font-mono text-[12px] leading-relaxed text-ink select-all">
+                      {developerEnvText}
+                    </pre>
+                  </div>
                 ) : (
                   <Table
                     head={
