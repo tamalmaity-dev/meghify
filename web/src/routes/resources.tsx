@@ -301,10 +301,13 @@ function miniBar(percent: number, tone = usageTone(percent)) {
 }
 
 function ContainerUsageTable() {
+  // Sampling every container is the most expensive poll on this page: the
+  // engine collects cgroup stats for each running container. 30s is plenty
+  // for an at-a-glance table and halves the engine load.
   const usage = useQuery({
     queryKey: ["docker-container-usage"],
     queryFn: () => api.get<DockerContainerUsage[]>("/docker/containers/usage"),
-    refetchInterval: 15_000,
+    refetchInterval: 30_000,
   });
   const rows = usage.data ?? [];
 
@@ -399,7 +402,8 @@ function OptimizationPanel() {
   const limits = useQuery({
     queryKey: ["docker-limits"],
     queryFn: () => api.get<DockerResourceLimits>("/docker/limits"),
-    refetchInterval: 30_000,
+    // Engine info + sandbox inspect: settings change rarely, so poll slowly.
+    refetchInterval: 60_000,
   });
   // Same server-side cache as the storage card, own query key to avoid
   // observer fn collisions with the card's manual-refresh logic.

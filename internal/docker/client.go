@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/docker/docker/api/types/container"
@@ -39,6 +40,49 @@ var ErrEngineUnavailable = errors.New("the Docker engine is unavailable")
 // Client wraps the official Docker SDK with the operations the panel needs.
 type Client struct {
 	cli *client.Client
+
+	// usageCache collapses repeated stats requests inside one sampling window.
+	// The resource guard samples every container every 10s and the Resources
+	// page asks for the same numbers every 15s; without sharing, the engine
+	// collects each container's cgroup stats twice for no new information.
+	usageMu    sync.Mutex
+	usageCache map[string]cachedContainerUsage
+}
+
+// containerStatsTTL is shorter than the guard's 10s pass, so the guard always
+// sees a fresh sample while the page usually reuses the guard's.
+const containerStatsTTL = 8 * time.Second
+
+type cachedContainerUsage struct {
+	at    time.Time
+	usage *ContainerUsage
+}
+
+func (c *Client) cachedUsage(id string, now time.Time) (*ContainerUsage, bool) {
+	c.usageMu.Lock()
+	defer c.usageMu.Unlock()
+	entry, ok := c.usageCache[id]
+	if !ok || now.Sub(entry.at) >= containerStatsTTL {
+		return nil, false
+	}
+	// Callers only read the sample; hand out a copy so a future mutation
+	// cannot bleed between the guard and an API response.
+	usage := *entry.usage
+	return &usage, true
+}
+
+func (c *Client) storeUsage(id string, usage *ContainerUsage, now time.Time) {
+	c.usageMu.Lock()
+	defer c.usageMu.Unlock()
+	if c.usageCache == nil {
+		c.usageCache = make(map[string]cachedContainerUsage)
+	}
+	for key, entry := range c.usageCache {
+		if now.Sub(entry.at) >= containerStatsTTL {
+			delete(c.usageCache, key)
+		}
+	}
+	c.usageCache[id] = cachedContainerUsage{at: now, usage: usage}
 }
 
 // NewClient dials the Engine API. host is a docker-style URL such as
@@ -400,6 +444,9 @@ func (c *Client) RestartContainer(ctx context.Context, id string, timeout time.D
 // counters with a second internal sample, so the returned percentage is usable
 // without keeping a stream open for every application container.
 func (c *Client) ContainerUsage(ctx context.Context, id string) (*ContainerUsage, error) {
+	if usage, ok := c.cachedUsage(id, time.Now()); ok {
+		return usage, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
@@ -416,7 +463,9 @@ func (c *Client) ContainerUsage(ctx context.Context, id string) (*ContainerUsage
 	if err := json.NewDecoder(reader.Body).Decode(&stats); err != nil {
 		return nil, fmt.Errorf("decode container stats: %w", err)
 	}
-	return usageFromStats(&stats), nil
+	usage := usageFromStats(&stats)
+	c.storeUsage(id, usage, time.Now())
+	return usage, nil
 }
 
 // usageFromStats separates the engine payload from the math so the CPU and
