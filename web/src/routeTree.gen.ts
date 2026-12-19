@@ -35,6 +35,7 @@ import { Route as SettingsIndexRouteImport } from './routes/settings.index'
 import { Route as SettingsAccountRouteImport } from './routes/settings.account'
 import { Route as SettingsApiRouteImport } from './routes/settings.api'
 import { Route as SettingsAppearanceRouteImport } from './routes/settings.appearance'
+import { Route as SettingsBackupsRouteImport } from './routes/settings.backups'
 import { Route as SettingsEmailRouteImport } from './routes/settings.email'
 import { Route as SettingsGeneralRouteImport } from './routes/settings.general'
 import { Route as SettingsSecurityRouteImport } from './routes/settings.security'
@@ -173,6 +174,11 @@ const SettingsAppearanceRoute = SettingsAppearanceRouteImport.update({
   path: '/appearance',
   getParentRoute: () => SettingsRoute,
 } as any)
+const SettingsBackupsRoute = SettingsBackupsRouteImport.update({
+  id: '/backups',
+  path: '/backups',
+  getParentRoute: () => SettingsRoute,
+} as any)
 const SettingsEmailRoute = SettingsEmailRouteImport.update({
   id: '/email',
   path: '/email',
@@ -227,6 +233,7 @@ export interface FileRoutesByFullPath {
   '/settings/account': typeof SettingsAccountRoute
   '/settings/api': typeof SettingsApiRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
+  '/settings/backups': typeof SettingsBackupsRoute
   '/settings/email': typeof SettingsEmailRoute
   '/settings/general': typeof SettingsGeneralRoute
   '/settings/security': typeof SettingsSecurityRoute
@@ -256,6 +263,7 @@ export interface FileRoutesByTo {
   '/settings/account': typeof SettingsAccountRoute
   '/settings/api': typeof SettingsApiRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
+  '/settings/backups': typeof SettingsBackupsRoute
   '/settings/email': typeof SettingsEmailRoute
   '/settings/general': typeof SettingsGeneralRoute
   '/settings/security': typeof SettingsSecurityRoute
@@ -291,6 +299,7 @@ export interface FileRoutesById {
   '/settings/account': typeof SettingsAccountRoute
   '/settings/api': typeof SettingsApiRoute
   '/settings/appearance': typeof SettingsAppearanceRoute
+  '/settings/backups': typeof SettingsBackupsRoute
   '/settings/email': typeof SettingsEmailRoute
   '/settings/general': typeof SettingsGeneralRoute
   '/settings/security': typeof SettingsSecurityRoute
@@ -327,6 +336,7 @@ export interface FileRouteTypes {
     | '/settings/account'
     | '/settings/api'
     | '/settings/appearance'
+    | '/settings/backups'
     | '/settings/email'
     | '/settings/general'
     | '/settings/security'
@@ -356,6 +366,7 @@ export interface FileRouteTypes {
     | '/settings/account'
     | '/settings/api'
     | '/settings/appearance'
+    | '/settings/backups'
     | '/settings/email'
     | '/settings/general'
     | '/settings/security'
@@ -390,6 +401,7 @@ export interface FileRouteTypes {
     | '/settings/account'
     | '/settings/api'
     | '/settings/appearance'
+    | '/settings/backups'
     | '/settings/email'
     | '/settings/general'
     | '/settings/security'
@@ -605,6 +617,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsAppearanceRouteImport
       parentRoute: typeof SettingsRoute
     }
+    '/settings/backups': {
+      id: '/settings/backups'
+      path: '/backups'
+      fullPath: '/settings/backups'
+      preLoaderRoute: typeof SettingsBackupsRouteImport
+      parentRoute: typeof SettingsRoute
+    }
     '/settings/email': {
       id: '/settings/email'
       path: '/email'
@@ -694,6 +713,7 @@ interface SettingsRouteChildren {
   SettingsAccountRoute: typeof SettingsAccountRoute
   SettingsApiRoute: typeof SettingsApiRoute
   SettingsAppearanceRoute: typeof SettingsAppearanceRoute
+  SettingsBackupsRoute: typeof SettingsBackupsRoute
   SettingsEmailRoute: typeof SettingsEmailRoute
   SettingsGeneralRoute: typeof SettingsGeneralRoute
   SettingsSecurityRoute: typeof SettingsSecurityRoute
@@ -705,6 +725,7 @@ const SettingsRouteChildren: SettingsRouteChildren = {
   SettingsAccountRoute: SettingsAccountRoute,
   SettingsApiRoute: SettingsApiRoute,
   SettingsAppearanceRoute: SettingsAppearanceRoute,
+  SettingsBackupsRoute: SettingsBackupsRoute,
   SettingsEmailRoute: SettingsEmailRoute,
   SettingsGeneralRoute: SettingsGeneralRoute,
   SettingsSecurityRoute: SettingsSecurityRoute,

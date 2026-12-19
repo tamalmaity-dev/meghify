@@ -64,6 +64,10 @@ type Server struct {
 	dockerUsage       *dockerDiskUsagePayload
 	dockerUsageAt     time.Time
 
+	// panelBackupMu serialises control-plane backups: one dump at a time, and
+	// the helper container has a single fixed name.
+	panelBackupMu sync.Mutex
+
 	// malwareMu serialises scan launches; hostScanner is a test seam
 	// (nil means the production host sweep). malwareRemoving is the
 	// single-flight slot for removal passes; hostRemediator is its seam.
@@ -404,6 +408,16 @@ func (s *Server) Router() http.Handler {
 			r.Put("/email", s.updateEmailSettings)
 			r.Post("/email/test", s.testEmailSettings)
 			r.Post("/email/dkim", s.generateDKIM)
+		})
+
+		// Backups of the panel's own control-plane database (Settings ->
+		// Backups): create a snapshot, list, download and delete it.
+		r.Route("/panel-backups", func(r chi.Router) {
+			r.Use(s.authMW.RequireAdmin)
+			r.Get("/", s.listPanelBackups)
+			r.Post("/", s.createPanelBackup)
+			r.Get("/{name}", s.downloadPanelBackup)
+			r.Delete("/{name}", s.deletePanelBackup)
 		})
 
 		// Host malware scans and removal: sweeps with a durable report

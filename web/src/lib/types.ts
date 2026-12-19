@@ -49,6 +49,19 @@ export interface SetupCompleteResult {
   managed?: boolean;
 }
 
+/** One stored backup of the panel's own control-plane database. */
+export interface PanelBackup {
+  name: string;
+  kind: "postgres" | "sqlite";
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export interface PanelBackupList {
+  driver: string;
+  backups: PanelBackup[];
+}
+
 export interface UpdateStatus {
   /** Version this panel is running. */
   current: string;

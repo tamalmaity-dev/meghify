@@ -1,4 +1,5 @@
 import {
+  Archive,
   ArrowUpCircle,
   ChevronLeft,
   KeyRound,
@@ -26,6 +27,7 @@ const SETTINGS_SECTIONS = [
   { to: "/settings/security", label: "Security", icon: ShieldCheck },
   { to: "/settings/update", label: "Updates", icon: ArrowUpCircle },
   { to: "/settings/email", label: "Email", icon: Mail },
+  { to: "/settings/backups", label: "Backups", icon: Archive },
   { to: "/settings/api", label: "API access", icon: KeyRound },
 ] as const;
 

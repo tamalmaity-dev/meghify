@@ -190,7 +190,11 @@ type ContainerSpec struct {
 	// HostIP is the host address published ports bind to; empty means
 	// 0.0.0.0. Loopback-only (127.0.0.1) suits panel-managed engines
 	// whose API the panel itself calls (S3 storage).
-	HostIP        string
+	HostIP string
+	// NetworkMode overrides Docker's network selection (for example "host"
+	// for a one-shot helper that must reach a service on the host's
+	// loopback). When set, Networks is ignored.
+	NetworkMode   string
 	Volumes       []Mount
 	Networks      []string
 	RestartPolicy container.RestartPolicyMode
@@ -325,6 +329,7 @@ func (c *Client) CreateContainer(ctx context.Context, spec *ContainerSpec) (stri
 		&container.HostConfig{
 			Binds:         binds,
 			PortBindings:  portBindings,
+			NetworkMode:   container.NetworkMode(spec.NetworkMode),
 			RestartPolicy: container.RestartPolicy{Name: restartPolicy(spec.RestartPolicy)},
 			Privileged:    spec.Privileged,
 			ShmSize:       spec.ShmSize,

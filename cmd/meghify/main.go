@@ -155,6 +155,12 @@ func run() error {
 		}
 	}
 
+	// A managed local PostgreSQL must be running before the store opens; this
+	// also covers a host reboot where the container is still starting.
+	if err := api.EnsureManagedPostgres(ctx, cfg, logger); err != nil {
+		return err
+	}
+
 	logger.Info("starting meghify",
 		"version", version.String(),
 		"driver", cfg.Dialect,

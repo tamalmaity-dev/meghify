@@ -38,6 +38,50 @@ type localPostgresState struct {
 	Port     int    `json:"port"`
 }
 
+// localPostgresCommand builds the postgres server command with settings sized
+// for the machine. The panel's store is small, so the goal is a sane buffer
+// pool and planner estimate (not a huge allocation), durable WAL settings and
+// fast SSD assumptions. memTotal is the Docker host's memory in bytes; zero
+// falls back to a conservative 2 GiB.
+func localPostgresCommand(memTotal int64) []string {
+	mib := memTotal / (1 << 20)
+	if mib <= 0 {
+		mib = 2048
+	}
+	clamp := func(value, low, high int64) int64 {
+		if value < low {
+			return low
+		}
+		if value > high {
+			return high
+		}
+		return value
+	}
+	sharedBuffers := clamp(mib/4, 128, 1024)
+	effectiveCache := clamp(mib/2, 256, 4096)
+	maintenanceWork := clamp(mib/16, 64, 512)
+	workMem := int64(8)
+	if mib < 2048 {
+		workMem = 4
+	}
+	return []string{
+		"postgres",
+		"-c", fmt.Sprintf("shared_buffers=%dMB", sharedBuffers),
+		"-c", fmt.Sprintf("effective_cache_size=%dMB", effectiveCache),
+		"-c", fmt.Sprintf("work_mem=%dMB", workMem),
+		"-c", fmt.Sprintf("maintenance_work_mem=%dMB", maintenanceWork),
+		"-c", "max_wal_size=2GB",
+		"-c", "min_wal_size=256MB",
+		"-c", "wal_compression=on",
+		"-c", "checkpoint_timeout=15min",
+		"-c", "checkpoint_completion_target=0.9",
+		"-c", "random_page_cost=1.1",
+		"-c", "effective_io_concurrency=200",
+		"-c", "timezone=UTC",
+		"-c", "log_min_duration_statement=1000",
+	}
+}
+
 func localPostgresPendingPath(dataDir string) string {
 	if strings.TrimSpace(dataDir) == "" {
 		dataDir = "/data"
@@ -241,6 +285,10 @@ func ensureLocalPostgres(ctx context.Context, cfg *config.Config, logger *slog.L
 			ports = map[int]int{5432: state.Port}
 			hostIP = "127.0.0.1"
 		}
+		memTotal := int64(0)
+		if info, ierr := client.Info(ctx); ierr == nil {
+			memTotal = info.MemTotal
+		}
 		id, err := client.CreateContainer(ctx, &docker.ContainerSpec{
 			Name:  localPostgresName,
 			Image: localPostgresImage,
@@ -253,8 +301,12 @@ func ensureLocalPostgres(ctx context.Context, cfg *config.Config, logger *slog.L
 			Labels: map[string]string{
 				"meghify.role": "panel-database",
 			},
-			Ports:  ports,
-			HostIP: hostIP,
+			Cmd: localPostgresCommand(memTotal),
+			// Postgres parallel workers use /dev/shm; the engine default of
+			// 64 MB is the classic cause of "could not resize shared memory".
+			ShmSize: 128 << 20,
+			Ports:   ports,
+			HostIP:  hostIP,
 			Volumes: []docker.Mount{
 				{Source: localPostgresVolume, Target: "/var/lib/postgresql/data"},
 			},
@@ -325,6 +377,83 @@ func ensureLocalPostgres(ctx context.Context, cfg *config.Config, logger *slog.L
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// EnsureManagedPostgres runs on every boot before the database is opened. For
+// a locally managed PostgreSQL selection it makes sure the container is
+// running and accepting connections, so a host reboot, a stopped container or
+// a slow engine start does not surface as a bare connection error. Anything
+// else (SQLite, an external server, or a database that already answers) is a
+// no-op.
+func EnsureManagedPostgres(ctx context.Context, cfg *config.Config, logger *slog.Logger) error {
+	if cfg == nil {
+		return nil
+	}
+	selection, ok, err := config.LoadDatabaseSelection(cfg.DataDir)
+	if err != nil {
+		return err
+	}
+	if !ok || selection.Dialect != config.DialectPostgres || !selection.Managed {
+		return nil
+	}
+
+	probe := func() error {
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		_, err := db.TestPostgres(probeCtx, selection.DSN)
+		return err
+	}
+	// The common case: the container is already serving. Skip Docker entirely.
+	if probe() == nil {
+		return nil
+	}
+
+	client, err := docker.NewClient(cfg.DockerHost)
+	if err != nil {
+		if logger != nil {
+			logger.Warn("managed PostgreSQL: Docker is unavailable, leaving startup to the database connection", "error", err)
+		}
+		return nil
+	}
+	defer client.Close()
+
+	name := docker.ManagedName(localPostgresName)
+	info, err := client.InspectContainer(ctx, name)
+	if errors.Is(err, docker.ErrNoSuchContainer) {
+		return fmt.Errorf("the panel's PostgreSQL container %s is missing; restore volume %s together with %s, or delete that file to run setup again",
+			name, localPostgresVolume, config.DatabaseSelectionPath(cfg.DataDir))
+	}
+	if err != nil {
+		if logger != nil {
+			logger.Warn("managed PostgreSQL: could not inspect container", "container", name, "error", err)
+		}
+		return nil
+	}
+
+	if info.State == nil || !info.State.Running {
+		if logger != nil {
+			logger.Info("starting managed PostgreSQL", "container", name)
+		}
+		if err := client.StartContainer(ctx, info.ID); err != nil {
+			return fmt.Errorf("start managed PostgreSQL container %s: %w", name, err)
+		}
+	}
+
+	deadline := time.Now().Add(90 * time.Second)
+	var lastErr error
+	for {
+		if lastErr = probe(); lastErr == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("managed PostgreSQL is not accepting connections: %v", lastErr)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-time.After(time.Second):
 		}
 	}
