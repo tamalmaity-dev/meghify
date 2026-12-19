@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Cpu } from "lucide-react";
 import { api, formatBytes } from "@/lib/api";
-import { Badge } from "@/components/ui/badge";
+import { Badge, EmptyState, LiveIndicator, StatusBadge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
 import { ProgressBar, usageTone } from "@/components/ui/stat";
@@ -29,7 +29,10 @@ export function ContainerUsageTable() {
             Containers right now
           </span>
         </CardTitle>
-        <Badge>refreshes every 30s</Badge>
+        <div className="flex items-center gap-2">
+          <LiveIndicator label="30s" />
+          <Badge>{rows.length} running</Badge>
+        </div>
       </CardHeader>
       <CardContent className="p-0">
         <Table
@@ -81,25 +84,36 @@ export function ContainerUsageTable() {
                     </>
                   )}
                 </Td>
-                <Td align="right" className="text-faint">
-                  {row.state}
+                <Td align="right">
+                  <StatusBadge status={row.state} />
                 </Td>
               </Tr>
             );
           })}
           {!usage.isFetching && rows.length === 0 && (
             <tr>
-              <td colSpan={4} className="px-4 py-8 text-center text-[12px] text-muted">
-                {usage.isError
-                  ? `Container usage is unavailable right now — ${errorText(usage.error)}`
-                  : "No running containers to sample."}
+              <td colSpan={4}>
+                <EmptyState
+                  compact
+                  title={usage.isError ? "Container usage unavailable" : "No running containers"}
+                  description={
+                    usage.isError
+                      ? errorText(usage.error)
+                      : "Start a container to see live CPU and memory usage here."
+                  }
+                  icon={<Cpu className="h-4 w-4" />}
+                />
               </td>
             </tr>
           )}
           {usage.isFetching && rows.length === 0 && (
             <tr>
-              <td colSpan={4} className="px-4 py-8 text-center text-[12px] text-muted">
-                Sampling containers…
+              <td colSpan={4}>
+                <EmptyState
+                  compact
+                  title="Sampling containers…"
+                  icon={<Cpu className="h-4 w-4 animate-pulse" />}
+                />
               </td>
             </tr>
           )}

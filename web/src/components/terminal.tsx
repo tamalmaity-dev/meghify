@@ -1,6 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ITheme } from "@xterm/xterm";
-import { Minus, Plus, RotateCw } from "lucide-react";
+import {
+  Check,
+  Copy,
+  Eraser,
+  Maximize2,
+  Minimize2,
+  Minus,
+  Plus,
+  RotateCw,
+  Terminal as TerminalIcon,
+  WifiOff,
+} from "lucide-react";
+import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { useTheme } from "@/lib/theme";
 
@@ -14,12 +26,12 @@ const THEMES: Record<string, { label: string; light?: boolean; theme: ITheme }> 
   midnight: {
     label: "Midnight",
     theme: {
-      background: "#0b0b10",
-      foreground: "#e6e6ec",
-      cursor: "#c4b5fd",
-      cursorAccent: "#0b0b10",
-      selectionBackground: "#4c3b7a",
-      black: "#17171f",
+      background: "#0c0c12",
+      foreground: "#e8e8f0",
+      cursor: "#a78bfa",
+      cursorAccent: "#0c0c12",
+      selectionBackground: "#4c3b7a80",
+      black: "#181822",
       red: "#f07178",
       green: "#7fd88f",
       yellow: "#ffcb6b",
@@ -27,7 +39,7 @@ const THEMES: Record<string, { label: string; light?: boolean; theme: ITheme }> 
       magenta: "#c792ea",
       cyan: "#89ddff",
       white: "#d6d6df",
-      brightBlack: "#5c5c68",
+      brightBlack: "#636374",
       brightRed: "#ff8b92",
       brightGreen: "#a5e8b0",
       brightYellow: "#ffe08a",
@@ -40,11 +52,11 @@ const THEMES: Record<string, { label: string; light?: boolean; theme: ITheme }> 
   graphite: {
     label: "Graphite",
     theme: {
-      background: "#18181b",
+      background: "#16161a",
       foreground: "#e4e4e7",
       cursor: "#a1a1aa",
-      cursorAccent: "#18181b",
-      selectionBackground: "#3f3f46",
+      cursorAccent: "#16161a",
+      selectionBackground: "#3f3f46aa",
       black: "#27272a",
       red: "#fca5a5",
       green: "#86efac",
@@ -70,7 +82,7 @@ const THEMES: Record<string, { label: string; light?: boolean; theme: ITheme }> 
       foreground: "#93a1a1",
       cursor: "#b58900",
       cursorAccent: "#002b36",
-      selectionBackground: "#073642",
+      selectionBackground: "#073642cc",
       black: "#073642",
       red: "#dc322f",
       green: "#859900",
@@ -94,9 +106,9 @@ const THEMES: Record<string, { label: string; light?: boolean; theme: ITheme }> 
     theme: {
       background: "#282a36",
       foreground: "#f8f8f2",
-      cursor: "#f8f8f2",
+      cursor: "#ff79c6",
       cursorAccent: "#282a36",
-      selectionBackground: "#44475a",
+      selectionBackground: "#44475acc",
       black: "#21222c",
       red: "#ff5555",
       green: "#50fa7b",
@@ -123,7 +135,7 @@ const THEMES: Record<string, { label: string; light?: boolean; theme: ITheme }> 
       foreground: "#3f3a33",
       cursor: "#7c5cbf",
       cursorAccent: "#f7f4ed",
-      selectionBackground: "#d9d0f0",
+      selectionBackground: "#d9d0f0cc",
       black: "#3f3a33",
       red: "#b33939",
       green: "#307b52",
@@ -172,10 +184,24 @@ const STATUS_TEXT: Record<ConnectionState, string> = {
 };
 
 const STATUS_DOT: Record<ConnectionState, string> = {
-  connecting: "bg-faint",
+  connecting: "bg-faint animate-pulse",
   connected: "bg-ok",
-  reconnecting: "animate-pulse bg-warn",
+  reconnecting: "bg-warn animate-pulse",
   disconnected: "bg-danger",
+};
+
+const STATUS_PILL_DARK: Record<ConnectionState, string> = {
+  connecting: "border-white/10 bg-white/5 text-white/60",
+  connected: "border-emerald-500/25 bg-emerald-500/10 text-emerald-300",
+  reconnecting: "border-amber-500/25 bg-amber-500/10 text-amber-300",
+  disconnected: "border-rose-500/25 bg-rose-500/10 text-rose-300",
+};
+
+const STATUS_PILL_LIGHT: Record<ConnectionState, string> = {
+  connecting: "border-black/10 bg-black/5 text-stone-600",
+  connected: "border-emerald-600/25 bg-emerald-600/10 text-emerald-800",
+  reconnecting: "border-amber-600/25 bg-amber-600/10 text-amber-800",
+  disconnected: "border-rose-600/25 bg-rose-600/10 text-rose-800",
 };
 
 export function XTerminal({
@@ -205,6 +231,8 @@ export function XTerminal({
     loadPrefs(resolvedTheme === "light" ? "paper" : "midnight"),
   );
   const [status, setStatus] = useState<ConnectionState>("connecting");
+  const [fullscreen, setFullscreen] = useState(false);
+  const [copied, setCopied] = useState(false);
   const theme = THEMES[prefs.theme] ?? THEMES.midnight;
   const lightToolbar = Boolean(theme.light);
 
@@ -218,6 +246,25 @@ export function XTerminal({
   }, [prefs]);
 
   useEffect(() => {
+    if (!fullscreen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setFullscreen(false);
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [fullscreen]);
+
+  useEffect(() => {
+    const live = termRef.current;
+    if (!live) return;
+    const id = requestAnimationFrame(() => {
+      live.fit.fit();
+      live.term.focus();
+    });
+    return () => cancelAnimationFrame(id);
+  }, [fullscreen]);
+
+  useEffect(() => {
     const hostEl = host.current;
     if (!hostEl) return;
     let disposed = false;
@@ -227,6 +274,8 @@ export function XTerminal({
     let retries = 0;
     let intentionalClose = false;
     let removeResizeListener: (() => void) | undefined;
+    let resizeObserver: ResizeObserver | undefined;
+    let termInstance: import("@xterm/xterm").Terminal | undefined;
 
     (async () => {
       const [{ Terminal }, { FitAddon }] = await Promise.all([
@@ -239,12 +288,15 @@ export function XTerminal({
       const initialTheme = THEMES[initialPrefs.theme] ?? THEMES.midnight;
       const term = new Terminal({
         cursorBlink: true,
+        cursorStyle: "block",
         fontSize: initialPrefs.fontSize,
-        fontFamily: "var(--font-mono)",
+        lineHeight: 1.38,
+        fontFamily: '"JetBrains Mono", ui-monospace, "Cascadia Code", Menlo, monospace',
         theme: initialTheme.theme,
         scrollback: 5000,
         allowProposedApi: true,
       });
+      termInstance = term;
       const fit = new FitAddon();
       term.loadAddon(fit);
       term.open(hostEl);
@@ -257,11 +309,21 @@ export function XTerminal({
         }
       };
 
+      const refit = () => {
+        if (disposed || !hostEl.clientWidth || !hostEl.clientHeight) return;
+        try {
+          fit.fit();
+          sendResize();
+        } catch {
+          // Ignore transient fit calls during teardown.
+        }
+      };
+
       const scheduleReconnect = () => {
         if (disposed || intentionalClose) return;
         if (retries >= 5) {
           setStatus("disconnected");
-          term.writeln("\r\n\x1b[31mConnection lost.\x1b[0m Reconnect from the toolbar above.");
+          term.writeln("\r\n\x1b[31mConnection lost.\x1b[0m Use Reconnect in the toolbar above.");
           return;
         }
         retries += 1;
@@ -300,8 +362,8 @@ export function XTerminal({
             retries = 0;
           }, 5000);
           requestAnimationFrame(() => {
-            fit.fit();
-            sendResize();
+            refit();
+            term.focus();
           });
         });
         ws.addEventListener("message", (event) => {
@@ -330,9 +392,15 @@ export function XTerminal({
       });
       term.onResize(() => sendResize());
 
-      const onResize = () => fit.fit();
-      window.addEventListener("resize", onResize);
-      removeResizeListener = () => window.removeEventListener("resize", onResize);
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(() => {
+          requestAnimationFrame(refit);
+        });
+        resizeObserver.observe(hostEl);
+      }
+
+      window.addEventListener("resize", refit);
+      removeResizeListener = () => window.removeEventListener("resize", refit);
 
       connect();
     })();
@@ -342,6 +410,7 @@ export function XTerminal({
       intentionalClose = true;
       window.clearTimeout(retryTimer);
       window.clearTimeout(stableTimer);
+      resizeObserver?.disconnect();
       removeResizeListener?.();
       connectRef.current = null;
       termRef.current = null;
@@ -349,6 +418,7 @@ export function XTerminal({
         socket.onclose = null;
         socket.close();
       }
+      termInstance?.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, banner]);
@@ -369,28 +439,79 @@ export function XTerminal({
     }));
   };
 
+  const handleCopy = useCallback(async () => {
+    const live = termRef.current;
+    if (!live) return;
+    const selection = live.term.getSelection();
+    if (!selection) {
+      toast.info("Select text in the terminal to copy it.");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(selection);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+      toast.success("Copied selection to clipboard");
+    } catch {
+      toast.error("Could not access clipboard");
+    }
+  }, []);
+
+  const handleClear = useCallback(() => {
+    const live = termRef.current;
+    if (!live) return;
+    live.term.clear();
+    live.term.focus();
+  }, []);
+
+  const iconBtnClass = cn(
+    "flex h-6.5 w-6.5 items-center justify-center rounded-md transition disabled:opacity-30 cursor-pointer",
+    lightToolbar
+      ? "text-stone-600 hover:bg-black/8 hover:text-stone-900"
+      : "text-white/60 hover:bg-white/10 hover:text-white",
+  );
+
   return (
     <div
-      className={cn("flex min-h-0 flex-col overflow-hidden", className ?? "h-[24rem]")}
+      className={cn(
+        "relative flex min-h-0 flex-col overflow-hidden transition-all",
+        lightToolbar && "xterm-light",
+        fullscreen
+          ? "fixed inset-0 z-50 h-screen w-screen rounded-none"
+          : (className ?? "h-[24rem]"),
+      )}
       style={{ backgroundColor: theme.theme.background }}
     >
       {toolbar && (
         <div
           className={cn(
-            "flex h-9 shrink-0 items-center gap-2 border-b px-2.5 text-[11px]",
+            "flex h-10 shrink-0 items-center gap-2 border-b px-3 text-[11.5px] select-none",
             lightToolbar
-              ? "border-black/10 bg-[#ece8de] text-stone-700"
-              : "border-white/10 bg-[#141419] text-white/75",
+              ? "border-black/10 bg-[#eae5da] text-stone-700"
+              : "border-white/8 bg-[#12121a] text-white/75",
           )}
         >
-          <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS_DOT[status])} />
-          <span className={cn("font-medium", lightToolbar ? "text-stone-900" : "text-white/90")}>
+          <div className="hidden items-center gap-1.5 pr-1 sm:flex" aria-hidden="true">
+            <span className="h-2.5 w-2.5 rounded-full bg-rose-500/80" />
+            <span className="h-2.5 w-2.5 rounded-full bg-amber-400/80" />
+            <span className="h-2.5 w-2.5 rounded-full bg-emerald-500/80" />
+          </div>
+
+          <TerminalIcon
+            className={cn("h-3.5 w-3.5 shrink-0", lightToolbar ? "text-stone-500" : "text-white/45")}
+          />
+          <span
+            className={cn(
+              "font-mono text-[12px] font-medium truncate",
+              lightToolbar ? "text-stone-900" : "text-white/95",
+            )}
+          >
             {title ?? "Terminal"}
           </span>
           {subtitle && (
             <span
               className={cn(
-                "hidden min-w-0 truncate sm:inline",
+                "hidden min-w-0 truncate text-[11px] lg:inline",
                 lightToolbar ? "text-stone-500" : "text-white/40",
               )}
             >
@@ -399,23 +520,43 @@ export function XTerminal({
           )}
           <span
             className={cn(
-              "hidden text-[10px] uppercase tracking-wide md:inline",
-              lightToolbar ? "text-stone-500" : "text-white/35",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10px] font-medium tracking-wide",
+              lightToolbar ? STATUS_PILL_LIGHT[status] : STATUS_PILL_DARK[status],
             )}
           >
+            <span className={cn("h-1.5 w-1.5 rounded-full", STATUS_DOT[status])} />
             {STATUS_TEXT[status]}
           </span>
-          <div className="ml-auto flex items-center gap-1">
+
+          <div className="ml-auto flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={handleCopy}
+              className={iconBtnClass}
+              title="Copy selected text"
+              aria-label="Copy selected text"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+            </button>
+            <button
+              type="button"
+              onClick={handleClear}
+              className={iconBtnClass}
+              title="Clear terminal buffer"
+              aria-label="Clear terminal buffer"
+            >
+              <Eraser className="h-3.5 w-3.5" />
+            </button>
+
+            <span
+              className={cn("mx-1.5 h-4 w-px", lightToolbar ? "bg-black/10" : "bg-white/10")}
+            />
+
             <button
               type="button"
               onClick={() => changeFont(-1)}
               disabled={prefs.fontSize <= MIN_FONT}
-              className={cn(
-                "flex h-6 w-6 items-center justify-center rounded transition disabled:opacity-30",
-                lightToolbar
-                  ? "text-stone-600 hover:bg-black/8 hover:text-stone-900"
-                  : "text-white/60 hover:bg-white/10 hover:text-white",
-              )}
+              className={iconBtnClass}
               title="Decrease font size"
               aria-label="Decrease terminal font size"
             >
@@ -423,8 +564,8 @@ export function XTerminal({
             </button>
             <span
               className={cn(
-                "w-7 text-center text-[10px] tabular-nums",
-                lightToolbar ? "text-stone-500" : "text-white/45",
+                "w-8 text-center font-mono text-[10.5px] tabular-nums",
+                lightToolbar ? "text-stone-500" : "text-white/50",
               )}
             >
               {prefs.fontSize}px
@@ -433,30 +574,27 @@ export function XTerminal({
               type="button"
               onClick={() => changeFont(1)}
               disabled={prefs.fontSize >= MAX_FONT}
-              className={cn(
-                "flex h-6 w-6 items-center justify-center rounded transition disabled:opacity-30",
-                lightToolbar
-                  ? "text-stone-600 hover:bg-black/8 hover:text-stone-900"
-                  : "text-white/60 hover:bg-white/10 hover:text-white",
-              )}
+              className={iconBtnClass}
               title="Increase font size"
               aria-label="Increase terminal font size"
             >
               <Plus className="h-3 w-3" />
             </button>
+
             <span
-              className={cn("mx-1 h-4 w-px", lightToolbar ? "bg-black/10" : "bg-white/10")}
+              className={cn("mx-1.5 h-4 w-px", lightToolbar ? "bg-black/10" : "bg-white/10")}
             />
+
             <select
               value={prefs.theme}
               onChange={(event) =>
                 setPrefs((current) => ({ ...current, theme: event.target.value }))
               }
               className={cn(
-                "h-6 rounded border px-1.5 text-[10px] outline-none",
+                "h-6.5 rounded-md border px-2 text-[10.5px] font-medium outline-none cursor-pointer transition",
                 lightToolbar
-                  ? "border-black/15 bg-white/70 text-stone-800 focus:border-black/35"
-                  : "border-white/12 bg-black/30 text-white/80 focus:border-white/30",
+                  ? "border-black/15 bg-white/75 text-stone-800 focus:border-black/35"
+                  : "border-white/12 bg-white/6 text-white/85 focus:border-white/30",
               )}
               aria-label="Terminal theme"
               title="Terminal theme"
@@ -465,31 +603,72 @@ export function XTerminal({
                 <option
                   key={key}
                   value={key}
-                  className={lightToolbar ? "bg-white text-stone-900" : "bg-[#18181b] text-white"}
+                  className={lightToolbar ? "bg-white text-stone-900" : "bg-[#18181f] text-white"}
                 >
                   {value.label}
                 </option>
               ))}
             </select>
+
+            <button
+              type="button"
+              onClick={() => setFullscreen((current) => !current)}
+              className={cn(iconBtnClass, "ml-1")}
+              title={fullscreen ? "Exit fullscreen (Esc)" : "Expand terminal fullscreen"}
+              aria-label={fullscreen ? "Exit fullscreen" : "Expand terminal fullscreen"}
+            >
+              {fullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" />
+              )}
+            </button>
+
             <button
               type="button"
               onClick={() => connectRef.current?.()}
               disabled={status === "connected" || status === "connecting"}
               className={cn(
-                "ml-1 flex h-6 items-center gap-1 rounded px-1.5 text-[10px] transition disabled:opacity-30",
+                "ml-1 flex h-6.5 items-center gap-1 rounded-md px-2 text-[10.5px] font-medium transition disabled:opacity-30 cursor-pointer",
                 lightToolbar
-                  ? "text-stone-600 hover:bg-black/8 hover:text-stone-900"
-                  : "text-white/60 hover:bg-white/10 hover:text-white",
+                  ? "text-stone-700 hover:bg-black/8 hover:text-stone-950"
+                  : "text-white/70 hover:bg-white/10 hover:text-white",
               )}
               title="Reconnect terminal"
             >
-              <RotateCw className="h-3 w-3" />
-              Reconnect
+              <RotateCw className={cn("h-3 w-3", status === "reconnecting" && "animate-spin")} />
+              <span className="hidden sm:inline">Reconnect</span>
             </button>
           </div>
         </div>
       )}
-      <div ref={host} className="min-h-0 flex-1" />
+
+      <div className="relative min-h-0 flex-1">
+        <div ref={host} className="h-full w-full" />
+        {status === "disconnected" && (
+          <div className="absolute inset-0 flex items-center justify-center bg-black/55 backdrop-blur-[2px]">
+            <div className="flex flex-col items-center gap-3 rounded-xl border border-white/12 bg-[#16161f]/95 px-6 py-5 text-center shadow-2xl">
+              <div className="flex h-10 w-10 items-center justify-center rounded-full border border-rose-500/30 bg-rose-500/15 text-rose-400">
+                <WifiOff className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="text-[13.5px] font-semibold text-white">Terminal disconnected</p>
+                <p className="mt-0.5 text-[12px] text-white/55">
+                  The shell session closed after multiple reconnect attempts.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => connectRef.current?.()}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-brand-solid px-3.5 text-[12.5px] font-medium text-white shadow-xs transition hover:brightness-110"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                Reconnect session
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

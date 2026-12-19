@@ -63,25 +63,56 @@ export function Badge({
   );
 }
 
+/** Animated live indicator pill for streaming metrics, deployments, and shells. */
+export function LiveIndicator({
+  label = "Live",
+  className,
+}: {
+  label?: string;
+  className?: string;
+}) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1.5 rounded-full border border-ok/25 bg-ok/10 px-2 py-0.5 text-[11px] font-medium text-ok whitespace-nowrap",
+        className,
+      )}
+    >
+      <span className="relative flex h-1.5 w-1.5">
+        <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-ok opacity-65" />
+        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-ok" />
+      </span>
+      {label}
+    </span>
+  );
+}
+
 export function EmptyState({
   title,
   description,
   icon,
   action,
+  compact,
 }: {
   title: string;
   description?: string;
   icon?: React.ReactNode;
   action?: React.ReactNode;
+  compact?: boolean;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center gap-2 px-6 py-12 text-center">
+    <div
+      className={cn(
+        "flex flex-col items-center justify-center gap-2 px-6 text-center",
+        compact ? "py-7" : "py-12",
+      )}
+    >
       {icon && (
         <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-line/60 bg-recessed text-muted">
           {icon}
         </div>
       )}
-      <div className="text-[13.5px] font-semibold text-ink">{title}</div>
+      <div className="text-[13.5px] font-semibold tracking-tight text-ink">{title}</div>
       {description && (
         <p className="max-w-sm text-[12px] leading-relaxed text-muted">{description}</p>
       )}

@@ -54,25 +54,34 @@ export function MetricTile({
   tone?: string;
 }) {
   return (
-    <Card>
+    <Card className="transition-[border-color,box-shadow] duration-150 hover:border-line">
       <CardContent className="pt-4">
-        <div className="flex items-center gap-2">
-          <div className="flex h-6.5 w-6.5 items-center justify-center rounded-md border border-line/60 bg-recessed text-muted">
-            {icon}
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-line/65 bg-recessed text-muted">
+              {icon}
+            </div>
+            <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+              {label}
+            </span>
           </div>
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-            {label}
-          </span>
+          {percent !== undefined && (
+            <span className="font-mono text-[11px] font-medium tabular-nums text-faint">
+              {Math.round(percent)}%
+            </span>
+          )}
         </div>
-        <div className="mt-3 text-[20px] font-semibold tabular-nums text-ink">{value}</div>
+        <div className="mt-3 text-[22px] font-semibold tracking-tight tabular-nums text-ink">
+          {value}
+        </div>
         {percent !== undefined && (
           <ProgressBar
             percent={percent}
             tone={tone ?? usageTone(percent)}
-            className="mt-2"
+            className="mt-2.5"
           />
         )}
-        <div className={cn("text-[11px] text-faint", percent !== undefined ? "mt-1.5" : "mt-2.5")}>
+        <div className={cn("text-[11.5px] text-faint tabular-nums", percent !== undefined ? "mt-2" : "mt-3")}>
           {detail}
         </div>
       </CardContent>
@@ -102,20 +111,22 @@ export function StatCard({
       className={cn(
         "min-h-28",
         to &&
-          "transition-[border-color,transform] hover:-translate-y-px hover:border-brand/45",
+          "card-lift-hover transition-[border-color,box-shadow,transform] duration-150 hover:-translate-y-px hover:border-brand/45",
       )}
     >
       <CardContent className="pt-4">
         <div className="flex items-center justify-between">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-line/60 bg-recessed text-brand">
+          <div className="flex h-7.5 w-7.5 items-center justify-center rounded-lg border border-line/65 bg-recessed text-brand">
             {icon}
           </div>
           <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
             {label}
           </span>
         </div>
-        <div className="mt-3 text-[22px] font-semibold tabular-nums text-ink">{value}</div>
-        <div className="mt-1 text-[11px] text-faint">{hint}</div>
+        <div className="mt-3 text-[24px] font-semibold tracking-tight tabular-nums text-ink">
+          {value}
+        </div>
+        <div className="mt-1 text-[11.5px] text-faint">{hint}</div>
       </CardContent>
     </Card>
   );

@@ -1,14 +1,14 @@
+import { useMemo } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { HardDrive, RefreshCw, Trash2 } from "lucide-react";
-import { Cell, Pie, PieChart, ResponsiveContainer } from "recharts";
+import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts";
 import { toast } from "sonner";
 import { api, formatBytes } from "@/lib/api";
 import { DOCKER_USAGE_QUERY_KEY, useDockerDiskUsage, useRefreshDockerDiskUsage } from "@/lib/docker-usage";
-import { ChartCard, useChartTheme } from "@/components/ui/chart";
+import { ChartCard, ChartEmptyState, useChartTheme } from "@/components/ui/chart";
 import { SectionHeading } from "@/components/ui/section";
 import { ProgressBar } from "@/components/ui/stat";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { cn } from "@/lib/utils";
 import type { DockerCleanupResult, DockerUsageItem } from "@/lib/types";
 
@@ -63,23 +63,27 @@ export function DockerDiskUsage() {
     return (
       <section className="mb-5">
         <SectionHeading title="Docker storage" />
-        <Card>
-          <CardContent className="py-6 text-center text-[12px] text-muted">
-            Docker disk usage is unavailable right now — {errorText(usage.error)}
-          </CardContent>
-        </Card>
+        <ChartEmptyState
+          variant="error"
+          message={`Docker disk usage is unavailable right now — ${errorText(usage.error)}`}
+        />
       </section>
     );
   }
 
-  const slices = engine
-    ? [
-        { name: "Images", value: engine.images, color: colors.images },
-        { name: "Build cache", value: engine.buildCache, color: colors.buildCache },
-        { name: "Volumes", value: engine.volumes, color: colors.volumes },
-        { name: "Containers", value: engine.containers, color: colors.containers },
-      ].filter((slice) => slice.value > 0)
-    : [];
+  const slices = useMemo(
+    () =>
+      engine
+        ? [
+            { name: "Images", value: engine.images, color: colors.images },
+            { name: "Build cache", value: engine.buildCache, color: colors.buildCache },
+            { name: "Volumes", value: engine.volumes, color: colors.volumes },
+            { name: "Containers", value: engine.containers, color: colors.containers },
+          ].filter((slice) => slice.value > 0)
+        : [],
+    [engine, colors.images, colors.buildCache, colors.volumes, colors.containers],
+  );
+  const totalBytes = engine?.total ?? 0;
   const empty = slices.length === 0;
 
   return (
@@ -113,10 +117,10 @@ export function DockerDiskUsage() {
                         data={slices}
                         dataKey="value"
                         nameKey="name"
-                        innerRadius={56}
+                        innerRadius={58}
                         outerRadius={80}
-                        paddingAngle={2}
-                        cornerRadius={4}
+                        paddingAngle={2.5}
+                        cornerRadius={5}
                         strokeWidth={0}
                         isAnimationActive={false}
                       >
@@ -124,6 +128,28 @@ export function DockerDiskUsage() {
                           <Cell key={slice.name} fill={slice.color} />
                         ))}
                       </Pie>
+                      <Tooltip
+                        content={({ active, payload }) => {
+                          if (!active || !payload?.length) return null;
+                          const item = payload[0];
+                          const val = Number(item.value ?? 0);
+                          const pct = totalBytes > 0 ? ((val / totalBytes) * 100).toFixed(1) : "0.0";
+                          return (
+                            <div className="rounded-xl border border-line/85 bg-base/95 px-2.5 py-1.5 text-[11.5px] shadow-[var(--shadow-dropdown)] backdrop-blur-md">
+                              <div className="flex items-center gap-1.5 font-medium text-ink">
+                                <span
+                                  className="h-2 w-2 rounded-full"
+                                  style={{ background: String((item.payload as { color?: string })?.color ?? theme.cpu) }}
+                                />
+                                {item.name}
+                              </div>
+                              <div className="mt-0.5 font-mono text-[11px] tabular-nums text-muted">
+                                {formatBytes(val)} · {pct}%
+                              </div>
+                            </div>
+                          );
+                        }}
+                      />
                     </PieChart>
                   </ResponsiveContainer>
                   <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">

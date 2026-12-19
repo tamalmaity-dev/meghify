@@ -12,11 +12,14 @@ import { S3ObjectStorageCard } from "@/components/resources/s3-storage-card";
 import { DiskHistoryChart } from "@/components/resources/disk-history-chart";
 import { ContainerUsageTable } from "@/components/resources/container-usage-table";
 import { OptimizationPanel } from "@/components/resources/optimization-panel";
+import { cn } from "@/lib/utils";
 
 const RANGE_OPTIONS = METRICS_RANGES.map((range) => ({
   value: range.value,
   label: range.label,
 }));
+
+const QUICK_RANGES: readonly MetricsRangeValue[] = ["1h", "6h", "24h", "7d"];
 
 /**
  * Resources: the machine-wide view the dashboard only summarizes — live
@@ -36,14 +39,33 @@ export function ResourcesPage() {
         description="Live RAM, CPU and disk usage for this server — with the limits and cleanup actions that keep small nodes healthy."
         actions={
           isAdmin ? (
-            <Dropdown
-              value={range}
-              options={RANGE_OPTIONS}
-              onChange={setRange}
-              ariaLabel="Metrics range"
-              icon={<Clock3 className="h-3.5 w-3.5" />}
-              className="w-48"
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="hidden items-center gap-0.5 rounded-lg border border-line/75 bg-recessed p-0.5 sm:inline-flex">
+                {QUICK_RANGES.map((value) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setRange(value)}
+                    className={cn(
+                      "cursor-pointer rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition-all",
+                      range === value
+                        ? "bg-base text-ink shadow-xs"
+                        : "text-muted hover:text-ink",
+                    )}
+                  >
+                    {value}
+                  </button>
+                ))}
+              </div>
+              <Dropdown
+                value={range}
+                options={RANGE_OPTIONS}
+                onChange={setRange}
+                ariaLabel="Metrics range"
+                icon={<Clock3 className="h-3.5 w-3.5" />}
+                className="w-44"
+              />
+            </div>
           ) : undefined
         }
       />

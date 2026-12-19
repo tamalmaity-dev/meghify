@@ -20,7 +20,8 @@ import { SystemMetrics } from "@/components/system-metrics";
 import { DockerDiskUsage } from "@/components/docker-disk";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { StatusBadge } from "@/components/ui/badge";
+import { StatusBadge, EmptyState, LiveIndicator } from "@/components/ui/badge";
+import { SectionHeading } from "@/components/ui/section";
 import { StatCard } from "@/components/ui/stat";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
 import type { Application, Node, Project, Stats } from "@/lib/types";
@@ -78,7 +79,9 @@ export function DashboardPage() {
         </>
       )}
 
-      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      <SectionHeading title="Overview" className="mt-1" />
+
+      <div className="mb-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <StatCard
           icon={<FolderKanban className="h-4 w-4" />}
           label="Projects"
@@ -114,9 +117,10 @@ export function DashboardPage() {
       </div>
 
       {deploying.length > 0 && (
-        <Card className="mb-4">
+        <Card className="mb-4 overflow-hidden">
           <CardHeader>
             <CardTitle>Live deployments</CardTitle>
+            <LiveIndicator label={`${deploying.length} active`} />
           </CardHeader>
           <CardContent className="p-0">
             <Table
@@ -186,8 +190,13 @@ export function DashboardPage() {
             ))}
             {(nodes.data ?? []).length === 0 && (
               <tr>
-                <td colSpan={4} className="px-4 py-6 text-center text-[12px] text-muted">
-                  No servers registered yet. The panel manages the machine it runs on.
+                <td colSpan={4}>
+                  <EmptyState
+                    compact
+                    title="No servers registered yet"
+                    description="The panel manages the machine it runs on."
+                    icon={<Server className="h-4 w-4" />}
+                  />
                 </td>
               </tr>
             )}

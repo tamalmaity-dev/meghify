@@ -1,27 +1,25 @@
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Cpu, HardDrive, MemoryStick, Network } from "lucide-react";
-import {
-  Area,
-  AreaChart,
-  CartesianGrid,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from "recharts";
 import { api, formatBytes } from "@/lib/api";
 import {
   clockTime,
   metricsRangeLabel,
   metricsRefetchMs,
+  rangeSeconds,
   rangeSince,
   refetchText,
   type MetricsRangeValue,
 } from "@/lib/metrics";
-import { ChartCard, useChartTheme } from "@/components/ui/chart";
+import {
+  AreaTrendChart,
+  ChartCard,
+  ChartEmptyState,
+  useChartTheme,
+} from "@/components/ui/chart";
+import { LiveIndicator } from "@/components/ui/badge";
 import { MetricTile, usageTone } from "@/components/ui/stat";
 import { SectionHeading } from "@/components/ui/section";
-import { Card, CardContent } from "@/components/ui/card";
 import type { NodeMetrics } from "@/lib/types";
 
 const LIVE_REFETCH_MS = 15_000;
@@ -75,6 +73,7 @@ export function SystemMetrics({
 }) {
   const theme = useChartTheme();
   const since = rangeSince(range);
+  const seconds = rangeSeconds(range);
   const refetchMs = metricsRefetchMs(range);
 
   // The tiles always show the current reading, so they keep the raw 1h query.
@@ -95,21 +94,56 @@ export function SystemMetrics({
   const metrics = since === "1h" ? live : history;
 
   const historyRows = metrics.data ?? live.data ?? [];
+  const series = useMemo(() => buildSeries(historyRows), [historyRows]);
+  const summary = useMemo(() => {
+    if (series.length === 0) return null;
+    let peakCpu = 0;
+    let peakMem = 0;
+    let peakRx = 0;
+    let peakTx = 0;
+    for (const pt of series) {
+      if (pt.cpu > peakCpu) peakCpu = pt.cpu;
+      if (pt.memory > peakMem) peakMem = pt.memory;
+      if (pt.rx > peakRx) peakRx = pt.rx;
+      if (pt.tx > peakTx) peakTx = pt.tx;
+    }
+    return { peakCpu, peakMem, peakRx, peakTx };
+  }, [series]);
+
+  const cpuMemorySeries = useMemo(
+    () => [
+      { dataKey: "cpu", name: "CPU", color: theme.cpu },
+      { dataKey: "memory", name: "Memory", color: theme.memory },
+    ],
+    [theme.cpu, theme.memory],
+  );
+
+  const networkSeries = useMemo(
+    () => [
+      { dataKey: "rx", name: "Down", color: theme.rx },
+      { dataKey: "tx", name: "Up", color: theme.tx },
+    ],
+    [theme.rx, theme.tx],
+  );
+
   if (historyRows.length === 0) {
     return (
-      <Card className="mb-4">
-        <CardContent className="py-6 text-center text-[12px] text-muted">
-          {metrics.isError
-            ? "Metrics are unavailable right now — the panel retries automatically."
-            : "Collecting the first sample — machine metrics appear within 15 seconds."}
-        </CardContent>
-      </Card>
+      <section className="mb-5">
+        <SectionHeading title="Machine" />
+        <ChartEmptyState
+          variant={metrics.isError ? "error" : "loading"}
+          message={
+            metrics.isError
+              ? "Metrics are unavailable right now — the panel retries automatically."
+              : "Collecting the first sample — machine metrics appear within 15 seconds."
+          }
+        />
+      </section>
     );
   }
 
   const liveRows = live.data ?? [];
   const latest = liveRows[liveRows.length - 1] ?? historyRows[historyRows.length - 1];
-  const series = buildSeries(historyRows);
   const last = series[series.length - 1];
 
   const memPercent = latest.memTotal > 0 ? (latest.memUsed / latest.memTotal) * 100 : 0;
@@ -122,8 +156,11 @@ export function SystemMetrics({
         title="Machine"
         meta={
           <>
-            sampled at {clockTime(sampledAt)} · {metricsRangeLabel(range)} · refreshes every{" "}
-            {refetchText(since === "1h" ? LIVE_REFETCH_MS : refetchMs)}
+            <LiveIndicator label={`sampled ${clockTime(sampledAt)}`} />
+            <span>
+              {metricsRangeLabel(range)} · refreshes every{" "}
+              {refetchText(since === "1h" ? LIVE_REFETCH_MS : refetchMs)}
+            </span>
           </>
         }
       />
@@ -133,7 +170,9 @@ export function SystemMetrics({
           icon={<Cpu className="h-4 w-4" />}
           label="CPU"
           value={`${latest.cpuPercent.toFixed(1)}%`}
-          detail="CPU time in use"
+          detail={
+            summary ? `peak ${summary.peakCpu.toFixed(1)}% in ${metricsRangeLabel(range).toLowerCase()}` : "CPU time in use"
+          }
           percent={latest.cpuPercent}
           tone={usageTone(latest.cpuPercent)}
         />
@@ -141,7 +180,7 @@ export function SystemMetrics({
           icon={<MemoryStick className="h-4 w-4" />}
           label="Memory"
           value={formatBytes(latest.memUsed)}
-          detail={`of ${formatBytes(latest.memTotal)} · ${memPercent.toFixed(0)}% in use`}
+          detail={`of ${formatBytes(latest.memTotal)}${summary ? ` · peak ${summary.peakMem.toFixed(0)}%` : ""}`}
           percent={memPercent}
           tone={usageTone(memPercent)}
         />
@@ -149,7 +188,7 @@ export function SystemMetrics({
           icon={<HardDrive className="h-4 w-4" />}
           label="Storage"
           value={formatBytes(latest.diskUsed)}
-          detail={`of ${formatBytes(latest.diskTotal)} · ${diskPercent.toFixed(0)}% in use`}
+          detail={`of ${formatBytes(latest.diskTotal)} · ${formatBytes(Math.max(0, latest.diskTotal - latest.diskUsed))} free`}
           percent={diskPercent}
           tone={usageTone(diskPercent)}
         />
@@ -171,130 +210,57 @@ export function SystemMetrics({
         <ChartCard
           title="CPU & memory"
           legend={[
-            { label: `CPU ${latest.cpuPercent.toFixed(1)}%`, color: theme.cpu },
-            { label: `Memory ${memPercent.toFixed(0)}%`, color: theme.memory },
+            {
+              label: `CPU ${latest.cpuPercent.toFixed(1)}%`,
+              color: theme.cpu,
+              meta: summary ? `pk ${summary.peakCpu.toFixed(0)}%` : undefined,
+            },
+            {
+              label: `Memory ${memPercent.toFixed(0)}%`,
+              color: theme.memory,
+              meta: summary ? `pk ${summary.peakMem.toFixed(0)}%` : undefined,
+            },
           ]}
         >
-          <ResponsiveContainer width="100%" height={170}>
-            <AreaChart data={series} margin={{ top: 6, right: 10, bottom: 0, left: -16 }}>
-              <defs>
-                <linearGradient id="fill-cpu" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={theme.cpu} stopOpacity={theme.isLight ? 0.24 : 0.32} />
-                  <stop offset="100%" stopColor={theme.cpu} stopOpacity={0} />
-                </linearGradient>
-                <linearGradient id="fill-memory" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={theme.memory} stopOpacity={theme.isLight ? 0.2 : 0.28} />
-                  <stop offset="100%" stopColor={theme.memory} stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid stroke={theme.gridStroke} strokeDasharray="3 3" vertical={false} />
-              <XAxis
-                dataKey="t"
-                tickFormatter={(value) => clockTime(Number(value))}
-                tick={theme.axisTick}
-                axisLine={false}
-                tickLine={false}
-                minTickGap={56}
-              />
-              <YAxis
-                domain={[0, 100]}
-                ticks={[0, 25, 50, 75, 100]}
-                tick={theme.axisTick}
-                axisLine={false}
-                tickLine={false}
-                width={44}
-              />
-              <Tooltip
-                contentStyle={theme.tooltipStyle}
-                labelFormatter={(value) => new Date(Number(value)).toLocaleTimeString()}
-                formatter={(value) => `${Number(value).toFixed(1)}%`}
-              />
-              <Area
-                type="monotone"
-                dataKey="cpu"
-                name="CPU"
-                stroke={theme.cpu}
-                strokeWidth={1.75}
-                fill="url(#fill-cpu)"
-                dot={false}
-                isAnimationActive={false}
-              />
-              <Area
-                type="monotone"
-                dataKey="memory"
-                name="Memory"
-                stroke={theme.memory}
-                strokeWidth={1.75}
-                fill="url(#fill-memory)"
-                dot={false}
-                isAnimationActive={false}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
+          <AreaTrendChart
+            data={series}
+            series={cpuMemorySeries}
+            height={180}
+            seconds={seconds}
+            yDomain={[0, 100]}
+            yTicks={[0, 25, 50, 75, 100]}
+            yWidth={44}
+            yTickFormatter={(v) => `${Math.round(Number(v))}%`}
+            valueFormatter={(value) => `${value.toFixed(1)}%`}
+            margin={{ left: -14 }}
+          />
         </ChartCard>
 
         <ChartCard
           title="Network"
           legend={[
-            { label: `Down ${formatBytes(last.rx)}/s`, color: theme.rx },
-            { label: `Up ${formatBytes(last.tx)}/s`, color: theme.tx },
+            {
+              label: `Down ${formatBytes(last.rx)}/s`,
+              color: theme.rx,
+              meta: summary ? `pk ${formatBytes(summary.peakRx)}/s` : undefined,
+            },
+            {
+              label: `Up ${formatBytes(last.tx)}/s`,
+              color: theme.tx,
+              meta: summary ? `pk ${formatBytes(summary.peakTx)}/s` : undefined,
+            },
           ]}
         >
-          <ResponsiveContainer width="100%" height={170}>
-            <AreaChart data={series} margin={{ top: 6, right: 10, bottom: 0, left: -6 }}>
-              <defs>
-                <linearGradient id="fill-rx" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={theme.rx} stopOpacity={theme.isLight ? 0.22 : 0.3} />
-                  <stop offset="100%" stopColor={theme.rx} stopOpacity={0} />
-                </linearGradient>
-                <linearGradient id="fill-tx" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={theme.tx} stopOpacity={theme.isLight ? 0.2 : 0.26} />
-                  <stop offset="100%" stopColor={theme.tx} stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid stroke={theme.gridStroke} strokeDasharray="3 3" vertical={false} />
-              <XAxis
-                dataKey="t"
-                tickFormatter={(value) => clockTime(Number(value))}
-                tick={theme.axisTick}
-                axisLine={false}
-                tickLine={false}
-                minTickGap={56}
-              />
-              <YAxis
-                tickFormatter={(value) => formatBytes(Number(value))}
-                tick={theme.axisTick}
-                axisLine={false}
-                tickLine={false}
-                width={56}
-              />
-              <Tooltip
-                contentStyle={theme.tooltipStyle}
-                labelFormatter={(value) => new Date(Number(value)).toLocaleTimeString()}
-                formatter={(value) => `${formatBytes(Number(value))}/s`}
-              />
-              <Area
-                type="monotone"
-                dataKey="rx"
-                name="Down"
-                stroke={theme.rx}
-                strokeWidth={1.75}
-                fill="url(#fill-rx)"
-                dot={false}
-                isAnimationActive={false}
-              />
-              <Area
-                type="monotone"
-                dataKey="tx"
-                name="Up"
-                stroke={theme.tx}
-                strokeWidth={1.75}
-                fill="url(#fill-tx)"
-                dot={false}
-                isAnimationActive={false}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
+          <AreaTrendChart
+            data={series}
+            series={networkSeries}
+            height={180}
+            seconds={seconds}
+            yWidth={58}
+            yTickFormatter={(v) => formatBytes(Number(v))}
+            valueFormatter={(value) => `${formatBytes(value)}/s`}
+            margin={{ left: -4 }}
+          />
         </ChartCard>
       </div>
     </section>
