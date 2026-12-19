@@ -9,6 +9,9 @@ import {
   Cpu,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
+  FileCode2,
   FileText,
   Globe,
   HardDrive,
@@ -17,10 +20,12 @@ import {
   MemoryStick,
   Play,
   RefreshCw,
+  Search,
   Settings,
   ShieldAlert,
   Square,
   Trash2,
+  Variable,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn, copyToClipboard } from "@/lib/utils";
@@ -44,6 +49,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 const SECTIONS = [
   { key: "general", label: "General", icon: Settings },
   { key: "domains", label: "Domains", icon: Globe },
+  { key: "env", label: "Environment variables", icon: Variable },
   { key: "resources", label: "Resources", icon: Cpu },
   { key: "metrics", label: "Metrics", icon: Activity },
   { key: "storage", label: "Persistent storage", icon: HardDrive },
@@ -52,6 +58,88 @@ const SECTIONS = [
   { key: "runtimeLogs", label: "Runtime logs", icon: FileText },
   { key: "danger", label: "Danger zone", icon: ShieldAlert },
 ] as const;
+
+interface ParsedEnvEntry {
+  service: string;
+  key: string;
+  value: string;
+  sensitive: boolean;
+}
+
+const SENSITIVE_KEY_RE = /PASS|SECRET|KEY|TOKEN|CERT|CREDENTIAL|AUTH|PRIVATE/i;
+
+/** Extracts environment variables from a rendered Docker Compose YAML string. */
+function parseComposeEnv(compose: string): ParsedEnvEntry[] {
+  const entries: ParsedEnvEntry[] = [];
+  const lines = compose.split(/\r?\n/);
+  let inServices = false;
+  let currentService = "";
+  let serviceIndent = -1;
+  let inEnv = false;
+  let envIndent = -1;
+
+  for (const raw of lines) {
+    if (!raw.trim() || raw.trim().startsWith("#")) continue;
+    const indent = raw.search(/\S/);
+    const trimmed = raw.trim();
+
+    if (indent === 0) {
+      inServices = trimmed === "services:";
+      inEnv = false;
+      currentService = "";
+      serviceIndent = -1;
+      continue;
+    }
+    if (!inServices) continue;
+
+    if (serviceIndent === -1 && trimmed.endsWith(":")) {
+      serviceIndent = indent;
+      currentService = trimmed.slice(0, -1);
+      inEnv = false;
+      continue;
+    }
+    if (indent === serviceIndent && trimmed.endsWith(":")) {
+      currentService = trimmed.slice(0, -1);
+      inEnv = false;
+      continue;
+    }
+    if (trimmed === "environment:") {
+      inEnv = true;
+      envIndent = indent;
+      continue;
+    }
+    if (inEnv && indent <= envIndent) {
+      inEnv = false;
+    }
+    if (!inEnv) continue;
+
+    let k = "";
+    let v = "";
+    if (trimmed.startsWith("- ")) {
+      const pair = trimmed.slice(2).replace(/^["']|["']$/g, "");
+      const eq = pair.indexOf("=");
+      if (eq > 0) {
+        k = pair.slice(0, eq).trim();
+        v = pair.slice(eq + 1).trim();
+      }
+    } else {
+      const colon = trimmed.indexOf(":");
+      if (colon > 0) {
+        k = trimmed.slice(0, colon).trim();
+        v = trimmed.slice(colon + 1).trim().replace(/^["']|["']$/g, "");
+      }
+    }
+    if (k) {
+      entries.push({
+        service: currentService || "service",
+        key: k,
+        value: v,
+        sensitive: SENSITIVE_KEY_RE.test(k) || v === "REDACTED" || v === "••••••••",
+      });
+    }
+  }
+  return entries;
+}
 
 interface ParsedVolumeMount {
   service: string;
@@ -242,6 +330,8 @@ export function ServiceDetailPage() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [revealCredentials, setRevealCredentials] = useState(false);
   const [logContainer, setLogContainer] = useState("");
+  const [envSearch, setEnvSearch] = useState("");
+  const [revealedEnvKeys, setRevealedEnvKeys] = useState<Record<string, boolean>>({});
 
   const serviceQuery = useQuery({
     queryKey: ["service", serviceId],
@@ -263,7 +353,7 @@ export function ServiceDetailPage() {
   const composeQuery = useQuery({
     queryKey: ["service-compose", serviceId],
     queryFn: () => api.get<{ compose: string }>(`/services/${serviceId}/compose`),
-    enabled: (composeOpen || section === "storage") && isAdmin,
+    enabled: (composeOpen || section === "storage" || section === "env") && isAdmin,
   });
 
   const usageQuery = useQuery({
@@ -361,6 +451,22 @@ export function ServiceDetailPage() {
     () => parseComposeVolumes(composeQuery.data?.compose ?? ""),
     [composeQuery.data?.compose],
   );
+
+  const envEntries = useMemo(
+    () => parseComposeEnv(composeQuery.data?.compose ?? ""),
+    [composeQuery.data?.compose],
+  );
+
+  const filteredEnv = useMemo(() => {
+    const q = envSearch.trim().toLowerCase();
+    if (!q) return envEntries;
+    return envEntries.filter(
+      (item) =>
+        item.key.toLowerCase().includes(q) ||
+        item.service.toLowerCase().includes(q) ||
+        item.value.toLowerCase().includes(q),
+    );
+  }, [envEntries, envSearch]);
 
   if (serviceQuery.isLoading || !service) {
     return (
@@ -932,6 +1038,131 @@ export function ServiceDetailPage() {
             </Card>
           )}
 
+
+          {section === "env" && (
+            <Card className="overflow-hidden">
+              <CardHeader className="flex-wrap gap-y-2">
+                <CardTitle>
+                  <span className="inline-flex items-center gap-2">
+                    <Variable className="h-4 w-4 text-muted" />
+                    Environment variables
+                  </span>
+                </CardTitle>
+                <div className="flex items-center gap-2">
+                  <Badge>{filteredEnv.length} vars</Badge>
+                  {isAdmin && (
+                    <Button variant="neutral" size="sm" onClick={() => setComposeOpen(true)}>
+                      <FileCode2 className="h-3.5 w-3.5" />
+                      View Docker Compose
+                    </Button>
+                  )}
+                </div>
+              </CardHeader>
+              <CardContent className="space-y-3 p-4 pb-0">
+                <div className="relative max-w-sm">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
+                  <Input
+                    value={envSearch}
+                    onChange={(event) => setEnvSearch(event.target.value)}
+                    placeholder="Filter by key, service, or value…"
+                    className="pl-8"
+                  />
+                </div>
+              </CardContent>
+              <CardContent className="mt-3 p-0">
+                {!isAdmin ? (
+                  <EmptyState
+                    compact
+                    title="Environment variables are admin-only"
+                    icon={<Variable className="h-4 w-4" />}
+                  />
+                ) : composeQuery.isLoading ? (
+                  <EmptyState
+                    compact
+                    title="Reading compose environment…"
+                    icon={<Variable className="h-4 w-4 animate-pulse" />}
+                  />
+                ) : filteredEnv.length === 0 ? (
+                  <EmptyState
+                    compact
+                    title={envSearch ? "No variables match your search" : "No environment variables found"}
+                    icon={<Variable className="h-4 w-4" />}
+                  />
+                ) : (
+                  <Table
+                    head={
+                      <>
+                        <Th>Service</Th>
+                        <Th>Key</Th>
+                        <Th>Value</Th>
+                        <Th align="right">Actions</Th>
+                      </>
+                    }
+                  >
+                    {filteredEnv.map((entry, idx) => {
+                      const rowId = `${entry.service}:${entry.key}:${idx}`;
+                      const isShown = !entry.sensitive || Boolean(revealedEnvKeys[rowId]);
+                      return (
+                        <Tr key={rowId}>
+                          <Td className="whitespace-nowrap">
+                            <Badge>{entry.service}</Badge>
+                          </Td>
+                          <Td className="font-mono text-[12px] font-medium text-ink whitespace-nowrap">
+                            {entry.key}
+                          </Td>
+                          <Td className="max-w-xs">
+                            <span
+                              className={cn(
+                                "block truncate font-mono text-[11.5px]",
+                                isShown ? "text-muted" : "text-faint tracking-wider",
+                              )}
+                              title={isShown ? entry.value : "Hidden secret"}
+                            >
+                              {isShown ? (entry.value || "—") : "••••••••••••"}
+                            </span>
+                          </Td>
+                          <Td align="right" className="whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1">
+                              {entry.sensitive && (
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-7 w-7"
+                                  title={isShown ? "Hide value" : "Reveal value"}
+                                  onClick={() =>
+                                    setRevealedEnvKeys((prev) => ({
+                                      ...prev,
+                                      [rowId]: !prev[rowId],
+                                    }))
+                                  }
+                                >
+                                  {isShown ? (
+                                    <EyeOff className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <Eye className="h-3.5 w-3.5" />
+                                  )}
+                                </Button>
+                              )}
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7"
+                                title="Copy value"
+                                onClick={() => void copyText(entry.key, entry.value)}
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </Button>
+                            </span>
+                          </Td>
+                        </Tr>
+                      );
+                    })}
+                  </Table>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
           {section === "resources" && (
             <div className="space-y-4">
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -1234,28 +1465,34 @@ export function ServiceDetailPage() {
           {section === "runtimeLogs" && (
             <div className="space-y-3">
               {containers.length > 0 && (
-                <Card>
-                  <CardContent className="flex flex-wrap items-center gap-3 p-3">
-                    <span className="text-[12px] text-muted">Container</span>
-                    <Dropdown
-                      value={logContainer}
-                      onChange={setLogContainer}
-                      ariaLabel="Log container"
-                      align="left"
-                      className="w-full max-w-md"
-                      options={[
-                        {
-                          value: "",
-                          label: `Default (${service.kind === "supabase" ? "envoy" : "api"})`,
-                        },
-                        ...containers.map((container) => ({
+                <div className="space-y-1">
+                  <Label className="text-[11.5px] text-muted">Service</Label>
+                  <Dropdown
+                    value={logContainer}
+                    onChange={setLogContainer}
+                    ariaLabel="Service container"
+                    align="left"
+                    searchable
+                    searchPlaceholder="Search services…"
+                    className="w-full max-w-xs"
+                    options={[
+                      {
+                        value: "",
+                        label: `Default (${service.kind === "supabase" ? "envoy" : "api"})`,
+                        searchText: `default ${service.kind === "supabase" ? "envoy" : "api"}`,
+                        dotClass: running ? "bg-ok" : "bg-faint",
+                      },
+                      ...[...containers]
+                        .sort((a, b) => a.service.localeCompare(b.service))
+                        .map((container) => ({
                           value: container.name,
-                          label: `${container.service} — ${container.name}`,
+                          label: container.service,
+                          searchText: `${container.service} ${container.name} ${container.image}`,
+                          dotClass: container.state === "running" ? "bg-ok" : "bg-faint",
                         })),
-                      ]}
-                    />
-                  </CardContent>
-                </Card>
+                    ]}
+                  />
+                </div>
               )}
               <RuntimeLogs
                 logsPath={`/api/services/${serviceId}/logs`}

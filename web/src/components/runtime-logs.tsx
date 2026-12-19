@@ -7,6 +7,13 @@ import { Dropdown } from "@/components/ui/dropdown";
 import { TableToolbar } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g;
+
+/** Removes terminal ANSI color/formatting codes so logs render cleanly. */
+function stripAnsi(text: string): string {
+  return text.replace(ANSI_ESCAPE_RE, "");
+}
+
 const LOG_TIMESTAMP_PREFIX =
   /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+/;
 
@@ -28,7 +35,8 @@ function formatLogTimestamp(ts: string): string {
 
 /** The line as shown in the viewer/download for the current toggle state. */
 function visibleLogLine(line: string, showTimestamps: boolean): string {
-  const { ts, rest } = splitLogTimestamp(line);
+  const clean = stripAnsi(line);
+  const { ts, rest } = splitLogTimestamp(clean);
   if (!ts) return line;
   return showTimestamps ? `${formatLogTimestamp(ts)} ${rest}` : rest;
 }

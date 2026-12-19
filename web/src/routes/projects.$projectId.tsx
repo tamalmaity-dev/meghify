@@ -1914,7 +1914,7 @@ export function ProjectDetailPage() {
                           onClick={() =>
                             setServiceForm({
                               kind: card.kind,
-                              name: card.kind,
+                              name: `${card.kind}-${randomToken(16)}`,
                               nodeId: "",
                               endpointHost: "",
                               description: "",
