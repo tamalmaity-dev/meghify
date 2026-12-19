@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tamalmaity-dev/meghify/internal/config"
 	"github.com/tamalmaity-dev/meghify/internal/db"
 	"github.com/tamalmaity-dev/meghify/internal/deploy"
 )
@@ -249,10 +250,14 @@ func (s *Server) workloadMetrics(w http.ResponseWriter, r *http.Request, kind, w
 	ranges := map[string]time.Duration{
 		"5m":  5 * time.Minute,
 		"15m": 15 * time.Minute,
+		"30m": 30 * time.Minute,
 		"1h":  time.Hour,
 		"6h":  6 * time.Hour,
+		"12h": 12 * time.Hour,
 		"24h": 24 * time.Hour,
 		"7d":  7 * 24 * time.Hour,
+		"15d": 15 * 24 * time.Hour,
+		"30d": 30 * 24 * time.Hour,
 	}
 	raw := r.URL.Query().Get("range")
 	if raw == "" {
@@ -260,15 +265,22 @@ func (s *Server) workloadMetrics(w http.ResponseWriter, r *http.Request, kind, w
 	}
 	window, ok := ranges[raw]
 	if !ok {
-		writeError(w, http.StatusBadRequest, "range must be one of 5m, 15m, 1h, 6h, 24h, 7d")
+		writeError(w, http.StatusBadRequest, "range must be one of 5m, 15m, 30m, 1h, 6h, 12h, 24h, 7d, 15d, 30d")
 		return
 	}
+	// Aim for ~240 points per chart regardless of range: aggregation happens
+	// in SQL, so a month costs the database one indexed GROUP BY instead of
+	// shipping every 30-second sample to the panel.
 	bucketSeconds := int64(window.Seconds()) / 240
 	if bucketSeconds < 10 {
 		bucketSeconds = 10
 	}
+	dialect := config.DialectSQLite
+	if s.cfg != nil {
+		dialect = s.cfg.Dialect
+	}
 	points, err := s.store.ResourceGuard.ContainerMetricPoints(
-		r.Context(), kind, workloadID, time.Now().UTC().Add(-window), bucketSeconds)
+		r.Context(), kind, workloadID, time.Now().UTC().Add(-window), bucketSeconds, dialect, 500)
 	if err != nil {
 		mapError(w, err)
 		return

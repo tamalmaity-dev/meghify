@@ -311,6 +311,10 @@ func ensureLocalPostgres(ctx context.Context, cfg *config.Config, logger *slog.L
 				{Source: localPostgresVolume, Target: "/var/lib/postgresql/data"},
 			},
 			Networks: []string{localPostgresNetwork},
+			// Postgres is the panel's long-lived control-plane store. The
+			// container restart policy brings it back after a crash or host
+			// reboot even before the panel's own startup recovery runs.
+			RestartPolicy: "unless-stopped",
 			HealthCheck: &docker.HealthConfig{
 				Test:        []string{"CMD-SHELL", "pg_isready -U " + localPostgresUser + " -d " + localPostgresDB},
 				Interval:    5 * time.Second,

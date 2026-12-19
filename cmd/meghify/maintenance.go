@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -41,42 +42,82 @@ func valueOr(value, fallback string) string {
 // Hardware facts prefer the engine's report (the engine sees the real host,
 // while /proc and /etc/os-release are namespaced into the panel container);
 // the host sample is the fallback when no engine answers.
+// localFactsTTL bounds how often the engine is asked for its hardware facts.
+// OS, kernel, CPU count and memory do not change between 15-second samples;
+// calling `docker info` and rewriting the nodes row on every tick was pure
+// overhead, especially on small hosts.
+const localFactsTTL = 5 * time.Minute
+
+type localNodeFacts struct {
+	osName, kernel, arch, dockerVersion string
+	cpus                                int
+	memory                              int64
+}
+
+var (
+	localFactsMu    sync.Mutex
+	localFactsCache = map[*docker.Client]time.Time{}
+)
+
 func collectMetrics(ctx context.Context, store *db.Store, client *docker.Client) error {
 	sample, ok := hostSampleNow()
 	if !ok {
 		return nil
 	}
 
-	// Metric rows are foreign-keyed to nodes, so the local row must exist
-	// before the first sample on a fresh install.
-	if err := store.Nodes.EnsureLocalNode(ctx); err != nil {
-		return err
-	}
-
-	osName, kernel, arch := sample.OS, sample.Kernel, sample.Arch
-	cpus, memory := sample.CPUs, sample.MemTotal
-	dockerVersion := ""
+	// Hardware facts prefer the engine's report (the engine sees the real
+	// host, while /proc and /etc/os-release are namespaced into the panel
+	// container); the host sample is the fallback when no engine answers.
 	if client != nil {
-		if info, err := client.Info(ctx); err == nil {
-			osName = valueOr(info.OperatingSystem, osName)
-			kernel = valueOr(info.KernelVersion, kernel)
-			arch = valueOr(info.Architecture, arch)
-			if info.NCPU > 0 {
-				cpus = info.NCPU
+		localFactsMu.Lock()
+		checkedAt, cached := localFactsCache[client]
+		localFactsMu.Unlock()
+		if !cached || time.Since(checkedAt) >= localFactsTTL {
+			facts := localNodeFacts{
+				osName: sample.OS, kernel: sample.Kernel, arch: sample.Arch,
+				cpus: sample.CPUs, memory: sample.MemTotal,
 			}
-			if info.MemTotal > 0 {
-				memory = info.MemTotal
+			if info, err := client.Info(ctx); err == nil {
+				facts.osName = valueOr(info.OperatingSystem, facts.osName)
+				facts.kernel = valueOr(info.KernelVersion, facts.kernel)
+				facts.arch = valueOr(info.Architecture, facts.arch)
+				if info.NCPU > 0 {
+					facts.cpus = info.NCPU
+				}
+				if info.MemTotal > 0 {
+					facts.memory = info.MemTotal
+				}
+				facts.dockerVersion = info.ServerVersion
 			}
-			dockerVersion = info.ServerVersion
+			// Metric rows are foreign-keyed to nodes, so the local row must
+			// exist before the first sample on a fresh install.
+			if err := store.Nodes.EnsureLocalNode(ctx); err != nil {
+				return err
+			}
+			var bootTime *time.Time
+			if !sample.BootTime.IsZero() {
+				bootTime = &sample.BootTime
+			}
+			if err := store.Nodes.UpdateLocalNodeFacts(ctx, facts.osName, facts.kernel, facts.arch,
+				facts.dockerVersion, facts.cpus, facts.memory, bootTime); err != nil {
+				return err
+			}
+			localFactsMu.Lock()
+			localFactsCache[client] = time.Now()
+			localFactsMu.Unlock()
 		}
-	}
-
-	var bootTime *time.Time
-	if !sample.BootTime.IsZero() {
-		bootTime = &sample.BootTime
-	}
-	if err := store.Nodes.UpdateLocalNodeFacts(ctx, osName, kernel, arch, dockerVersion, cpus, memory, bootTime); err != nil {
-		return err
+	} else {
+		if err := store.Nodes.EnsureLocalNode(ctx); err != nil {
+			return err
+		}
+		var bootTime *time.Time
+		if !sample.BootTime.IsZero() {
+			bootTime = &sample.BootTime
+		}
+		if err := store.Nodes.UpdateLocalNodeFacts(ctx, sample.OS, sample.Kernel, sample.Arch,
+			"", sample.CPUs, sample.MemTotal, bootTime); err != nil {
+			return err
+		}
 	}
 
 	return store.Nodes.InsertMetric(ctx, &db.NodeMetrics{

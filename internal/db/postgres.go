@@ -106,21 +106,33 @@ func (c *rebindConn) CheckNamedValue(nv *driver.NamedValue) error {
 // postgresDSN selects pgx's simple query protocol, which executes the
 // multi-statement migration files in one Exec and works behind PgBouncer in
 // transaction mode. The control plane is low-QPS, so the small latency tradeoff
-// is irrelevant next to having one predictable execution model.
+// is irrelevant next to having one predictable execution model. It also tags
+// the connection with an application_name so operators can spot the panel's
+// sessions in pg_stat_activity.
 func postgresDSN(dsn string) string {
 	dsn = strings.TrimSpace(dsn)
-	if dsn == "" || strings.Contains(dsn, "default_query_exec_mode=") {
+	if dsn == "" {
 		return dsn
 	}
 	lower := strings.ToLower(dsn)
-	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
-		sep := "?"
-		if strings.Contains(dsn, "?") {
-			sep = "&"
+	isURL := strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://")
+	appendParam := func(key, value string) {
+		if strings.Contains(strings.ToLower(dsn), key+"=") {
+			return
 		}
-		return dsn + sep + "default_query_exec_mode=simple_protocol"
+		if isURL {
+			sep := "?"
+			if strings.Contains(dsn, "?") {
+				sep = "&"
+			}
+			dsn += sep + key + "=" + value
+		} else {
+			dsn += " " + key + "=" + value
+		}
 	}
-	return dsn + " default_query_exec_mode=simple_protocol"
+	appendParam("default_query_exec_mode", "simple_protocol")
+	appendParam("application_name", "meghify")
+	return dsn
 }
 
 // rebindPostgres converts `?` placeholders to `$1`, `$2`, ... while leaving

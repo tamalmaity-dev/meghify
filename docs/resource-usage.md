@@ -183,6 +183,21 @@ options and run history — the scheduler checks the saved settings every
 minute and enqueues a durable cleanup job when due; the hourly GC's
 baseline retention always applies underneath it.
 
+Keeping these pages open is cheap by design:
+
+- The Docker disk breakdown is **stale-while-revalidate**: the page gets the
+  last measurement immediately and `docker system df` runs in the background
+  at most once every 15 minutes (only the explicit Refresh button waits).
+- The per-container table reuses the resource guard's latest ~10s sample
+  (up to a minute old) instead of re-reading every container's cgroup stats
+  for each open tab.
+- Long chart ranges are aggregated in SQL into ~240 buckets per range (a
+  30-day query returns a few hundred rows, not every sample), and container
+  metric charts persist one sample every 30s instead of every guard tick.
+- The dashboard and Resources page share one cached Docker-usage query and
+  one node-metrics query per range, and polling intervals scale with the
+  selected range.
+
 Sandbox CPU/RAM/cache-ceiling overrides live under **Servers → Build
 sandbox**: detected node facts (cores, RAM, disk), the auto values for this
 node, your editable overrides (empty = auto), the effective limits, and
@@ -208,9 +223,10 @@ its cache volume kept.
 ## Per-workload metrics & limits
 
 Every application and database page carries the same two cards: **Metrics**
-(CPU/memory history charts with time-range selection and live refresh,
-built from the resource guard's ~10s samples — the same data behind the
-guard itself) and **Resource limits** (the full Docker constraint set:
+(CPU/memory history charts with the same 5m–30d range list as the Resources
+page, built from the resource guard's ~10s samples — captured every pass and
+persisted every 30s — with SQL-side bucket aggregation for long ranges) and
+**Resource limits** (the full Docker constraint set:
 CPU limit, CPU weight/shares, CPU set, memory limit, memory reservation,
 memory + swap limit, swappiness — each field explains itself via tooltip
 and links Docker's own constraint docs).

@@ -59,10 +59,11 @@ type Server struct {
 	// record in the engine; on a small VPS that is a visible CPU spike. The
 	// dashboard keeps the answer for a few minutes and the manual refresh
 	// bypasses the cache.
-	dockerUsageMu     sync.Mutex
-	dockerUsageLoadMu sync.Mutex
-	dockerUsage       *dockerDiskUsagePayload
-	dockerUsageAt     time.Time
+	dockerUsageMu         sync.Mutex
+	dockerUsageLoadMu     sync.Mutex
+	dockerUsage           *dockerDiskUsagePayload
+	dockerUsageAt         time.Time
+	dockerUsageRefreshing bool
 
 	// panelBackupMu serialises control-plane backups: one dump at a time, and
 	// the helper container has a single fixed name. The attempt timestamp

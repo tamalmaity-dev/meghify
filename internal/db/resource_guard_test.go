@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tamalmaity-dev/meghify/internal/config"
 	"github.com/tamalmaity-dev/meghify/internal/db"
 )
 
@@ -124,7 +125,7 @@ func TestContainerMetricsRoundTripBucketsAndPrune(t *testing.T) {
 		t.Fatalf("insert: %v", err)
 	}
 
-	points, err := store.ResourceGuard.ContainerMetricPoints(ctx, db.GuardWorkloadApplication, "app-1", base, 20)
+	points, err := store.ResourceGuard.ContainerMetricPoints(ctx, db.GuardWorkloadApplication, "app-1", base, 20, config.DialectSQLite, 100)
 	if err != nil {
 		t.Fatalf("points: %v", err)
 	}
@@ -228,5 +229,54 @@ func TestApplicationResourceGuardDefaultsAndRoundTrip(t *testing.T) {
 		reloaded.ResourceGuardMemoryAction != db.GuardActionNotify ||
 		reloaded.ResourceGuardCPUPercent != 80 || reloaded.ResourceGuardMemoryPercent != 70 {
 		t.Fatalf("guard override round trip mismatch: %+v", reloaded)
+	}
+}
+
+// Container metrics now aggregate in SQL; the SQLite path uses strftime on
+// RFC3339Nano text, so fractional seconds must not break the bucket key.
+func TestContainerMetricPointsBucketedSQLite(t *testing.T) {
+	store := openStore(t)
+	ctx := context.Background()
+
+	// Anchor on a minute boundary, with a sub-second fraction like real rows.
+	minute := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC).Unix()
+	base := time.Unix(minute, 500_000_000).UTC()
+	var rows []*db.ContainerMetric
+	for i := 0; i < 4; i++ {
+		rows = append(rows, &db.ContainerMetric{
+			ID:           db.NewID(),
+			WorkloadKind: db.GuardWorkloadApplication,
+			WorkloadID:   "app-1",
+			CPUPercent:   float64(i * 10),
+			MemoryBytes:  int64(100 + i*10),
+			RecordedAt:   base.Add(time.Duration(i) * 15 * time.Second),
+		})
+	}
+	if err := store.ResourceGuard.InsertContainerMetrics(ctx, rows); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	points, err := store.ResourceGuard.ContainerMetricPoints(
+		ctx, db.GuardWorkloadApplication, "app-1", base.Add(-time.Second), 30, config.DialectSQLite, 10)
+	if err != nil {
+		t.Fatalf("points: %v", err)
+	}
+	if len(points) != 2 {
+		t.Fatalf("points = %d, want 2 (buckets must not collapse on fractional seconds)", len(points))
+	}
+	if points[0].CPUPercent != 5 || points[0].MemoryBytes != 105 {
+		t.Fatalf("first bucket = %+v, want averages 5 / 105", points[0])
+	}
+	if points[1].CPUPercent != 25 || points[1].MemoryBytes != 125 {
+		t.Fatalf("second bucket = %+v, want averages 25 / 125", points[1])
+	}
+
+	limited, err := store.ResourceGuard.ContainerMetricPoints(
+		ctx, db.GuardWorkloadApplication, "app-1", base.Add(-time.Second), 30, config.DialectSQLite, 1)
+	if err != nil {
+		t.Fatalf("limited points: %v", err)
+	}
+	if len(limited) != 1 {
+		t.Fatalf("limited points = %d, want 1", len(limited))
 	}
 }

@@ -121,6 +121,12 @@ type Guard struct {
 	apps      map[string]*appState // keyed by workload kind/id/container
 	cooldowns map[string]*actionTimes
 	nodes     map[string]*nodeState
+
+	// lastMetricAt throttles persisting history rows. The guard samples every
+	// 10s for enforcement, but charts only need a 30s cadence; cutting the
+	// inserts by two thirds keeps the metrics tables (and the database behind
+	// them) small with no visible loss on any chart range.
+	lastMetricAt time.Time
 }
 
 type actionTimes struct {
@@ -619,9 +625,17 @@ func siblingsOf(stack []*docker.ContainerInfo, self *docker.ContainerInfo) []*do
 	return out
 }
 
+// containerMetricInterval is how often the guard persists chart samples.
+// Enforcement still observes every 10s pass; only the history rows are
+// thinned out.
+const containerMetricInterval = 30 * time.Second
+
 // recordMetrics persists this pass's samples for the per-container
 // Metrics charts. Best-effort: a failed insert must never break guarding.
 func (g *Guard) recordMetrics(ctx context.Context, targets []*target, now time.Time) {
+	if len(targets) > 0 && !g.lastMetricAt.IsZero() && now.Sub(g.lastMetricAt) < containerMetricInterval {
+		return
+	}
 	rows := make([]*db.ContainerMetric, 0, len(targets))
 	for _, t := range targets {
 		if t.err != nil || t.usage == nil {
@@ -642,6 +656,10 @@ func (g *Guard) recordMetrics(ctx context.Context, targets []*target, now time.T
 	}
 	if err := g.store.ResourceGuard.InsertContainerMetrics(ctx, rows); err != nil {
 		g.logger.Debug("resource guard: could not persist container metrics", "error", err)
+		return
+	}
+	if len(rows) > 0 {
+		g.lastMetricAt = now
 	}
 }
 

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/tamalmaity-dev/meghify/internal/config"
 )
 
 // Resource guard action, metric and event-state values shared by the
@@ -360,61 +362,46 @@ func (r *ResourceGuardRepo) InsertContainerMetrics(ctx context.Context, rows []*
 }
 
 // ContainerMetricPoints returns bucket-averaged samples for one workload
-// since the given time, oldest first. Bucketing happens in Go so the query
-// stays dialect-portable; callers pick a bucket sized to the range.
-func (r *ResourceGuardRepo) ContainerMetricPoints(ctx context.Context, kind, workloadID string, since time.Time, bucketSeconds int64) ([]*ContainerMetricPoint, error) {
+// since the given time, oldest first. Aggregation happens in SQL with a
+// dialect-specific epoch expression (the same shape node metrics use), so a
+// 30-day range over millions of rows still returns only ~240 points instead
+// of streaming every sample into Go. The database groups by epoch seconds, so
+// sub-second precision in RFC3339Nano timestamps is truncated there.
+func (r *ResourceGuardRepo) ContainerMetricPoints(ctx context.Context, kind, workloadID string, since time.Time, bucketSeconds int64, dialect config.Dialect, limit int) ([]*ContainerMetricPoint, error) {
 	if bucketSeconds <= 0 {
 		bucketSeconds = 10
 	}
+	if limit <= 0 {
+		limit = 500
+	}
+	bucketExpr := "CAST(strftime('%s', recorded_at) AS INTEGER) / ?"
+	if dialect == config.DialectPostgres {
+		bucketExpr = "floor(extract(epoch FROM recorded_at) / ?)"
+	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT cpu_percent, memory_bytes, recorded_at FROM container_metrics
+		`SELECT MIN(recorded_at), AVG(cpu_percent), CAST(AVG(memory_bytes) AS BIGINT)
+		   FROM container_metrics
 		  WHERE workload_kind = ? AND workload_id = ? AND recorded_at >= ?
-		  ORDER BY recorded_at ASC`, kind, workloadID, Text(since))
+		  GROUP BY `+bucketExpr+`
+		  ORDER BY 1
+		  LIMIT ?`, kind, workloadID, Text(since), bucketSeconds, limit)
 	if err != nil {
 		return nil, fmt.Errorf("query container metrics: %w", err)
 	}
 	defer rows.Close()
 
-	type bucket struct {
-		start  time.Time
-		cpuSum float64
-		memSum int64
-		count  int64
-	}
-	var buckets []*bucket
-	byIndex := map[int64]*bucket{}
+	out := make([]*ContainerMetricPoint, 0, 64)
 	for rows.Next() {
-		var cpu float64
-		var mem int64
+		var point ContainerMetricPoint
 		var recorded string
-		if err := rows.Scan(&cpu, &mem, &recorded); err != nil {
+		if err := rows.Scan(&recorded, &point.CPUPercent, &point.MemoryBytes); err != nil {
 			return nil, err
 		}
-		at := Parse(recorded)
-		index := at.Unix() / bucketSeconds
-		b, ok := byIndex[index]
-		if !ok {
-			b = &bucket{start: time.Unix(index*bucketSeconds, 0).UTC()}
-			byIndex[index] = b
-			buckets = append(buckets, b)
-		}
-		b.cpuSum += cpu
-		b.memSum += mem
-		b.count++
+		point.At = Parse(recorded)
+		out = append(out, &point)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
-	}
-	out := make([]*ContainerMetricPoint, 0, len(buckets))
-	for _, b := range buckets {
-		if b.count == 0 {
-			continue
-		}
-		out = append(out, &ContainerMetricPoint{
-			At:          b.start,
-			CPUPercent:  b.cpuSum / float64(b.count),
-			MemoryBytes: b.memSum / b.count,
-		})
 	}
 	return out, nil
 }

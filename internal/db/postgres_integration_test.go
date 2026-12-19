@@ -58,6 +58,29 @@ func TestPostgresMigrationsAndRepos(t *testing.T) {
 		t.Fatalf("bucketed metrics = %+v", buckets)
 	}
 
+	// Container metric charts use the same epoch-bucket aggregation on
+	// Postgres, including the numeric AVG cast back to BIGINT memory bytes.
+	containerBase := time.Now().UTC().Truncate(time.Minute)
+	var metricRows []*ContainerMetric
+	for i, cpu := range []float64{12.5, 22.5} {
+		metricRows = append(metricRows, &ContainerMetric{
+			ID: NewID(), WorkloadKind: GuardWorkloadApplication, WorkloadID: "pg-app",
+			CPUPercent: cpu, MemoryBytes: int64(100 + i*100),
+			RecordedAt: containerBase.Add(time.Duration(i) * 15 * time.Second),
+		})
+	}
+	if err := store.ResourceGuard.InsertContainerMetrics(ctx, metricRows); err != nil {
+		t.Fatalf("insert container metrics: %v", err)
+	}
+	metricPoints, err := store.ResourceGuard.ContainerMetricPoints(ctx,
+		GuardWorkloadApplication, "pg-app", containerBase.Add(-time.Second), 30, config.DialectPostgres, 10)
+	if err != nil {
+		t.Fatalf("container metric points: %v", err)
+	}
+	if len(metricPoints) != 1 || metricPoints[0].CPUPercent != 17.5 || metricPoints[0].MemoryBytes != 150 {
+		t.Fatalf("container metric points = %+v", metricPoints)
+	}
+
 	user := &User{ID: NewID(), Email: "pg@example.com", PasswordHash: "hash", Name: "PG", Role: "admin"}
 	if err := store.Users.CreateUser(ctx, user); err != nil {
 		t.Fatalf("create user: %v", err)

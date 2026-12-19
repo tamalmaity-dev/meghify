@@ -104,6 +104,10 @@ func open(dialect config.Dialect, dsn string) (*sql.DB, error) {
 	if dialect == config.DialectPostgres {
 		handle.SetMaxOpenConns(16)
 		handle.SetMaxIdleConns(8)
+		// Idle Postgres connections are cheap to keep, but not forever: the
+		// server (or a pooler) may close them and the lifetime below recycles
+		// connections on its own schedule.
+		handle.SetConnMaxIdleTime(10 * time.Minute)
 	} else {
 		handle.SetMaxOpenConns(8)
 		handle.SetMaxIdleConns(4)

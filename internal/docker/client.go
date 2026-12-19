@@ -47,22 +47,42 @@ type Client struct {
 	// collects each container's cgroup stats twice for no new information.
 	usageMu    sync.Mutex
 	usageCache map[string]cachedContainerUsage
+
+	// infoCache keeps the engine's hardware facts for a short while. `docker
+	// info` walks the daemon's full state; metrics collection, the Resources
+	// page and sandbox sizing all read the same few fields.
+	infoMu sync.Mutex
+	info   *system.Info
+	infoAt time.Time
 }
 
+// infoCacheTTL is long enough to spare repeated `docker info` calls from
+// pages and metrics ticks, short enough to pick up engine upgrades promptly.
+const infoCacheTTL = 2 * time.Minute
+
 // containerStatsTTL is shorter than the guard's 10s pass, so the guard always
-// sees a fresh sample while the page usually reuses the guard's.
+// sees a fresh sample.
 const containerStatsTTL = 8 * time.Second
+
+// containerStatsRetention keeps a sampled reading available a little longer
+// for the Resources page: the guard samples every 10s, so a 30-60s-old reading
+// is still a far better answer than asking the engine for the same cgroup
+// counters again just because a browser opened a page.
+const containerStatsRetention = 60 * time.Second
 
 type cachedContainerUsage struct {
 	at    time.Time
 	usage *ContainerUsage
 }
 
-func (c *Client) cachedUsage(id string, now time.Time) (*ContainerUsage, bool) {
+func (c *Client) cachedUsage(id string, now time.Time, maxAge time.Duration) (*ContainerUsage, bool) {
+	if maxAge <= 0 {
+		maxAge = containerStatsTTL
+	}
 	c.usageMu.Lock()
 	defer c.usageMu.Unlock()
 	entry, ok := c.usageCache[id]
-	if !ok || now.Sub(entry.at) >= containerStatsTTL {
+	if !ok || now.Sub(entry.at) >= maxAge {
 		return nil, false
 	}
 	// Callers only read the sample; hand out a copy so a future mutation
@@ -78,7 +98,7 @@ func (c *Client) storeUsage(id string, usage *ContainerUsage, now time.Time) {
 		c.usageCache = make(map[string]cachedContainerUsage)
 	}
 	for key, entry := range c.usageCache {
-		if now.Sub(entry.at) >= containerStatsTTL {
+		if now.Sub(entry.at) >= containerStatsRetention {
 			delete(c.usageCache, key)
 		}
 	}
@@ -166,14 +186,28 @@ func (c *Client) Ping(ctx context.Context) error {
 	return err
 }
 
-// Info returns engine information used to populate the node record.
+// Info returns engine information used to populate the node record. The
+// answer is cached briefly because callers on hot paths (metrics collection,
+// the Resources limits card, sandbox sizing) only need the same stable facts.
 func (c *Client) Info(ctx context.Context) (system.Info, error) {
+	c.infoMu.Lock()
+	if c.info != nil && time.Since(c.infoAt) < infoCacheTTL {
+		info := *c.info
+		c.infoMu.Unlock()
+		return info, nil
+	}
+	c.infoMu.Unlock()
+
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	info, err := c.cli.Info(ctx)
 	if err != nil {
 		return system.Info{}, fmt.Errorf("docker info: %w", err)
 	}
+	c.infoMu.Lock()
+	c.info = &info
+	c.infoAt = time.Now()
+	c.infoMu.Unlock()
 	return info, nil
 }
 
@@ -449,7 +483,16 @@ func (c *Client) RestartContainer(ctx context.Context, id string, timeout time.D
 // counters with a second internal sample, so the returned percentage is usable
 // without keeping a stream open for every application container.
 func (c *Client) ContainerUsage(ctx context.Context, id string) (*ContainerUsage, error) {
-	if usage, ok := c.cachedUsage(id, time.Now()); ok {
+	return c.ContainerUsageWithin(ctx, id, containerStatsTTL)
+}
+
+// ContainerUsageWithin serves a cached sample no older than maxAge and only
+// queries the engine otherwise. The resource guard keeps maxAge at the small
+// default so its enforcement windows stay fresh; the Resources page passes a
+// wider window to reuse the guard's latest reading instead of duplicating the
+// cgroup collection for every open tab.
+func (c *Client) ContainerUsageWithin(ctx context.Context, id string, maxAge time.Duration) (*ContainerUsage, error) {
+	if usage, ok := c.cachedUsage(id, time.Now(), maxAge); ok {
 		return usage, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

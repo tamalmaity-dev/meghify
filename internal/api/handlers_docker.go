@@ -1,17 +1,15 @@
 package api
 
-// Docker storage: a breakdown of what the engine keeps (the dashboard's
-// "Docker disk usage" card) and a manual cleanup that reclaims the same
-// categories the hourly GC pass targets.
+// Docker cleanup and inventory: the manual/scheduled cleanup settings,
+// image inventory and removal, and build-sandbox limit endpoints. Live disk
+// usage and per-container measurements live in handlers_docker_usage.go.
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/robfig/cron/v3"
@@ -54,106 +52,6 @@ func dockerIsSystemImage(tags []string, systemRefs map[string]bool) bool {
 		}
 	}
 	return false
-}
-
-const (
-	// Docker's /system/df call walks image layers, volumes and build cache.
-	// On a small VPS this can consume a visible slice of a CPU core, so the
-	// dashboard reuses one measurement instead of rescanning on every open.
-	dockerUsageCacheTTL = 15 * time.Minute
-	dockerUsageTimeout  = 2 * time.Minute
-)
-
-type dockerDiskUsagePayload struct {
-	Engine    docker.DiskUsageReport `json:"engine"`
-	Top       []docker.UsageItem     `json:"top"`
-	Sandbox   *deploy.SandboxUsage   `json:"sandbox,omitempty"`
-	SampledAt time.Time              `json:"sampledAt"`
-}
-
-// dockerDiskUsage answers the dashboard's Docker disk usage card. Normal
-// requests can be served from a recent measurement; ?fresh=1 is used by the
-// explicit Refresh button and always blocks for a new scan.
-func (s *Server) dockerDiskUsage(w http.ResponseWriter, r *http.Request) {
-	if s.docker == nil {
-		writeError(w, http.StatusServiceUnavailable, "the Docker engine is unavailable")
-		return
-	}
-
-	force := r.URL.Query().Get("fresh") == "1"
-	if !force {
-		s.dockerUsageMu.Lock()
-		cached, sampledAt := s.dockerUsage, s.dockerUsageAt
-		s.dockerUsageMu.Unlock()
-		if cached != nil && dockerUsageCacheFresh(sampledAt, time.Now()) {
-			writeJSON(w, http.StatusOK, cached)
-			return
-		}
-	}
-
-	payload, err := s.loadDockerUsage(r.Context())
-	if err != nil {
-		mapError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, payload)
-}
-
-func dockerUsageCacheFresh(sampledAt, now time.Time) bool {
-	return !sampledAt.IsZero() && now.Sub(sampledAt) < dockerUsageCacheTTL
-}
-
-// loadDockerUsage serialises expensive scans. Two browser tabs opening the
-// dashboard at once must not both walk the engine's stores.
-func (s *Server) loadDockerUsage(ctx context.Context) (*dockerDiskUsagePayload, error) {
-	started := time.Now()
-	s.dockerUsageLoadMu.Lock()
-	defer s.dockerUsageLoadMu.Unlock()
-
-	s.dockerUsageMu.Lock()
-	if cached := s.dockerUsage; cached != nil && !s.dockerUsageAt.Before(started) {
-		s.dockerUsageMu.Unlock()
-		return cached, nil
-	}
-	s.dockerUsageMu.Unlock()
-
-	payload, err := s.collectDockerUsage(ctx)
-	if err != nil {
-		return nil, err
-	}
-	s.dockerUsageMu.Lock()
-	s.dockerUsage = payload
-	s.dockerUsageAt = payload.SampledAt
-	s.dockerUsageMu.Unlock()
-	return payload, nil
-}
-
-func (s *Server) collectDockerUsage(ctx context.Context) (*dockerDiskUsagePayload, error) {
-	ctx, cancel := context.WithTimeout(ctx, dockerUsageTimeout)
-	defer cancel()
-
-	engine, top, err := s.docker.DiskUsageDetail(ctx)
-	if err != nil {
-		return nil, err
-	}
-	payload := &dockerDiskUsagePayload{
-		Engine:    engine,
-		Top:       top,
-		SampledAt: time.Now().UTC(),
-	}
-	// The sandbox decomposition is best-effort: a stopped or missing sandbox
-	// simply renders without its row.
-	if usage, ok, err := deploy.SandboxDiskUsage(ctx, s.docker); err == nil && ok {
-		payload.Sandbox = &usage
-	}
-	return payload, nil
-}
-
-func (s *Server) clearDockerUsageCache() {
-	s.dockerUsageMu.Lock()
-	s.dockerUsage = nil
-	s.dockerUsageAt = time.Time{}
-	s.dockerUsageMu.Unlock()
 }
 
 // dockerCleanupSettings returns the server-scoped Docker cleanup schedule.
@@ -270,64 +168,6 @@ func (s *Server) dockerCleanup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
-}
-
-// dockerContainerUsageRow is one row of the Resources page's live
-// per-container table.
-type dockerContainerUsageRow struct {
-	ID               string  `json:"id"`
-	Name             string  `json:"name"`
-	Image            string  `json:"image"`
-	State            string  `json:"state"`
-	CPUPercent       float64 `json:"cpuPercent"`
-	MemoryBytes      int64   `json:"memoryBytes"`
-	MemoryLimitBytes int64   `json:"memoryLimitBytes"`
-}
-
-// dockerContainerUsage samples every running container on this engine
-// once (the daemon's one-shot stats priming makes the CPU figure usable)
-// and returns them heaviest-first. Containers that exit between listing
-// and sampling are skipped.
-func (s *Server) dockerContainerUsage(w http.ResponseWriter, r *http.Request) {
-	if s.docker == nil {
-		writeError(w, http.StatusServiceUnavailable, "the Docker engine is unavailable")
-		return
-	}
-	ctx := r.Context()
-	containers, err := s.docker.ListAllContainers(ctx)
-	if err != nil {
-		mapError(w, err)
-		return
-	}
-	rows := make([]dockerContainerUsageRow, 0, len(containers))
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, 8)
-	for _, c := range containers {
-		if c.State != "running" {
-			continue
-		}
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(c *docker.ContainerInfo) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			usage, err := s.docker.ContainerUsage(ctx, c.ID)
-			if err != nil {
-				return
-			}
-			mu.Lock()
-			rows = append(rows, dockerContainerUsageRow{
-				ID: c.ID, Name: c.Name, Image: c.Image, State: c.State,
-				CPUPercent: usage.CPUPercent, MemoryBytes: usage.MemoryBytes,
-				MemoryLimitBytes: usage.MemoryLimit,
-			})
-			mu.Unlock()
-		}(c)
-	}
-	wg.Wait()
-	sort.Slice(rows, func(i, j int) bool { return rows[i].MemoryBytes > rows[j].MemoryBytes })
-	writeJSON(w, http.StatusOK, rows)
 }
 
 // dockerLimitsPayload is the Resources page's optimization snapshot: the

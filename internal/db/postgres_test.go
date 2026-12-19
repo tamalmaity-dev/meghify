@@ -74,10 +74,26 @@ func TestPostgresDSNAddsSimpleProtocol(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"url", "postgres://user:pass@db:5432/meghify", "postgres://user:pass@db:5432/meghify?default_query_exec_mode=simple_protocol"},
-		{"url with query", "postgres://user:pass@db:5432/meghify?sslmode=require", "postgres://user:pass@db:5432/meghify?sslmode=require&default_query_exec_mode=simple_protocol"},
-		{"keyword form", "host=db user=meghify dbname=meghify", "host=db user=meghify dbname=meghify default_query_exec_mode=simple_protocol"},
-		{"already set", "postgres://db/meghify?default_query_exec_mode=exec", "postgres://db/meghify?default_query_exec_mode=exec"},
+		{
+			"url",
+			"postgres://user:pass@db:5432/meghify",
+			"postgres://user:pass@db:5432/meghify?default_query_exec_mode=simple_protocol&application_name=meghify",
+		},
+		{
+			"url with query",
+			"postgres://user:pass@db:5432/meghify?sslmode=require",
+			"postgres://user:pass@db:5432/meghify?sslmode=require&default_query_exec_mode=simple_protocol&application_name=meghify",
+		},
+		{
+			"keyword form",
+			"host=db user=meghify dbname=meghify",
+			"host=db user=meghify dbname=meghify default_query_exec_mode=simple_protocol application_name=meghify",
+		},
+		{
+			"already set",
+			"postgres://db/meghify?default_query_exec_mode=exec",
+			"postgres://db/meghify?default_query_exec_mode=exec&application_name=meghify",
+		},
 		{"empty", "", ""},
 	}
 	for _, tc := range cases {
