@@ -35,7 +35,7 @@ import { ProjectResources } from "@/components/project-resources";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
-import { Modal, ConfirmDialog } from "@/components/ui/modal";
+import { DestructiveDeleteDialog, Modal } from "@/components/ui/modal";
 import { Dropdown } from "@/components/ui/dropdown";
 import {
   getProjectColorKey,
@@ -2410,23 +2410,17 @@ export function ProjectDetailPage() {
         </div>
       </Modal>
 
-      <ConfirmDialog
+      <DestructiveDeleteDialog
         open={deleteOpen}
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => deleteProject.mutate()}
-        title="Delete project"
-        description={
-          hasProjectResources
-            ? "You must delete all resources inside this project before the project itself can be deleted."
-            : "This permanently deletes the empty project. This cannot be undone."
-        }
-        confirmLabel={deleteProject.isPending ? "Deleting…" : "Delete project"}
-        requireText={hasProjectResources ? undefined : (project.data?.name ?? "")}
-        requirePassword={!hasProjectResources}
+        title="Confirm Project Deletion?"
+        resourceName={project.data?.name ?? ""}
+        resourceLabel="Project Name"
+        baseAction="This will permanently delete the selected project and its environments."
         loading={deleteProject.isPending}
         confirmDisabled={hasProjectResources}
-      >
-        {hasProjectResources && (
+        blockedContent={
           <div className="rounded-xl border border-warn/30 bg-warn/10 px-3.5 py-2.5 text-[12px] leading-relaxed text-warn">
             <p className="font-medium">Remove these resources first:</p>
             <ul className="mt-1 list-inside list-disc space-y-0.5 text-[11.5px]">
@@ -2444,8 +2438,8 @@ export function ProjectDetailPage() {
               )}
             </ul>
           </div>
-        )}
-      </ConfirmDialog>
+        }
+      />
 
       <GitHubAppDialog open={newAppOpen} onClose={() => setNewAppOpen(false)} />
     </>

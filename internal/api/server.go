@@ -161,7 +161,7 @@ func (s *Server) Router() http.Handler {
 		r.Get("/me", s.me)
 		r.Put("/me", s.updateProfile)
 		r.Put("/me/password", s.changePassword)
-		r.Post("/auth/verify-password", s.verifyPassword)
+		r.Post("/me/verify-password", s.verifyPassword)
 		r.Get("/me/totp", s.totpEnroll)
 		r.Post("/me/totp", s.totpConfirm)
 		r.Delete("/me/totp", s.totpDisable)

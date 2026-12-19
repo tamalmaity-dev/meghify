@@ -16,7 +16,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { EmptyState } from "@/components/ui/badge";
-import { ConfirmDialog, Modal } from "@/components/ui/modal";
+import { DestructiveDeleteDialog, Modal } from "@/components/ui/modal";
 import { cn } from "@/lib/utils";
 import type { Project } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
@@ -334,15 +334,14 @@ export function ProjectsPage() {
         </div>
       </Modal>
 
-      <ConfirmDialog
+      <DestructiveDeleteDialog
         open={deleteTarget !== null}
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => deleteTarget && remove.mutate(deleteTarget.id)}
-        title="Delete project"
-        description="Delete all applications, databases, S3 storages, and services inside this project before deleting the project itself."
-        confirmLabel={remove.isPending ? "Deleting…" : "Delete project"}
-        requireText={deleteTarget?.name ?? ""}
-        requirePassword
+        title="Confirm Project Deletion?"
+        resourceName={deleteTarget?.name ?? ""}
+        resourceLabel="Project Name"
+        baseAction="This will permanently delete the selected project (all resources inside must be removed first)."
         loading={remove.isPending}
       />
     </>

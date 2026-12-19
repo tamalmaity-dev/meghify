@@ -1,5 +1,6 @@
 import * as React from "react";
-import { AlertTriangle, Eye, EyeOff, Lock, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, Check, Copy, Eye, EyeOff, Lock, X } from "lucide-react";
+import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { Button } from "./button";
 import { Input, Label } from "./input";
@@ -187,7 +188,7 @@ export function ConfirmDialog({
       setPasswordError("");
       setVerifying(true);
       try {
-        await api.post("/auth/verify-password", { password });
+        await api.post("/me/verify-password", { password });
       } catch (err) {
         setPasswordError(err instanceof Error ? err.message : "Incorrect password");
         return;
@@ -280,6 +281,324 @@ export function ConfirmDialog({
           </div>
         )}
       </div>
+    </Modal>
+  );
+}
+
+export interface DestructiveOption {
+  key: string;
+  label: string;
+  defaultChecked: boolean;
+  /** Line shown in Step 2 warning list when checked. */
+  whenChecked: string;
+  /** Optional line shown in Step 2 warning list when unchecked. */
+  whenUnchecked?: string;
+}
+
+/**
+ * Reusable Coolify-style multi-step destructive confirmation dialog:
+ *   Step 1 (optional): cleanup checkboxes
+ *   Step 2: Warning banner + action list + copyable resource name confirmation
+ *   Step 3: Final Confirmation — account password verified via POST /api/me/verify-password
+ */
+export function DestructiveDeleteDialog({
+  open,
+  onClose,
+  onConfirm,
+  title,
+  resourceName,
+  resourceLabel = "Resource name",
+  options,
+  baseAction,
+  loading = false,
+  confirmDisabled = false,
+  blockedContent,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onConfirm: (selectedOptions: Record<string, boolean>) => void;
+  title: string;
+  resourceName: string;
+  resourceLabel?: string;
+  options?: DestructiveOption[];
+  baseAction?: string;
+  loading?: boolean;
+  confirmDisabled?: boolean;
+  blockedContent?: React.ReactNode;
+}) {
+  const hasOptions = Boolean(options && options.length > 0) && !confirmDisabled;
+  const initialStep = hasOptions ? 0 : 1;
+
+  const [step, setStep] = React.useState<0 | 1 | 2>(initialStep);
+  const [checked, setChecked] = React.useState<Record<string, boolean>>({});
+  const [typed, setTyped] = React.useState("");
+  const [copied, setCopied] = React.useState(false);
+  const [password, setPassword] = React.useState("");
+  const [showPassword, setShowPassword] = React.useState(false);
+  const [verifying, setVerifying] = React.useState(false);
+  const [passwordError, setPasswordError] = React.useState("");
+
+  React.useEffect(() => {
+    if (!open) return;
+    setStep(hasOptions ? 0 : 1);
+    const defaults: Record<string, boolean> = {};
+    for (const opt of options ?? []) {
+      defaults[opt.key] = opt.defaultChecked;
+    }
+    setChecked(defaults);
+    setTyped("");
+    setCopied(false);
+    setPassword("");
+    setShowPassword(false);
+    setVerifying(false);
+    setPasswordError("");
+  }, [open, hasOptions]);
+
+  const copyResourceName = async () => {
+    try {
+      await navigator.clipboard.writeText(resourceName);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1500);
+      toast.success(`${resourceLabel} copied`);
+    } catch {
+      toast.error("Could not access clipboard");
+    }
+  };
+
+  const actionLines = React.useMemo(() => {
+    const lines: string[] = [];
+    if (baseAction) lines.push(baseAction);
+    for (const opt of options ?? []) {
+      if (checked[opt.key]) lines.push(opt.whenChecked);
+      else if (opt.whenUnchecked) lines.push(opt.whenUnchecked);
+    }
+    return lines;
+  }, [baseAction, options, checked]);
+
+  const handleFinalConfirm = async () => {
+    setPasswordError("");
+    setVerifying(true);
+    try {
+      await api.post("/me/verify-password", { password });
+    } catch (err) {
+      setPasswordError(err instanceof Error ? err.message : "Incorrect password");
+      return;
+    } finally {
+      setVerifying(false);
+    }
+    onConfirm(checked);
+  };
+
+  const nameMatches = typed.trim() === resourceName && resourceName.length > 0;
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={title}
+      size={step === 2 ? "sm" : "md"}
+      tone="danger"
+      footer={
+        step === 0 ? (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={() => setStep(1)}>
+              Continue
+            </Button>
+          </>
+        ) : step === 1 ? (
+          <>
+            <Button
+              variant="neutral"
+              onClick={() => (hasOptions ? setStep(0) : onClose())}
+            >
+              {hasOptions ? "Back" : "Cancel"}
+            </Button>
+            <Button
+              variant="danger"
+              disabled={confirmDisabled || !nameMatches}
+              onClick={() => setStep(2)}
+            >
+              Continue
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button
+              variant="neutral"
+              disabled={loading || verifying}
+              onClick={() => {
+                setPasswordError("");
+                setStep(1);
+              }}
+            >
+              Back
+            </Button>
+            <Button
+              variant="danger"
+              disabled={loading || verifying || password.length === 0}
+              onClick={() => void handleFinalConfirm()}
+            >
+              {verifying ? "Verifying…" : loading ? "Deleting…" : "Confirm"}
+            </Button>
+          </>
+        )
+      }
+    >
+      {confirmDisabled && blockedContent ? (
+        <div className="space-y-3">
+          <div className="flex items-start gap-2.5 rounded-xl border border-danger/30 bg-danger/10 px-3.5 py-3 text-[12px] text-danger">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <p className="font-semibold">Cannot delete yet</p>
+              <p className="mt-0.5 text-danger/85">
+                Remove all resources inside before proceeding with deletion.
+              </p>
+            </div>
+          </div>
+          {blockedContent}
+        </div>
+      ) : step === 0 ? (
+        <div className="space-y-2.5">
+          {(options ?? []).map((opt) => (
+            <label
+              key={opt.key}
+              className="flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-line/65 bg-recessed/40 px-3.5 py-2.5 transition hover:border-line"
+            >
+              <span className="text-[12.5px] leading-snug text-ink">{opt.label}</span>
+              <input
+                type="checkbox"
+                checked={Boolean(checked[opt.key])}
+                onChange={(event) =>
+                  setChecked((prev) => ({ ...prev, [opt.key]: event.target.checked }))
+                }
+                className="h-4 w-4 shrink-0 cursor-pointer rounded accent-[var(--brand-solid)]"
+              />
+            </label>
+          ))}
+        </div>
+      ) : step === 1 ? (
+        <div className="space-y-4">
+          <div className="flex items-start gap-2.5 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-3 text-[12px] leading-relaxed text-danger">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <p className="font-semibold">Warning</p>
+              <p className="mt-0.5 opacity-90">
+                This operation is permanent and cannot be undone. Please think again before
+                proceeding!
+              </p>
+            </div>
+          </div>
+
+          {actionLines.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-[12px] text-muted">The following actions will be performed:</p>
+              <ul className="space-y-1 text-[12px] leading-relaxed text-danger">
+                {actionLines.map((line, idx) => (
+                  <li key={idx} className="flex items-start gap-2">
+                    <span className="select-none">-</span>
+                    <span>{line}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            <div>
+              <p className="text-[13px] font-semibold text-ink">Confirm actions</p>
+              <p className="mt-0.5 text-[11.5px] text-muted">
+                Enter the {resourceLabel.toLowerCase()} below to confirm permanent deletion:
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2 rounded-lg border border-line/70 bg-recessed px-3 py-2">
+              <span className="min-w-0 flex-1 select-all truncate font-mono text-[12.5px] text-ink">
+                {resourceName}
+              </span>
+              <button
+                type="button"
+                onClick={() => void copyResourceName()}
+                title={`Copy ${resourceLabel.toLowerCase()}`}
+                aria-label={`Copy ${resourceLabel.toLowerCase()}`}
+                className="shrink-0 cursor-pointer rounded p-1 text-faint transition hover:bg-subtle hover:text-ink"
+              >
+                {copied ? <Check className="h-3.5 w-3.5 text-ok" /> : <Copy className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+
+            <div>
+              <Label htmlFor="destructive-name-input">{resourceLabel}</Label>
+              <Input
+                id="destructive-name-input"
+                value={typed}
+                onChange={(event) => setTyped(event.target.value)}
+                placeholder={resourceName}
+                autoComplete="off"
+                spellCheck={false}
+                autoFocus
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && nameMatches) setStep(2);
+                }}
+              />
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-3.5">
+          <div className="flex items-start gap-2.5 rounded-xl border border-danger/35 bg-danger/10 px-3.5 py-3 text-[12px] leading-relaxed text-danger">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <div>
+              <p className="font-semibold">Final Confirmation</p>
+              <p className="mt-0.5 opacity-90">
+                Please enter your password to confirm this destructive action.
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <Label htmlFor="destructive-password-input">
+              <span className="inline-flex items-center gap-1.5">
+                <Lock className="h-3 w-3 text-faint" />
+                Your Password
+              </span>
+            </Label>
+            <div className="relative">
+              <Input
+                id="destructive-password-input"
+                type={showPassword ? "text" : "password"}
+                value={password}
+                onChange={(event) => {
+                  setPassword(event.target.value);
+                  if (passwordError) setPasswordError("");
+                }}
+                placeholder="Enter your password"
+                autoComplete="current-password"
+                className="pr-9"
+                autoFocus
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && password.length > 0 && !loading && !verifying) {
+                    void handleFinalConfirm();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded p-1 text-faint transition hover:bg-subtle hover:text-ink"
+              >
+                {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+            {passwordError && (
+              <p className="mt-1 text-[11px] text-danger">{passwordError}</p>
+            )}
+          </div>
+        </div>
+      )}
     </Modal>
   );
 }
