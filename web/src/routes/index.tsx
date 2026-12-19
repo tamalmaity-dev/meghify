@@ -21,6 +21,7 @@ import { DockerDiskUsage } from "@/components/docker-disk";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/badge";
+import { StatCard } from "@/components/ui/stat";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
 import type { Application, Node, Project, Stats } from "@/lib/types";
 
@@ -78,28 +79,28 @@ export function DashboardPage() {
       )}
 
       <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <StatTile
+        <StatCard
           icon={<FolderKanban className="h-4 w-4" />}
           label="Projects"
           value={stats.data?.projects ?? "-"}
           hint={`${stats.data?.applications ?? 0} applications`}
           to="/projects"
         />
-        <StatTile
+        <StatCard
           icon={<Server className="h-4 w-4" />}
           label="Servers"
           value={stats.data?.onlineNodes ?? 0}
           hint={`${stats.data?.nodes ?? 0} registered`}
           to={isAdmin ? "/nodes" : undefined}
         />
-        <StatTile
+        <StatCard
           icon={<DatabaseIcon className="h-4 w-4" />}
           label="Databases"
           value={stats.data?.databases ?? "-"}
           hint={`${stats.data?.services ?? 0} compose stacks`}
           to="/databases"
         />
-        <StatTile
+        <StatCard
           icon={<Activity className="h-4 w-4" />}
           label="Running"
           value={running}
@@ -307,45 +308,6 @@ function UpdateAvailableBanner() {
       </Button>
     </div>
   );
-}
-
-function StatTile({
-  icon,
-  label,
-  value,
-  hint,
-  to,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  value: React.ReactNode;
-  hint: string;
-  to?: string;
-}) {
-  const inner = (
-    <Card
-      className={
-        to
-          ? "min-h-28 transition-[border-color,transform] hover:-translate-y-px hover:border-brand/45"
-          : "min-h-28"
-      }
-    >
-      <CardContent className="pt-4">
-        <div className="flex items-center justify-between">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg border border-line/60 bg-recessed text-brand">
-            {icon}
-          </div>
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-            {label}
-          </span>
-        </div>
-        <div className="mt-3 text-[22px] font-semibold tabular-nums text-ink">{value}</div>
-        <div className="mt-1 text-[11px] text-faint">{hint}</div>
-      </CardContent>
-    </Card>
-  );
-
-  return to ? <Link to={to}>{inner}</Link> : inner;
 }
 
 export const Route = createFileRoute("/")({
