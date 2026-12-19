@@ -4,7 +4,6 @@ import {
   Activity,
   Box,
   ChevronDown,
-  Copy,
   Cpu,
   Download,
   File,
@@ -48,7 +47,7 @@ import { ContainerFiles } from "@/components/container-files";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
-import { Modal } from "@/components/ui/modal";
+import { DestructiveDeleteDialog, Modal, resourceCleanupOptions } from "@/components/ui/modal";
 import { StatusBadge } from "@/components/ui/badge";
 import { Table, TableToolbar, Td, Th, Tr } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
@@ -3158,19 +3157,8 @@ function DeleteApplicationDialog({
 }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [step, setStep] = useState<1 | 2>(1);
-  const [options, setOptions] = useState({ volumes: true, networks: true, config: true, cleanup: true });
-  const [confirmName, setConfirmName] = useState("");
-
-  useEffect(() => {
-    if (!open) return;
-    setStep(1);
-    setConfirmName("");
-    setOptions({ volumes: true, networks: true, config: true, cleanup: true });
-  }, [open]);
-
   const remove = useMutation({
-    mutationFn: () =>
+    mutationFn: (options: Record<string, boolean>) =>
       api.delete<{
         volumesRemoved: number;
         networkRemoved: boolean;
@@ -3189,115 +3177,18 @@ function DeleteApplicationDialog({
     onError: (error) => toast.error(errorText(error)),
   });
 
-  const toggle = (key: keyof typeof options, label: string) => (
-    <label className="flex items-center justify-between gap-3 rounded-md bg-recessed px-3 py-2 text-[12px]">
-      {label}
-      <input
-        type="checkbox"
-        checked={options[key]}
-        onChange={(event) => setOptions({ ...options, [key]: event.target.checked })}
-      />
-    </label>
-  );
-
   return (
-    <Modal
+    <DestructiveDeleteDialog
       open={open}
       onClose={onClose}
+      onConfirm={(selected) => remove.mutate(selected)}
       title="Delete application?"
-      footer={
-        step === 1 ? (
-          <>
-            <Button variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
-            <Button variant="danger" onClick={() => setStep(2)}>
-              Continue
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button variant="neutral" onClick={() => setStep(1)}>
-              Back
-            </Button>
-            <Button
-              variant="danger"
-              disabled={confirmName !== app.name || remove.isPending}
-              onClick={() => remove.mutate()}
-            >
-              Continue
-            </Button>
-          </>
-        )
-      }
-    >
-      {step === 1 ? (
-        <div className="space-y-2">
-          {toggle("volumes", "Permanently delete all volumes associated with this resource.")}
-          {toggle("networks", "Permanently delete all non-predefined networks associated with this resource.")}
-          {toggle("config", "Permanently delete all configuration files from the server.")}
-          {toggle("cleanup", "Run Docker Cleanup (remove unused images and builder cache).")}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          <div className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2.5">
-            <div className="flex items-center gap-2 text-[12px] font-semibold text-danger">
-              <TriangleAlert className="h-3.5 w-3.5" />
-              Warning
-            </div>
-            <p className="mt-1 text-[11.5px] leading-relaxed text-danger/90">
-              This operation is permanent and cannot be undone. Please think again before
-              proceeding!
-            </p>
-          </div>
-
-          <div>
-            <div className="text-[12px] font-semibold">The following actions will be performed:</div>
-            <ul className="mt-1.5 space-y-1 text-[11.5px] text-danger/90">
-              <li>- Permanently delete this resource and its selected Docker resources.</li>
-              {options.volumes && (
-                <li>- Permanently delete all volumes associated with this resource.</li>
-              )}
-              {options.networks && (
-                <li>- Permanently delete all non-predefined networks associated with this resource.</li>
-              )}
-              {options.config && <li>- Permanently delete all configuration files from the server.</li>}
-              {options.cleanup && (
-                <li>- Run Docker Cleanup (remove unused images and builder cache).</li>
-              )}
-            </ul>
-          </div>
-
-          <div>
-            <div className="text-[12px] font-semibold text-ink">Confirm actions</div>
-            <p className="mt-0.5 text-[11px] text-muted">
-              Enter the resource name to confirm permanent deletion
-            </p>
-            <div className="mt-1.5 flex items-center justify-between gap-3 rounded-lg border border-line/70 bg-recessed px-3 py-2 font-mono text-[12px] text-ink">
-              <span className="truncate">{app.name}</span>
-              <button
-                type="button"
-                title="Copy the name"
-                className="shrink-0 text-muted transition-colors hover:text-ink"
-                onClick={() => navigator.clipboard?.writeText(app.name)}
-              >
-                <Copy className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <div>
-            <Label htmlFor="confirm-delete-name">Resource name</Label>
-            <Input
-              id="confirm-delete-name"
-              value={confirmName}
-              onChange={(event) => setConfirmName(event.target.value)}
-              autoFocus
-            />
-          </div>
-        </div>
-      )}
-    </Modal>
+      resourceName={app.name}
+      resourceLabel="Application name"
+      baseAction="Permanently delete this application container and its configuration."
+      loading={remove.isPending}
+      options={resourceCleanupOptions()}
+    />
   );
 }
 

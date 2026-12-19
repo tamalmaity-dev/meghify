@@ -176,9 +176,10 @@ func (s *Server) teardownApplication(ctx context.Context, app *db.Application, o
 }
 
 // teardownDatabase removes a database container from its target node and, when
-// requested, the named data volume behind it. Backup rows are removed too; no
-// backup artifact is uploaded in this version, so there is no file to unlink.
-func (s *Server) teardownDatabase(ctx context.Context, database *db.Database, removeData bool) {
+// requested, the named data volume behind it. Backup rows are removed when
+// removeBackups is set; no backup artifact is uploaded in this version, so
+// there is no file to unlink.
+func (s *Server) teardownDatabase(ctx context.Context, database *db.Database, removeData, removeBackups bool) {
 	if database == nil {
 		return
 	}
@@ -201,9 +202,11 @@ func (s *Server) teardownDatabase(ctx context.Context, database *db.Database, re
 			}
 		}
 	}
-	if backups, err := s.store.Resources.BackupsByTarget(ctx, db.TargetDatabase, database.ID); err == nil {
-		for _, backup := range backups {
-			_ = s.store.Resources.DeleteBackup(ctx, backup.ID)
+	if removeBackups {
+		if backups, err := s.store.Resources.BackupsByTarget(ctx, db.TargetDatabase, database.ID); err == nil {
+			for _, backup := range backups {
+				_ = s.store.Resources.DeleteBackup(ctx, backup.ID)
+			}
 		}
 	}
 }

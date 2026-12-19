@@ -72,24 +72,42 @@ func (p *Pipeline) RemoveService(ctx context.Context, service *db.Service) error
 	return target.applyService(ctx, io.Discard, service, "down")
 }
 
+// ServiceRemovalOptions mirrors the delete dialog's data options: each flag
+// decides whether that class of leftovers is removed with the stack.
+type ServiceRemovalOptions struct {
+	Volumes  bool
+	Networks bool
+	Config   bool
+}
+
 // RemoveServiceAndVolumes brings a stack down and purges all of its containers,
 // anonymous/named volumes, project networks, and local service assets.
 // Used when a managed service is deleted (stop/restart keep data intact).
 func (p *Pipeline) RemoveServiceAndVolumes(ctx context.Context, service *db.Service) error {
+	return p.RemoveServiceWithOptions(ctx, service, ServiceRemovalOptions{Volumes: true, Networks: true, Config: true})
+}
+
+// RemoveServiceWithOptions is the granular form: `docker compose down` always
+// removes the stack's containers, then a direct Docker API sweep removes the
+// named volumes and project networks that were requested (a partial compose
+// teardown is common on large stacks like Appwrite). Host-side config assets
+// are removed only when Config is set.
+func (p *Pipeline) RemoveServiceWithOptions(ctx context.Context, service *db.Service, opts ServiceRemovalOptions) error {
 	if service == nil {
 		return nil
 	}
 	target := p.forNode(ctx, service.NodeID)
-	composeErr := target.applyService(ctx, io.Discard, service, "purge")
-	// Always run a direct Docker API sweep after `compose down -v` so orphaned
-	// containers, anonymous/named volumes, and project networks cannot survive
-	// a partial compose teardown (common on large stacks like Appwrite).
+	action := "down"
+	if opts.Volumes {
+		action = "purge"
+	}
+	composeErr := target.applyService(ctx, io.Discard, service, action)
 	var purgeErr error
-	if target.client != nil {
-		purgeErr = target.client.PurgeComposeProject(ctx, ComposeServiceProject(service))
+	if target.client != nil && (opts.Volumes || opts.Networks) {
+		purgeErr = target.client.PurgeComposeProject(ctx, ComposeServiceProject(service), opts.Volumes, opts.Networks)
 	}
 	// Remove host-side service directory if running on the local panel node.
-	if service.NodeID == "" || service.NodeID == "local" || service.NodeID == db.LocalNodeID {
+	if opts.Config && (service.NodeID == "" || service.NodeID == "local" || service.NodeID == db.LocalNodeID) {
 		_ = os.RemoveAll(filepath.Join(p.dataDir, "services", service.ID))
 		_ = os.RemoveAll(filepath.Dir(serviceAssetHostRoot(service.ID)))
 	}

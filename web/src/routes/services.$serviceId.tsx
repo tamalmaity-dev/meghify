@@ -38,7 +38,7 @@ import { useSession } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
-import { DestructiveDeleteDialog, Modal } from "@/components/ui/modal";
+import { DestructiveDeleteDialog, Modal, resourceCleanupOptions } from "@/components/ui/modal";
 import { Dropdown } from "@/components/ui/dropdown";
 import { Badge, EmptyState, LiveIndicator, StatusBadge } from "@/components/ui/badge";
 import { MetricTile, ProgressBar, usageTone } from "@/components/ui/stat";
@@ -658,7 +658,12 @@ export function ServiceDetailPage() {
   });
 
   const remove = useMutation({
-    mutationFn: () => api.delete(`/services/${serviceId}`),
+    mutationFn: (options: Record<string, boolean>) =>
+      api.delete(
+        `/services/${serviceId}?volumes=${options.volumes ? 1 : 0}&networks=${
+          options.networks ? 1 : 0
+        }&config=${options.config ? 1 : 0}&cleanup=${options.cleanup ? 1 : 0}`,
+      ),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["services"] });
       toast.success("Managed service deleted");
@@ -2120,38 +2125,12 @@ export function ServiceDetailPage() {
       <DestructiveDeleteDialog
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
-        onConfirm={() => remove.mutate()}
+        onConfirm={(options) => remove.mutate(options)}
         title="Delete service?"
         resourceName={service.name}
         resourceLabel="Resource name"
         baseAction="Permanently delete this managed service and its containers."
-        options={[
-          {
-            key: "volumes",
-            label: "Permanently delete all volumes associated with this resource.",
-            defaultChecked: true,
-            whenChecked: "Permanently delete all volumes associated with this resource.",
-            whenUnchecked: "Data volumes will remain on the server.",
-          },
-          {
-            key: "networks",
-            label: "Permanently delete all non-predefined networks associated with this resource.",
-            defaultChecked: true,
-            whenChecked: "Permanently delete all non-predefined networks associated with this resource.",
-          },
-          {
-            key: "config",
-            label: "Permanently delete all configuration files from the server.",
-            defaultChecked: true,
-            whenChecked: "Permanently delete all configuration files from the server.",
-          },
-          {
-            key: "cleanup",
-            label: "Run Docker Cleanup (remove unused images and builder cache).",
-            defaultChecked: true,
-            whenChecked: "Run Docker Cleanup (remove unused images and builder cache).",
-          },
-        ]}
+        options={resourceCleanupOptions()}
         loading={remove.isPending}
       />
     </>

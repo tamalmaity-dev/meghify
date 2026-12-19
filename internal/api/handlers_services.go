@@ -510,16 +510,29 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 	}
 	// Bring the stack down before losing the compose definition and project
 	// name. Best effort: a dead node must not prevent deleting its panel row.
+	// The dialog's data options decide what is purged with the stack. Absent
+	// parameters keep the historical defaults: a managed service removes
+	// everything, a raw compose service leaves volumes behind.
+	flag := func(key string, fallback bool) bool {
+		switch r.URL.Query().Get(key) {
+		case "1":
+			return true
+		case "0":
+			return false
+		default:
+			return fallback
+		}
+	}
+	managed := services.IsManaged(service.Kind)
+	removal := deploy.ServiceRemovalOptions{
+		Volumes:  flag("volumes", managed),
+		Networks: flag("networks", managed),
+		Config:   flag("config", managed),
+	}
+	cleanup := r.URL.Query().Get("cleanup") == "1"
 	if s.pipeline != nil {
 		runCtx, cancel := context.WithTimeout(ctx, 180*time.Second)
-		var removeErr error
-		if services.IsManaged(service.Kind) {
-			// Managed stacks own their generated data volumes; raw compose
-			// services keep the historical behaviour of leaving volumes behind.
-			removeErr = s.pipeline.RemoveServiceAndVolumes(runCtx, service)
-		} else {
-			removeErr = s.pipeline.RemoveService(runCtx, service)
-		}
+		removeErr := s.pipeline.RemoveServiceWithOptions(runCtx, service, removal)
 		if removeErr != nil {
 			s.logger.Warn("could not remove service stack", "service", service.ID, "error", removeErr)
 		}
@@ -535,8 +548,16 @@ func (s *Server) deleteService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.removeServiceFiles(service.ID)
-	s.audit(ctx, r, "service.delete", "service", service.ID, nil)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	s.audit(ctx, r, "service.delete", "service", service.ID, map[string]any{
+		"volumes": removal.Volumes, "networks": removal.Networks, "config": removal.Config,
+	})
+	result := map[string]any{"status": "ok"}
+	if cleanup && s.docker != nil {
+		if cleanupResult, err := deploy.RunDockerCleanup(ctx, s.docker, s.store, s.cfg, "manual", false); err == nil {
+			result["spaceReclaimed"] = cleanupResult.Reclaimed
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 type serviceCredentialsPayload struct {

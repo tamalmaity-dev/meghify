@@ -233,7 +233,7 @@ func (s *Server) teardownEnvironment(ctx context.Context, envID string) {
 	databases, err := s.store.Resources.DatabasesByEnvironment(ctx, envID)
 	if err == nil {
 		for _, database := range databases {
-			s.teardownDatabase(ctx, database, true)
+			s.teardownDatabase(ctx, database, true, true)
 			if err := s.store.Resources.DeleteDatabase(ctx, database.ID); err != nil {
 				s.logger.Warn("could not delete database during environment teardown", "database", database.ID, "error", err)
 			}
@@ -245,7 +245,7 @@ func (s *Server) teardownEnvironment(ctx context.Context, envID string) {
 	storages, err := s.store.ObjectStorage.S3StoragesByEnvironment(ctx, envID)
 	if err == nil {
 		for _, storage := range storages {
-			s.teardownS3Storage(ctx, storage)
+			s.teardownS3Storage(ctx, storage, true)
 		}
 	} else {
 		s.logger.Warn("could not list S3 storages during environment teardown", "environment", envID, "error", err)

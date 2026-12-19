@@ -303,6 +303,52 @@ export interface DestructiveOption {
 }
 
 /**
+ * The standard data-cleanup option set shared by every resource delete
+ * dialog (applications, databases, services, S3 storages), mirroring the
+ * engine resources the teardown can touch. Data options default on; backups
+ * default off because they are kept for manual recovery unless deleted here.
+ * Backends honour the options they support and ignore the rest.
+ */
+export function resourceCleanupOptions(): DestructiveOption[] {
+  return [
+    {
+      key: "volumes",
+      label: "Permanently delete all volumes associated with this resource.",
+      defaultChecked: true,
+      whenChecked: "Permanently delete all volumes associated with this resource.",
+      whenUnchecked: "Data volumes will remain on the server.",
+    },
+    {
+      key: "networks",
+      label: "Permanently delete all non-predefined networks associated with this resource.",
+      defaultChecked: true,
+      whenChecked: "Permanently delete all non-predefined networks associated with this resource.",
+    },
+    {
+      key: "config",
+      label: "Permanently delete all configuration files from the server.",
+      defaultChecked: true,
+      whenChecked: "Permanently delete all configuration files from the server.",
+    },
+    {
+      key: "cleanup",
+      label: "Run Docker Cleanup (remove unused images and builder cache).",
+      defaultChecked: true,
+      whenChecked: "Run Docker Cleanup (remove unused images and builder cache).",
+    },
+    {
+      key: "backups",
+      label: "Permanently delete all database and storage backups of this resource, on the server and on S3.",
+      defaultChecked: false,
+      whenChecked:
+        "Permanently delete all database and storage backups of this resource, on the server and on S3.",
+      whenUnchecked:
+        "The database and storage backups of this resource stay on the server and on S3. They are no longer managed, so you must delete them yourself.",
+    },
+  ];
+}
+
+/**
  * Reusable Coolify-style multi-step destructive confirmation dialog:
  *   Step 1 (optional): cleanup checkboxes
  *   Step 2: Warning banner + action list + copyable resource name confirmation

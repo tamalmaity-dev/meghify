@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/tamalmaity-dev/meghify/internal/db"
+	"github.com/tamalmaity-dev/meghify/internal/deploy"
 	"github.com/tamalmaity-dev/meghify/internal/docker"
 )
 
@@ -1166,15 +1167,27 @@ func (s *Server) createDatabase(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) deleteDatabase(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	// The delete dialog's data options. Volumes default on when the
+	// parameter is absent, keeping the previous full-teardown behaviour for
+	// older callers; cleanup prunes unused images/build cache afterwards.
+	removeVolumes := r.URL.Query().Get("volumes") != "0"
+	removeBackups := r.URL.Query().Get("backups") != "0"
+	cleanup := r.URL.Query().Get("cleanup") == "1"
 	database, derr := s.store.Resources.DatabaseByID(r.Context(), id)
 	if derr == nil {
-		s.teardownDatabase(r.Context(), database, true)
+		s.teardownDatabase(r.Context(), database, removeVolumes, removeBackups)
 	}
 	if err := s.store.Resources.DeleteDatabase(r.Context(), id); err != nil {
 		mapError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	result := map[string]any{"status": "ok"}
+	if cleanup && s.docker != nil {
+		if cleanupResult, err := deploy.RunDockerCleanup(r.Context(), s.docker, s.store, s.cfg, "manual", false); err == nil {
+			result["spaceReclaimed"] = cleanupResult.Reclaimed
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) startDatabase(w http.ResponseWriter, r *http.Request) {

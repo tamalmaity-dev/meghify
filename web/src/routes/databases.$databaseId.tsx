@@ -44,7 +44,7 @@ import { useSession } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select } from "@/components/ui/input";
-import { DestructiveDeleteDialog } from "@/components/ui/modal";
+import { DestructiveDeleteDialog, resourceCleanupOptions } from "@/components/ui/modal";
 import { StatusBadge } from "@/components/ui/badge";
 import type { Database, DatabaseCredentials } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
@@ -189,7 +189,12 @@ export function DatabaseDetailPage() {
   });
 
   const remove = useMutation({
-    mutationFn: () => api.delete(`/databases/${databaseId}`),
+    mutationFn: (options: Record<string, boolean>) =>
+      api.delete(
+        `/databases/${databaseId}?volumes=${options.volumes ? 1 : 0}&cleanup=${
+          options.cleanup ? 1 : 0
+        }&backups=${options.backups ? 1 : 0}`,
+      ),
     onSuccess: async () => {
       toast.success("Database deleted");
       await queryClient.invalidateQueries({ queryKey: ["databases"] });
@@ -861,25 +866,12 @@ export function DatabaseDetailPage() {
       <DestructiveDeleteDialog
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
-        onConfirm={() => remove.mutate()}
+        onConfirm={(options) => remove.mutate(options)}
         title="Delete database?"
         resourceName={database.name}
         resourceLabel="Database name"
         baseAction="Permanently delete this database container and its configuration."
-        options={[
-          {
-            key: "volumes",
-            label: "Permanently delete all data volumes associated with this database.",
-            defaultChecked: true,
-            whenChecked: "Permanently delete all data volumes associated with this database.",
-          },
-          {
-            key: "cleanup",
-            label: "Run Docker Cleanup (remove unused images and builder cache).",
-            defaultChecked: true,
-            whenChecked: "Run Docker Cleanup (remove unused images and builder cache).",
-          },
-        ]}
+        options={resourceCleanupOptions()}
         loading={remove.isPending}
       />
     </>

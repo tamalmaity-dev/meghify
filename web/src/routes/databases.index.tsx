@@ -14,7 +14,7 @@ import { PageHeader } from "@/components/app-shell";
 import { useSession } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Modal } from "@/components/ui/modal";
+import { DestructiveDeleteDialog, resourceCleanupOptions } from "@/components/ui/modal";
 import { StatusBadge } from "@/components/ui/badge";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
 import type { Database } from "@/lib/types";
@@ -42,7 +42,12 @@ export function DatabasesPage() {
   });
 
   const remove = useMutation({
-    mutationFn: (id: string) => api.delete(`/databases/${id}`),
+    mutationFn: (input: { id: string; options: Record<string, boolean> }) =>
+      api.delete(
+        `/databases/${input.id}?volumes=${input.options.volumes ? 1 : 0}&cleanup=${
+          input.options.cleanup ? 1 : 0
+        }&backups=${input.options.backups ? 1 : 0}`,
+      ),
     onSuccess: async () => {
       setDeleteTarget(null);
       toast.success("Database deleted");
@@ -206,34 +211,19 @@ export function DatabasesPage() {
         </CardContent>
       </Card>
 
-      <Modal
+      <DestructiveDeleteDialog
         open={deleteTarget !== null}
         onClose={() => setDeleteTarget(null)}
-        title="Delete database"
-        footer={
-          <>
-            <Button
-              variant="neutral"
-              onClick={() => setDeleteTarget(null)}
-              disabled={remove.isPending}
-            >
-              Cancel
-            </Button>
-            <Button loading={remove.isPending}
-              variant="danger"
-              disabled={remove.isPending}
-              onClick={() => deleteTarget && remove.mutate(deleteTarget.id)}
-            >
-              {remove.isPending ? "Deleting…" : "Delete database"}
-            </Button>
-          </>
+        onConfirm={(options) =>
+          deleteTarget && remove.mutate({ id: deleteTarget.id, options })
         }
-      >
-        <p className="text-[12.5px] leading-relaxed text-muted">
-          Delete <span className="font-medium text-ink">{deleteTarget?.name}</span>? The container
-          and its data volume are removed permanently.
-        </p>
-      </Modal>
+        title="Delete database?"
+        resourceName={deleteTarget?.name ?? ""}
+        resourceLabel="Database name"
+        baseAction="Permanently delete this database container and its configuration."
+        loading={remove.isPending}
+        options={resourceCleanupOptions()}
+      />
     </>
   );
 }

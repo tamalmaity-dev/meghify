@@ -967,10 +967,11 @@ func (s *Server) updateS3Storage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.s3Payload(ctx, st))
 }
 
-// teardownS3Storage removes everything the panel created for one S3 storage
-// (routes, containers, volumes and rows). It is shared by explicit deletion
-// and project/environment teardown; each step is best effort and logged.
-func (s *Server) teardownS3Storage(ctx context.Context, st *db.S3Storage) {
+// teardownS3Storage removes what the panel created for one S3 storage
+// (routes, containers and rows, plus its volumes when removeVolumes) — shared
+// by explicit deletion and project/environment teardown; each step is best
+// effort and logged.
+func (s *Server) teardownS3Storage(ctx context.Context, st *db.S3Storage, removeVolumes bool) {
 	if st == nil {
 		return
 	}
@@ -995,9 +996,11 @@ func (s *Server) teardownS3Storage(ctx context.Context, st *db.S3Storage) {
 				}
 			}
 		}
-		for _, volume := range []string{s3DataVolume(st), s3ConfigVolume(st), s3AdminVolume(st)} {
-			if rerr := client.RemoveVolume(ctx, volume); rerr != nil {
-				s.logger.Warn("could not remove S3 volume during teardown", "storage", st.ID, "volume", volume, "error", rerr)
+		if removeVolumes {
+			for _, volume := range []string{s3DataVolume(st), s3ConfigVolume(st), s3AdminVolume(st)} {
+				if rerr := client.RemoveVolume(ctx, volume); rerr != nil {
+					s.logger.Warn("could not remove S3 volume during teardown", "storage", st.ID, "volume", volume, "error", rerr)
+				}
 			}
 		}
 	}
@@ -1012,9 +1015,20 @@ func (s *Server) deleteS3Storage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.teardownS3Storage(ctx, st)
-	s.audit(ctx, r, "s3.storage_delete", "s3_storage", st.ID, map[string]any{"engine": st.Engine, "name": st.Name})
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	// Data volumes default to removed when the dialog option is absent.
+	removeVolumes := r.URL.Query().Get("volumes") != "0"
+	cleanup := r.URL.Query().Get("cleanup") == "1"
+	s.teardownS3Storage(ctx, st, removeVolumes)
+	s.audit(ctx, r, "s3.storage_delete", "s3_storage", st.ID, map[string]any{
+		"engine": st.Engine, "name": st.Name, "volumes": removeVolumes,
+	})
+	result := map[string]any{"status": "ok"}
+	if cleanup && s.docker != nil {
+		if cleanupResult, err := deploy.RunDockerCleanup(ctx, s.docker, s.store, s.cfg, "manual", false); err == nil {
+			result["spaceReclaimed"] = cleanupResult.Reclaimed
+		}
+	}
+	writeJSON(w, http.StatusOK, result)
 }
 
 func (s *Server) s3StorageAction(w http.ResponseWriter, r *http.Request, action string) {

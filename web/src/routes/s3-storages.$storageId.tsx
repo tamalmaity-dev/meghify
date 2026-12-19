@@ -40,7 +40,7 @@ import { useSession } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
-import { Modal } from "@/components/ui/modal";
+import { DestructiveDeleteDialog, Modal, resourceCleanupOptions } from "@/components/ui/modal";
 import { StatusBadge } from "@/components/ui/badge";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
 import type { Application, S3AccessKey, S3Bucket, S3Storage } from "@/lib/types";
@@ -171,7 +171,12 @@ export function S3StorageDetailPage() {
   });
 
   const remove = useMutation({
-    mutationFn: () => api.delete(`/s3-storages/${storageId}`),
+    mutationFn: (options: Record<string, boolean>) =>
+      api.delete(
+        `/s3-storages/${storageId}?volumes=${options.volumes ? 1 : 0}&cleanup=${
+          options.cleanup ? 1 : 0
+        }`,
+      ),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["s3-storages"] });
       toast.success("S3 storage deleted");
@@ -734,26 +739,17 @@ export function S3StorageDetailPage() {
         </div>
       </div>
 
-      <Modal
+      <DestructiveDeleteDialog
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
-        title="Delete S3 storage"
-        footer={
-          <>
-            <Button variant="neutral" onClick={() => setConfirmDelete(false)} disabled={remove.isPending}>
-              Cancel
-            </Button>
-            <Button loading={remove.isPending} variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
-              {remove.isPending ? "Deleting…" : "Delete storage"}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-[12.5px] leading-relaxed text-muted">
-          Delete <span className="font-medium text-ink">{storage.name}</span>? The container,
-          all buckets and both data volumes are removed permanently.
-        </p>
-      </Modal>
+        onConfirm={(options) => remove.mutate(options)}
+        title="Delete S3 storage?"
+        resourceName={storage.name}
+        resourceLabel="Storage name"
+        baseAction="Permanently delete this storage's containers, buckets, access keys, routing and configuration."
+        loading={remove.isPending}
+        options={resourceCleanupOptions()}
+      />
     </>
   );
 }
