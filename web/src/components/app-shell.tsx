@@ -137,7 +137,7 @@ const GROUP_LABELS: Record<NavItem["group"], string> = {
  * three-layer hierarchy in both light and dark modes.
  */
 export function AppShell() {
-  const { user, version } = useSession();
+  const { user, version, authenticated, isLoading } = useSession();
   const instance = useInstanceSettings(user?.role === "admin");
   const brandName = instance.data?.instanceName?.trim() || "Meghify";
   const updateCheck = useUpdateCheck();
@@ -179,6 +179,26 @@ export function AppShell() {
     await api.post("/auth/logout");
     window.location.assign("/login");
   };
+
+  // Unauthenticated visits (including a fresh install waiting for the
+  // database choice) belong on the standalone login/setup screen.
+  React.useEffect(() => {
+    if (isLoading || authenticated) return;
+    if (window.location.pathname !== "/login") {
+      window.location.assign("/login");
+    }
+  }, [isLoading, authenticated]);
+
+  if (isLoading || !authenticated) {
+    return (
+      <div className="flex h-screen items-center justify-center bg-app">
+        <div className="flex items-center gap-2.5 rounded-full border border-line/70 bg-base px-4 py-2 text-[13px] text-muted shadow-xs">
+          <span className="h-2 w-2 animate-pulse rounded-full bg-brand" />
+          Loading Meghify
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-screen overflow-hidden bg-app text-ink">

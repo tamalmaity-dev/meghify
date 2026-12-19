@@ -31,7 +31,7 @@ func (r *JobRepo) Enqueue(ctx context.Context, kind, payload string, runAt time.
 		`INSERT INTO jobs (id, kind, payload, status, attempts, max_attempts, run_at, locked_at, last_error, created_at)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		j.ID, j.Kind, j.Payload, j.Status, j.Attempts, j.MaxAttempts,
-		Text(j.RunAt), "", "", Text(j.CreatedAt)); err != nil {
+		Text(j.RunAt), nil, "", Text(j.CreatedAt)); err != nil {
 		return nil, fmt.Errorf("enqueue %s: %w", kind, err)
 	}
 	return j, nil

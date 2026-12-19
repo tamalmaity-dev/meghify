@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { ApiError } from "@/lib/api";
 import { BrandMark, ThemeToggle } from "@/components/app-shell";
+import { DatabaseSetupPage } from "@/components/database-setup";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -15,7 +16,7 @@ type Mode = "login" | "bootstrap";
  * users the form becomes a bootstrap flow and creates the first admin.
  */
 export function LoginPage() {
-  const { version, needsBootstrap } = useSession();
+  const { version, needsBootstrap, needsSetup } = useSession();
   const navigate = useNavigate();
   const login = useLogin();
   const bootstrap = useBootstrap();
@@ -29,8 +30,8 @@ export function LoginPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    if (needsBootstrap) setMode("bootstrap");
-  }, [needsBootstrap]);
+    if (!needsSetup && needsBootstrap) setMode("bootstrap");
+  }, [needsBootstrap, needsSetup]);
 
   const submit = async () => {
     setError("");
@@ -52,6 +53,10 @@ export function LoginPage() {
       else setError(message);
     }
   };
+
+  // A fresh install has no database yet; show the first-run database chooser
+  // before the admin bootstrap form.
+  if (needsSetup) return <DatabaseSetupPage />;
 
   return (
     <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-app p-4 text-ink">

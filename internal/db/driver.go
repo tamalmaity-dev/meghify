@@ -5,8 +5,7 @@ import (
 	// single CGO-free binary that cross-compiles to any target.
 	_ "modernc.org/sqlite"
 
-	// The postgres driver is registered so DB_DRIVER=postgres works on the same
-	// binary. It costs a few hundred kilobytes of code but keeps the escape hatch
-	// free for anyone who needs it.
-	_ "github.com/jackc/pgx/v5/stdlib"
+	// The pgx stdlib driver is wrapped and registered as "postgres" in
+	// postgres.go, which rewrites `?` placeholders to `$n` for the shared
+	// repository layer.
 )

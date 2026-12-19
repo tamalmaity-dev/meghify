@@ -7,6 +7,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -41,14 +42,19 @@ type Config struct {
 	// trusted reverse proxy; direct clients can forge those headers.
 	TrustProxy bool `env:"TRUST_PROXY" envDefault:"false"`
 
-	Dialect Dialect `env:"DB_DRIVER" envDefault:"sqlite"`
+	// Dialect is left empty by default so a fresh install can choose its
+	// database in the first-run UI. Setting DB_DRIVER (or DATABASE_URL /
+	// DB_DSN) bypasses the chooser and keeps the deployment fully
+	// environment-driven, as older installs expect.
+	Dialect Dialect `env:"DB_DRIVER" envDefault:""`
 	// DSN is either a file path (sqlite) or a postgres connection string.
 	//
 	// Defaults to a file inside DataDir so setting DATA_DIR alone moves the whole
 	// store, which is what operators expect from a self-hosted panel.
 	DSN string `env:"DB_DSN"`
 
-	// PostgresURL is only consulted when Dialect is postgres.
+	// PostgresURL is only consulted when Dialect is postgres, or used as the
+	// automatic hint for postgres when DB_DRIVER is unset.
 	PostgresURL string `env:"DATABASE_URL"`
 
 	DataDir string `env:"DATA_DIR" envDefault:"/data"`
@@ -170,6 +176,9 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	c.applyDefaults()
+	if err := c.resolveDatabase(); err != nil {
+		return nil, err
+	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
@@ -182,26 +191,101 @@ func (c *Config) applyDefaults() {
 	if c.DataDir == "" {
 		c.DataDir = "/data"
 	}
-	if c.Dialect == DialectSQLite && c.DSN == "" {
-		c.DSN = filepath.Join(c.DataDir, "meghify.db")
-	}
-	if c.Dialect == DialectPostgres && c.DSN == "" {
-		c.DSN = c.PostgresURL
-	}
 }
 
-func (c *Config) validate() error {
-	switch c.Dialect {
-	case DialectSQLite, DialectPostgres:
-	default:
-		return fmt.Errorf("unsupported DB_DRIVER %q (want %q or %q)", c.Dialect, DialectSQLite, DialectPostgres)
+// resolveDatabase decides which database this process should use. An explicit
+// environment configuration always wins; otherwise a selection saved by the
+// first-run UI is loaded, legacy SQLite installs keep working, and a truly
+// fresh install is left unconfigured so the setup UI can ask the operator.
+func (c *Config) resolveDatabase() error {
+	c.Dialect = Dialect(strings.ToLower(strings.TrimSpace(string(c.Dialect))))
+	c.DSN = strings.TrimSpace(c.DSN)
+	c.PostgresURL = strings.TrimSpace(c.PostgresURL)
+
+	if c.Dialect != "" {
+		switch c.Dialect {
+		case DialectSQLite:
+			if c.DSN == "" {
+				c.DSN = c.sqliteDefaultPath()
+			}
+		case DialectPostgres:
+			if c.DSN == "" {
+				c.DSN = c.PostgresURL
+			}
+		}
+		return nil
 	}
 
-	if c.Dialect == DialectPostgres && c.DSN == "" {
-		return errors.New("DATABASE_URL is required when DB_DRIVER=postgres")
+	// DATABASE_URL alone is an unambiguous Postgres request.
+	if c.PostgresURL != "" {
+		c.Dialect = DialectPostgres
+		if c.DSN == "" {
+			c.DSN = c.PostgresURL
+		}
+		return nil
 	}
-	if c.Dialect == DialectSQLite && c.DSN == "" {
-		return errors.New("DB_DSN is required when DB_DRIVER=sqlite")
+	// DB_DSN alone selects by shape: postgres URLs use Postgres, everything
+	// else keeps the historical SQLite file behaviour.
+	if c.DSN != "" {
+		if isPostgresDSN(c.DSN) {
+			c.Dialect = DialectPostgres
+		} else {
+			c.Dialect = DialectSQLite
+		}
+		return nil
+	}
+
+	selection, ok, err := LoadDatabaseSelection(c.DataDir)
+	if err != nil {
+		return err
+	}
+	if ok {
+		c.Dialect = selection.Dialect
+		c.DSN = selection.DSN
+		return nil
+	}
+
+	// Upgrade path: releases before the database chooser always created
+	// <DataDir>/meghify.db on first boot. If that file exists the instance is
+	// already initialized, so keep using it instead of showing setup again.
+	legacy := c.sqliteDefaultPath()
+	if info, err := os.Stat(legacy); err == nil && !info.IsDir() {
+		c.Dialect = DialectSQLite
+		c.DSN = legacy
+		return nil
+	}
+	// Leave Dialect empty: main starts the setup server and asks the operator.
+	return nil
+}
+
+func (c *Config) sqliteDefaultPath() string {
+	return filepath.Join(c.DataDir, "meghify.db")
+}
+
+func isPostgresDSN(dsn string) bool {
+	lower := strings.ToLower(strings.TrimSpace(dsn))
+	return strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://")
+}
+
+// NeedsDatabaseSetup reports whether the panel must ask for a database before
+// it can open its control-plane store.
+func (c *Config) NeedsDatabaseSetup() bool { return c.Dialect == "" }
+
+func (c *Config) validate() error {
+	// An empty dialect is the first-run setup state; every other setting is
+	// still validated so bad config is reported before the UI is served.
+	if c.Dialect != "" {
+		switch c.Dialect {
+		case DialectSQLite, DialectPostgres:
+		default:
+			return fmt.Errorf("unsupported DB_DRIVER %q (want %q or %q)", c.Dialect, DialectSQLite, DialectPostgres)
+		}
+		if c.Dialect == DialectPostgres && c.DSN == "" {
+			return errors.New("DATABASE_URL is required when DB_DRIVER=postgres")
+		}
+		if c.Dialect == DialectSQLite && c.DSN == "" {
+			return errors.New("DB_DSN is required when DB_DRIVER=sqlite")
+		}
 	}
 	if c.SessionTTL <= 0 {
 		return errors.New("SESSION_TTL must be positive")

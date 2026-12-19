@@ -91,16 +91,23 @@ func sqliteDSN(dsn string) string {
 func open(dialect config.Dialect, dsn string) (*sql.DB, error) {
 	if dialect == config.DialectSQLite {
 		dsn = sqliteDSN(dsn)
+	} else if dialect == config.DialectPostgres {
+		dsn = postgresDSN(dsn)
 	}
 	handle, err := sql.Open(dialect.String(), dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", dialect, err)
 	}
 
-	// A control plane has a handful of concurrent users. Keeping the pool
-	// small is the cheapest way to bound sqlite writer contention.
-	handle.SetMaxOpenConns(8)
-	handle.SetMaxIdleConns(4)
+	// SQLite has a single writer, so a small pool bounds contention. Postgres
+	// can use a larger pool for concurrent operators and background jobs.
+	if dialect == config.DialectPostgres {
+		handle.SetMaxOpenConns(16)
+		handle.SetMaxIdleConns(8)
+	} else {
+		handle.SetMaxOpenConns(8)
+		handle.SetMaxIdleConns(4)
+	}
 	handle.SetConnMaxLifetime(time.Hour)
 
 	if err := handle.Ping(); err != nil {

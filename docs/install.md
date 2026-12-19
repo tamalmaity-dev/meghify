@@ -127,7 +127,9 @@ engine on the server; only the panel's *own process* runs without it.
   meghify              the panel binary (release and --from-source modes)
   .env                 AUTH_SECRET, APP_ENV, APP_PORT, PANEL_PUBLIC_URL,
                        PANEL_ADDR, DATA_DIR (+ DOCKER_HOST in Docker mode)
-  data/                SQLite database, build logs, deploy workspaces
+  data/                control-plane database (SQLite file or the
+                       database.json selection for PostgreSQL), build logs,
+                       deploy workspaces
   docker-compose.yml   copy included in release tarballs (used by the
                        Docker fallback, harmless otherwise). Since 0.6.2 the
                        compose file no longer includes a Traefik service: the
@@ -142,7 +144,11 @@ engine on the server; only the panel's *own process* runs without it.
 /usr/local/bin/meghify                 the management CLI
 ```
 
-No other database or cache is needed. Everything is one static Go binary.
+No other database or cache is needed: the first-run screen offers PostgreSQL
+(recommended for production; installed as a managed container or connected as
+an existing server) or SQLite (one file in `data/`). Setting `DB_DRIVER`,
+`DB_DSN` or `DATABASE_URL` skips the chooser. Everything is one static Go
+binary.
 
 ---
 

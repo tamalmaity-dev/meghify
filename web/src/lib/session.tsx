@@ -20,6 +20,7 @@ export function useSession() {
     user: query.data?.user as User | undefined,
     authenticated: query.data?.authenticated === true,
     needsBootstrap: query.data?.needsBootstrap === true,
+    needsSetup: query.data?.needsSetup === true,
     version: query.data?.version,
     acmeEmail: query.data?.acmeEmail,
     isLoading: query.isLoading,

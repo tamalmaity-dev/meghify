@@ -68,7 +68,7 @@ Meghify (Go + SQLite)       ~16 MB           ~0%             1
                        │  auth  ·  jobs  ·  deploy        │
                        │  realtime  ·  proxy  ·  node     │
                        │                                  │
-                       │  SQLite (WAL)  ·  Docker Engine  │
+                       │  SQLite/Postgres · Docker Engine │
                        └──────────────────────────────────┘
 ```
 
@@ -80,17 +80,23 @@ That is close to the worst case for an interpreted runtime and the best case for
 a compiled one. The React SPA is compiled into the binary with `embed`, so
 production is one file and one process.
 
-**SQLite, in-process.** The control plane does not need a networked database.
-SQLite in WAL mode inside the panel process costs no extra memory and no extra
-container. The repository carries a Postgres schema, but Postgres is not
-supported in this release: the SQL uses SQLite placeholders, the migrations are
-not portable yet, and there is no integration test. Treat `DB_DRIVER=sqlite` as
-the only working option.
+**Pick your database on first run.** The control plane is a handful of admin
+users with low write throughput, so both supported stores fit: **PostgreSQL**
+(recommended for production - concurrent access, external backups,
+replication/HA and running the store outside the panel) or **SQLite** (one file
+in `DATA_DIR`, no extra container or memory, ideal for a small single-server
+install). A fresh install asks once and stores the answer in
+`DATA_DIR/database.json`; setting `DB_DRIVER`, `DB_DSN` or `DATABASE_URL` skips
+the chooser, and an existing `meghify.db` is picked up automatically when
+upgrading. Migrations ship for both dialects and the repository layer is
+dialect-agnostic: `?` placeholders are rebound to `$n` at the pgx driver
+boundary.
 
 **No Redis.** The job queue is a table. Workers claim rows with a guarded
-`UPDATE`; this release still runs one panel instance against SQLite, and
-multi-instance/HA deployment is deferred. Cron schedules fire by enqueuing,
-which means a restart never loses a schedule.
+`UPDATE`; the queue works on both SQLite and PostgreSQL, but a single panel
+instance is still the supported topology and multi-instance/HA deployment is
+deferred. Cron schedules fire by enqueuing, which means a restart never loses a
+schedule.
 
 **SSE for logs, WebSocket only for the terminal.** Deployment output and status
 flow one way, so a server-sent event is cheaper to hold open than a WebSocket
@@ -108,7 +114,7 @@ proxy API calls.
 | Layer | Choice |
 |---|---|
 | Backend | Go 1.26, `net/http` + chi |
-| Database | SQLite (WAL) via `modernc.org/sqlite`; Postgres is not supported yet |
+| Database | SQLite (WAL) via `modernc.org/sqlite` or PostgreSQL via `pgx` - chosen on first run |
 | Queries | `database/sql` with typed repositories |
 | Migrations | Plain SQL files, applied at boot, one per dialect |
 | Auth | Argon2id, opaque session tokens, TOTP 2FA, `megh_`-prefixed API tokens |
@@ -124,7 +130,9 @@ proxy API calls.
 ## Quick start
 
 Requirements: Docker, and a machine with at least 512 MB of RAM. There is no
-separate database or cache to install.
+separate cache to install. On first launch the panel asks whether to use
+PostgreSQL (recommended for production) or SQLite; PostgreSQL can be installed
+as a managed container or you can connect an existing server.
 
 ```bash
 # 1. Clone and configure
@@ -144,9 +152,10 @@ sed -i "s|^DOCKER_GID=.*|DOCKER_GID=$SOCKET_GID|" .env
 docker compose up -d
 ```
 
-Then open `http://your-server:8080` and create the first admin account. That
-account is the owner; self-registration stays closed unless you set
-`ALLOW_SIGNUP=true`.
+Then open `http://your-server:8080`, choose the control-plane database
+(PostgreSQL is recommended; SQLite needs nothing else), and create the first
+admin account. That account is the owner; self-registration stays closed unless
+you set `ALLOW_SIGNUP=true`.
 
 ### One-line install
 
@@ -295,8 +304,9 @@ default. The ones that matter:
 | Variable | Default | Notes |
 |---|---|---|
 | `AUTH_SECRET` | (required) | Encrypts secrets at rest. Losing it means re-entering every stored credential. |
-| `DB_DRIVER` | `sqlite` | SQLite only in this release. |
-| `DB_DSN` | `$DATA_DIR/meghify.db` | Derived from `DATA_DIR` when unset. |
+| `DB_DRIVER` | (unset) | `sqlite` or `postgres`. Unset opens the first-run database chooser (PostgreSQL recommended). |
+| `DB_DSN` | `$DATA_DIR/meghify.db` (sqlite) | SQLite file path or PostgreSQL connection string. |
+| `DATABASE_URL` | (empty) | PostgreSQL URL; selects PostgreSQL even without `DB_DRIVER`. |
 | `DATA_DIR` | `/data` | Holds the database, build logs, and workspaces. |
 | `DOCKER_HOST` | `unix:///var/run/docker.sock` | The engine the panel talks to. |
 | `DOCKER_GID` | (required in Compose) | Host group that owns the Docker socket, so the nonroot container can use it. |

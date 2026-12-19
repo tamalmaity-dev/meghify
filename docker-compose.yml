@@ -31,7 +31,11 @@ services:
       PANEL_ADDR: ":8080"
       PANEL_PUBLIC_URL: ${PANEL_PUBLIC_URL:-http://localhost:8080}
       TRUST_PROXY: ${TRUST_PROXY:-false}
-      DB_DRIVER: ${DB_DRIVER:-sqlite}
+      # Empty on a fresh install: the panel shows its database chooser
+      # (PostgreSQL recommended, SQLite zero-dependency).
+      DB_DRIVER: ${DB_DRIVER:-}
+      DB_DSN: ${DB_DSN:-}
+      DATABASE_URL: ${DATABASE_URL:-}
       DATA_DIR: /data
       # Required in production. Generate with: openssl rand -hex 32
       AUTH_SECRET: ${AUTH_SECRET:?AUTH_SECRET must be set}

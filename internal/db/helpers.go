@@ -27,10 +27,11 @@ func nullString(v sql.NullString) string {
 	return ""
 }
 
-// TextOptional renders a nil-able timestamp as SQL NULL.
-func TextOptional(t *time.Time) string {
+// TextOptional renders a nil-able timestamp as SQL NULL. Returning nil is
+// important on Postgres, whose TIMESTAMPTZ columns reject an empty string.
+func TextOptional(t *time.Time) any {
 	if t == nil {
-		return ""
+		return nil
 	}
 	return Text(*t)
 }

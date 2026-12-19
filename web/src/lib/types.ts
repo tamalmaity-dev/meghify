@@ -21,6 +21,32 @@ export interface Session {
   acmeEmail?: string;
   /** True while the instance has no accounts, so the UI can offer sign-up. */
   needsBootstrap?: boolean;
+  /** True on a fresh install before the control-plane database is chosen. */
+  needsSetup?: boolean;
+}
+
+/** First-run database chooser status from GET /api/setup/status. */
+export interface SetupStatus {
+  needsSetup: boolean;
+  version?: string;
+  dataDir: string;
+  sqlitePath: string;
+  localPostgresAvailable: boolean;
+  localPostgresReason?: string;
+  localPostgresImage: string;
+  localPostgresVolume: string;
+  recommended: "postgres" | "sqlite";
+}
+
+export interface SetupTestResult {
+  ok: boolean;
+  version: string;
+}
+
+export interface SetupCompleteResult {
+  ok: boolean;
+  driver: "postgres" | "sqlite";
+  managed?: boolean;
 }
 
 export interface UpdateStatus {

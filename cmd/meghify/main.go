@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -60,11 +61,11 @@ func run() error {
 	}
 
 	logger := newLogger(cfg)
-	logger.Info("starting meghify",
-		"version", version.String(),
-		"driver", cfg.Dialect,
-		"addr", cfg.Addr,
-	)
+
+	// Handle shutdown signals from the very beginning so the first-run setup
+	// server also exits cleanly on Ctrl-C or systemd stop.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	// The auth secret encrypts secrets at rest. Production must supply a stable
 	// value: generating a random one on every boot would silently break every
@@ -87,8 +88,89 @@ func run() error {
 		return err
 	}
 
+	// The compiled frontend is embedded so the panel ships as a single binary.
+	// It is also needed by the first-run setup server before a database exists.
+	var spa *api.SPAHandler
+	if webui.AssetsReady() {
+		built, err := api.NewSPAHandler(webui.Files())
+		if err != nil {
+			return err
+		}
+		spa = built
+	} else {
+		logger.Warn("no embedded frontend; serving the API only",
+			"hint", "run the web build, then `go build -tags web_assets ./cmd/meghify`")
+	}
+
+	// A fresh install with no saved selection and no existing SQLite file
+	// starts in setup mode: serve only the database chooser until the operator
+	// picks PostgreSQL or SQLite, then continue into the full panel.
+	if cfg.NeedsDatabaseSetup() {
+		selectionCh := make(chan config.DatabaseSelection, 1)
+		setup := api.NewSetupServer(api.SetupOptions{
+			Config: cfg,
+			SPA:    spa,
+			Logger: logger,
+			OnComplete: func(sel config.DatabaseSelection) {
+				select {
+				case selectionCh <- sel:
+				default:
+				}
+			},
+		})
+		listener, err := net.Listen("tcp", cfg.Addr)
+		if err != nil {
+			return fmt.Errorf("listen for setup server on %s: %w", cfg.Addr, err)
+		}
+		setupHTTP := &http.Server{
+			Handler:           setup.Router(),
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       120 * time.Second,
+		}
+		setupErr := make(chan error, 1)
+		go func() {
+			if err := setupHTTP.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				setupErr <- err
+			}
+		}()
+		logger.Info("waiting for first-run database selection", "url", cfg.PublicURL, "addr", cfg.Addr)
+
+		select {
+		case selection := <-selectionCh:
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if err := setupHTTP.Shutdown(shutdownCtx); err != nil {
+				logger.Warn("setup server shutdown failed", "error", err)
+			}
+			cancel()
+			cfg.Dialect = selection.Dialect
+			cfg.DSN = selection.DSN
+			logger.Info("database selected", "driver", selection.Dialect, "managed", selection.Managed)
+		case err := <-setupErr:
+			return fmt.Errorf("setup server failed: %w", err)
+		case <-ctx.Done():
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			_ = setupHTTP.Shutdown(shutdownCtx)
+			cancel()
+			return nil
+		}
+	}
+
+	logger.Info("starting meghify",
+		"version", version.String(),
+		"driver", cfg.Dialect,
+		"addr", cfg.Addr,
+	)
+
 	handle, err := db.Open(cfg)
 	if err != nil {
+		// A saved selection that can no longer be opened (the managed
+		// PostgreSQL container was removed, the server is down, the file was
+		// deleted) would otherwise fail every boot with no way back to the
+		// chooser. Point at the file so the operator can fix or remove it.
+		if _, saved, _ := config.LoadDatabaseSelection(cfg.DataDir); saved {
+			return fmt.Errorf("open the database selected in %s: %w (repair it, or delete that file to choose again)",
+				config.DatabaseSelectionPath(cfg.DataDir), err)
+		}
 		return err
 	}
 	defer handle.Close()
@@ -246,21 +328,6 @@ func run() error {
 		resourceGuard.RunScheduled()
 	})
 
-	// The compiled frontend is embedded so the panel ships as a single binary.
-	// `go build -tags web_assets ./cmd/meghify` after running the web build
-	// produces the all-in-one executable; without the tag the API runs standalone.
-	var spa *api.SPAHandler
-	if webui.AssetsReady() {
-		built, err := api.NewSPAHandler(webui.Files())
-		if err != nil {
-			return err
-		}
-		spa = built
-	} else {
-		logger.Warn("no embedded frontend; serving the API only",
-			"hint", "run the web build, then `go build -tags web_assets ./cmd/meghify`")
-	}
-
 	server := api.NewServer(api.Options{
 		Config:   cfg,
 		Store:    store,
@@ -288,9 +355,6 @@ func run() error {
 		IdleTimeout:       120 * time.Second,
 		// No WriteTimeout: SSE streams and build logs stay open indefinitely.
 	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	// Reconcile what an unclean exit left behind before the queue starts:
 	// running deployments become canceled, orphaned build helpers are removed.

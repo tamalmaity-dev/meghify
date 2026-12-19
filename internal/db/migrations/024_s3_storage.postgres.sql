@@ -1,9 +1,9 @@
 -- 024_s3_storage: S3-compatible object storage resources (like databases:
 -- one row per provisioned engine container inside an environment), their
--- buckets (one per project+environment purpose), and scoped access keys.
--- Key secrets and engine admin secrets are stored sealed (encrypted);
--- swappiness -1 means unset; zero/empty resource constraints mean the
--- engine default. Mirrors 024_s3_storage.sqlite.sql.
+-- buckets (one per project+environment purpose), and scoped access keys
+-- (postgres dialect). Key secrets and engine admin secrets are stored sealed
+-- (encrypted); swappiness -1 means unset; zero/empty resource constraints mean
+-- the engine default. Mirrors 024_s3_storage.sqlite.sql.
 
 CREATE TABLE s3_storages (
     id                  TEXT PRIMARY KEY,
@@ -21,12 +21,12 @@ CREATE TABLE s3_storages (
     loopback_port       INTEGER NOT NULL DEFAULT 0,
     last_operation_log  TEXT NOT NULL DEFAULT '',
     last_operation_at   TIMESTAMPTZ,
-    cpu_limit           REAL NOT NULL DEFAULT 0,
-    memory_limit_bytes  INTEGER NOT NULL DEFAULT 0,
+    cpu_limit           DOUBLE PRECISION NOT NULL DEFAULT 0,
+    memory_limit_bytes  BIGINT NOT NULL DEFAULT 0,
     cpu_shares          INTEGER NOT NULL DEFAULT 0,
     cpuset_cpus         TEXT NOT NULL DEFAULT '',
-    memory_reservation_bytes INTEGER NOT NULL DEFAULT 0,
-    memory_swap_bytes   INTEGER NOT NULL DEFAULT 0,
+    memory_reservation_bytes BIGINT NOT NULL DEFAULT 0,
+    memory_swap_bytes   BIGINT NOT NULL DEFAULT 0,
     swappiness          INTEGER NOT NULL DEFAULT -1,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()

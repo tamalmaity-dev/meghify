@@ -24,8 +24,8 @@ type BuildResourceRepo struct{ db *sql.DB }
 
 func (r *BuildResourceRepo) ensure(ctx context.Context) error {
 	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO build_resource_settings (id, updated_at) VALUES ('local', '')
-		 ON CONFLICT (id) DO NOTHING`)
+		`INSERT INTO build_resource_settings (id, updated_at) VALUES ('local', ?)
+		 ON CONFLICT (id) DO NOTHING`, Text(time.Now().UTC()))
 	return err
 }
 

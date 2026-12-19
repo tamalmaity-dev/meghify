@@ -119,12 +119,13 @@ func (s *Store) AuditLogs(ctx context.Context, limit int) ([]*AuditLog, error) {
 	var out []*AuditLog
 	for rows.Next() {
 		var a AuditLog
-		var userID, createdAt string
+		var userID sql.NullString
+		var createdAt string
 		if err := rows.Scan(&a.ID, &userID, &a.Action, &a.EntityType, &a.EntityID,
 			&a.Metadata, &a.IP, &createdAt); err != nil {
 			return nil, err
 		}
-		a.UserID = userID
+		a.UserID = nullString(userID)
 		a.CreatedAt = Parse(createdAt)
 		out = append(out, &a)
 	}

@@ -1,4 +1,4 @@
--- 012_patching: OS package patching for the local server.
+-- 012_patching: OS package patching for the local server (postgres dialect).
 --
 -- patch_settings is the singleton: check schedule, automatic-security policy
 -- and the latest discovery snapshot (available + held-back packages as JSON).
@@ -8,13 +8,13 @@ CREATE TABLE patch_settings (
     id                  TEXT PRIMARY KEY,
     manager             TEXT NOT NULL DEFAULT '',
     check_frequency     TEXT NOT NULL DEFAULT 'weekly',  -- manual | daily | weekly
-    auto_security       INTEGER NOT NULL DEFAULT 0,
+    auto_security       BOOLEAN NOT NULL DEFAULT FALSE,
     maintenance_window  TEXT NOT NULL DEFAULT '03:00',   -- HH:MM, server-local time
     packages_json       TEXT NOT NULL DEFAULT '[]',
     held_json           TEXT NOT NULL DEFAULT '[]',
-    last_checked_at     TEXT,
+    last_checked_at     TIMESTAMPTZ,
     last_auto_date      TEXT NOT NULL DEFAULT '',        -- YYYY-MM-DD (server-local)
-    updated_at          TEXT NOT NULL
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE TABLE patch_runs (
@@ -23,8 +23,8 @@ CREATE TABLE patch_runs (
     status         TEXT NOT NULL,             -- running | completed | failed
     trigger        TEXT NOT NULL DEFAULT 'manual',  -- manual | schedule | auto-security
     packages_json  TEXT NOT NULL DEFAULT '[]',
-    started_at     TEXT NOT NULL,
-    finished_at    TEXT,
+    started_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    finished_at    TIMESTAMPTZ,
     duration_ms    INTEGER NOT NULL DEFAULT 0,
     updates_found  INTEGER NOT NULL DEFAULT 0,
     applied_count  INTEGER NOT NULL DEFAULT 0,

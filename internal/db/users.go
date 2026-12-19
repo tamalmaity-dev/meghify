@@ -175,7 +175,7 @@ func (r *UserRepo) CreateAPIToken(ctx context.Context, t *APIToken) error {
 	      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if _, err := r.db.ExecContext(ctx, q,
 		t.ID, t.UserID, t.Name, t.TokenHash, t.Prefix, encodeScopes(t.Scopes),
-		NullString(TextOptional(t.ExpiresAt)), NullString(TextOptional(t.LastUsedAt)), Text(time.Now().UTC()),
+		TextOptional(t.ExpiresAt), TextOptional(t.LastUsedAt), Text(time.Now().UTC()),
 	); err != nil {
 		return fmt.Errorf("insert api token: %w", err)
 	}
