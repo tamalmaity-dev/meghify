@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -131,6 +132,38 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 		mapError(w, err)
 		return
 	}
+	var appCount, dbCount, s3Count, svcCount int
+	for _, env := range envs {
+		if apps, err := s.store.Applications.ApplicationsByEnvironment(r.Context(), env.ID); err == nil {
+			appCount += len(apps)
+		}
+		if dbs, err := s.store.Resources.DatabasesByEnvironment(r.Context(), env.ID); err == nil {
+			dbCount += len(dbs)
+		}
+		if storages, err := s.store.ObjectStorage.S3StoragesByEnvironment(r.Context(), env.ID); err == nil {
+			s3Count += len(storages)
+		}
+		if svcs, err := s.store.Resources.ServicesByEnvironment(r.Context(), env.ID); err == nil {
+			svcCount += len(svcs)
+		}
+	}
+	if appCount+dbCount+s3Count+svcCount > 0 {
+		var parts []string
+		if appCount > 0 {
+			parts = append(parts, pluralCount(appCount, "application", "applications"))
+		}
+		if dbCount > 0 {
+			parts = append(parts, pluralCount(dbCount, "database", "databases"))
+		}
+		if s3Count > 0 {
+			parts = append(parts, pluralCount(s3Count, "S3 storage", "S3 storages"))
+		}
+		if svcCount > 0 {
+			parts = append(parts, pluralCount(svcCount, "service", "services"))
+		}
+		writeError(w, http.StatusConflict, "delete all resources inside this project first ("+strings.Join(parts, ", ")+")")
+		return
+	}
 	for _, env := range envs {
 		s.teardownEnvironment(r.Context(), env.ID)
 	}
@@ -140,6 +173,13 @@ func (s *Server) deleteProject(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r.Context(), r, "project.delete", "project", id, nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func pluralCount(n int, singular, plural string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %s", n, plural)
 }
 
 // teardownEnvironment removes the workloads inside an environment before its

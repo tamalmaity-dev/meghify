@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Download, RefreshCw, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input, Select } from "@/components/ui/input";
+import { Input } from "@/components/ui/input";
+import { Dropdown } from "@/components/ui/dropdown";
 import { TableToolbar } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 
@@ -253,16 +254,19 @@ export function RuntimeLogs({
                 Stream live
               </label>
               <TimestampsToggle checked={showTimestamps} onChange={setShowTimestamps} />
-              <Select
+              <Dropdown
                 value={tail}
-                onChange={(event) => setTail(event.target.value)}
-                className="w-28"
-              >
-                <option value="100">100 lines</option>
-                <option value="500">500 lines</option>
-                <option value="2000">2000 lines</option>
-                <option value="all">All</option>
-              </Select>
+                onChange={setTail}
+                ariaLabel="Log lines"
+                size="sm"
+                className="w-30"
+                options={[
+                  { value: "100", label: "100 lines" },
+                  { value: "500", label: "500 lines" },
+                  { value: "2000", label: "2000 lines" },
+                  { value: "all", label: "All lines" },
+                ]}
+              />
               <Button
                 variant="ghost"
                 size="icon"

@@ -5,6 +5,12 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
 import { useSession } from "@/lib/session";
+import {
+  getProjectAccent,
+  getProjectColorKey,
+  ProjectColorPicker,
+  setProjectColor,
+} from "@/lib/project-colors";
 import { PageHeader } from "@/components/app-shell";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -15,58 +21,6 @@ import { cn } from "@/lib/utils";
 import type { Project } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
 
-interface ProjectAccent {
-  badge: string;
-  bar: string;
-  card: string;
-}
-
-const PROJECT_ACCENTS: ProjectAccent[] = [
-  {
-    badge: "bg-violet-500/18 text-violet-600 dark:text-violet-300 border-violet-500/30",
-    bar: "from-violet-500 to-purple-500",
-    card: "border-violet-500/20 bg-gradient-to-br from-violet-500/[0.06] via-base to-base hover:border-violet-500/45",
-  },
-  {
-    badge: "bg-sky-500/18 text-sky-600 dark:text-sky-300 border-sky-500/30",
-    bar: "from-sky-500 to-blue-500",
-    card: "border-sky-500/20 bg-gradient-to-br from-sky-500/[0.06] via-base to-base hover:border-sky-500/45",
-  },
-  {
-    badge: "bg-emerald-500/18 text-emerald-600 dark:text-emerald-300 border-emerald-500/30",
-    bar: "from-emerald-500 to-teal-500",
-    card: "border-emerald-500/20 bg-gradient-to-br from-emerald-500/[0.06] via-base to-base hover:border-emerald-500/45",
-  },
-  {
-    badge: "bg-amber-500/18 text-amber-600 dark:text-amber-300 border-amber-500/30",
-    bar: "from-amber-500 to-orange-500",
-    card: "border-amber-500/20 bg-gradient-to-br from-amber-500/[0.06] via-base to-base hover:border-amber-500/45",
-  },
-  {
-    badge: "bg-rose-500/18 text-rose-600 dark:text-rose-300 border-rose-500/30",
-    bar: "from-rose-500 to-pink-500",
-    card: "border-rose-500/20 bg-gradient-to-br from-rose-500/[0.06] via-base to-base hover:border-rose-500/45",
-  },
-  {
-    badge: "bg-cyan-500/18 text-cyan-600 dark:text-cyan-300 border-cyan-500/30",
-    bar: "from-cyan-500 to-sky-500",
-    card: "border-cyan-500/20 bg-gradient-to-br from-cyan-500/[0.06] via-base to-base hover:border-cyan-500/45",
-  },
-  {
-    badge: "bg-indigo-500/18 text-indigo-600 dark:text-indigo-300 border-indigo-500/30",
-    bar: "from-indigo-500 to-violet-500",
-    card: "border-indigo-500/20 bg-gradient-to-br from-indigo-500/[0.06] via-base to-base hover:border-indigo-500/45",
-  },
-];
-
-function projectAccent(name: string): ProjectAccent {
-  let hash = 0;
-  for (let i = 0; i < name.length; i += 1) {
-    hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-  }
-  return PROJECT_ACCENTS[hash % PROJECT_ACCENTS.length];
-}
-
 export function ProjectsPage() {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -75,10 +29,13 @@ export function ProjectsPage() {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [color, setColor] = useState("violet");
   const [editTarget, setEditTarget] = useState<Project | null>(null);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
+  const [editColor, setEditColor] = useState("violet");
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null);
+  const [, setColorVersion] = useState(0);
 
   const projects = useQuery({
     queryKey: ["projects"],
@@ -88,10 +45,13 @@ export function ProjectsPage() {
   const create = useMutation({
     mutationFn: () => api.post<Project>("/projects", { name, description }),
     onSuccess: async (project) => {
+      setProjectColor(project.id, color);
+      setColorVersion((v) => v + 1);
       await queryClient.invalidateQueries({ queryKey: ["projects"] });
       setOpen(false);
       setName("");
       setDescription("");
+      setColor("violet");
       return navigate({ to: "/projects/$projectId", params: { projectId: project.id } });
     },
   });
@@ -100,6 +60,8 @@ export function ProjectsPage() {
     mutationFn: ({ id, name, description }: { id: string; name: string; description: string }) =>
       api.put(`/projects/${id}`, { name: name.trim(), description: description.trim() }),
     onSuccess: async (_data, vars) => {
+      setProjectColor(vars.id, editColor);
+      setColorVersion((v) => v + 1);
       toast.success("Project updated");
       setEditTarget(null);
       await Promise.all([
@@ -174,7 +136,7 @@ export function ProjectsPage() {
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {(projects.data ?? []).map((project) => {
-            const accent = projectAccent(project.name);
+            const accent = getProjectAccent(project.id, project.name);
             return (
               <Link
                 key={project.id}
@@ -213,6 +175,7 @@ export function ProjectsPage() {
                                 setEditTarget(project);
                                 setEditName(project.name);
                                 setEditDescription(project.description ?? "");
+                                setEditColor(getProjectColorKey(project.id, project.name));
                               }}
                             >
                               <Pencil className="h-3.5 w-3.5" />
@@ -276,7 +239,7 @@ export function ProjectsPage() {
           </>
         }
       >
-        <div className="space-y-3">
+        <div className="space-y-3.5">
           <div>
             <Label htmlFor="project-name">Name</Label>
             <Input
@@ -303,6 +266,10 @@ export function ProjectsPage() {
               className="font-sans text-[13px]"
             />
           </div>
+          <div>
+            <Label>Card color</Label>
+            <ProjectColorPicker value={color} onChange={setColor} />
+          </div>
           {create.isError && (
             <p className="text-[11px] text-danger">{String(create.error)}</p>
           )}
@@ -313,7 +280,7 @@ export function ProjectsPage() {
         open={editTarget !== null}
         onClose={() => setEditTarget(null)}
         title="Edit project"
-        description="Update the project name and description."
+        description="Update the project name, description, and card color."
         icon={<Pencil className="h-4 w-4" />}
         footer={
           <>
@@ -333,7 +300,7 @@ export function ProjectsPage() {
           </>
         }
       >
-        <div className="space-y-3">
+        <div className="space-y-3.5">
           <div>
             <Label htmlFor="edit-project-name">Name</Label>
             <Input
@@ -360,6 +327,10 @@ export function ProjectsPage() {
               className="font-sans text-[13px]"
             />
           </div>
+          <div>
+            <Label>Card color</Label>
+            <ProjectColorPicker value={editColor} onChange={setEditColor} />
+          </div>
         </div>
       </Modal>
 
@@ -368,7 +339,7 @@ export function ProjectsPage() {
         onClose={() => setDeleteTarget(null)}
         onConfirm={() => deleteTarget && remove.mutate(deleteTarget.id)}
         title="Delete project"
-        description="This permanently deletes the project and everything inside it — all applications, databases, containers, volumes and data."
+        description="Delete all applications, databases, S3 storages, and services inside this project before deleting the project itself."
         confirmLabel={remove.isPending ? "Deleting…" : "Delete project"}
         requireText={deleteTarget?.name ?? ""}
         loading={remove.isPending}

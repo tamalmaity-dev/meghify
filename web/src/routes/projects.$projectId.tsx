@@ -37,6 +37,11 @@ import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { Modal, ConfirmDialog } from "@/components/ui/modal";
 import { Dropdown } from "@/components/ui/dropdown";
+import {
+  getProjectColorKey,
+  ProjectColorPicker,
+  setProjectColor,
+} from "@/lib/project-colors";
 import type {
   Application,
   Database,
@@ -656,6 +661,7 @@ export function ProjectDetailPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
+  const [editColor, setEditColor] = useState("violet");
 
   const updateProject = useMutation({
     mutationFn: () =>
@@ -664,6 +670,7 @@ export function ProjectDetailPage() {
         description: editDescription.trim(),
       }),
     onSuccess: async () => {
+      setProjectColor(projectId, editColor);
       toast.success("Project updated");
       setEditOpen(false);
       await Promise.all([
@@ -691,6 +698,12 @@ export function ProjectDetailPage() {
   const projectDbCount = (databases.data ?? []).filter((db) =>
     projectEnvIds.has(db.environmentId),
   ).length;
+  const projectS3Count = (s3Storages.data ?? []).filter((s) =>
+    projectEnvIds.has(s.environmentId),
+  ).length;
+  const projectServiceCount = serviceList.length;
+  const hasProjectResources =
+    projectAppCount + projectDbCount + projectS3Count + projectServiceCount > 0;
 
   const closeCredentials = () => {
     setCredentials(null);
@@ -818,6 +831,7 @@ export function ProjectDetailPage() {
                     onClick={() => {
                       setEditName(project.data?.name ?? "");
                       setEditDescription(project.data?.description ?? "");
+                      setEditColor(getProjectColorKey(projectId, project.data?.name ?? ""));
                       setEditOpen(true);
                     }}
                   >
@@ -2389,6 +2403,10 @@ export function ProjectDetailPage() {
               className="font-sans text-[13px]"
             />
           </div>
+          <div>
+            <Label>Card color</Label>
+            <ProjectColorPicker value={editColor} onChange={setEditColor} />
+          </div>
         </div>
       </Modal>
 
@@ -2397,16 +2415,35 @@ export function ProjectDetailPage() {
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => deleteProject.mutate()}
         title="Delete project"
-        description="This permanently deletes the project and everything inside it — all applications, databases, containers, volumes and data. This cannot be undone."
+        description={
+          hasProjectResources
+            ? "You must delete all resources inside this project before the project itself can be deleted."
+            : "This permanently deletes the empty project. This cannot be undone."
+        }
         confirmLabel={deleteProject.isPending ? "Deleting…" : "Delete project"}
-        requireText={project.data?.name ?? ""}
+        requireText={hasProjectResources ? undefined : (project.data?.name ?? "")}
         loading={deleteProject.isPending}
+        confirmDisabled={hasProjectResources}
       >
-        <p className="text-[12px] text-muted">
-          This project contains {projectAppCount} application
-          {projectAppCount === 1 ? "" : "s"} and {projectDbCount} database
-          {projectDbCount === 1 ? "" : "s"}.
-        </p>
+        {hasProjectResources && (
+          <div className="rounded-xl border border-warn/30 bg-warn/10 px-3.5 py-2.5 text-[12px] leading-relaxed text-warn">
+            <p className="font-medium">Remove these resources first:</p>
+            <ul className="mt-1 list-inside list-disc space-y-0.5 text-[11.5px]">
+              {projectAppCount > 0 && (
+                <li>{projectAppCount} application{projectAppCount === 1 ? "" : "s"}</li>
+              )}
+              {projectDbCount > 0 && (
+                <li>{projectDbCount} database{projectDbCount === 1 ? "" : "s"}</li>
+              )}
+              {projectS3Count > 0 && (
+                <li>{projectS3Count} S3 storage{projectS3Count === 1 ? "" : "s"}</li>
+              )}
+              {projectServiceCount > 0 && (
+                <li>{projectServiceCount} managed service{projectServiceCount === 1 ? "" : "s"}</li>
+              )}
+            </ul>
+          </div>
+        )}
       </ConfirmDialog>
 
       <GitHubAppDialog open={newAppOpen} onClose={() => setNewAppOpen(false)} />

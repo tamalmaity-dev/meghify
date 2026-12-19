@@ -137,6 +137,7 @@ export function ConfirmDialog({
   requireText,
   requireLabel,
   loading = false,
+  confirmDisabled = false,
   children,
 }: {
   open: boolean;
@@ -150,6 +151,7 @@ export function ConfirmDialog({
   requireText?: string;
   requireLabel?: string;
   loading?: boolean;
+  confirmDisabled?: boolean;
   children?: React.ReactNode;
 }) {
   const [typed, setTyped] = React.useState("");
@@ -158,7 +160,8 @@ export function ConfirmDialog({
     if (open) setTyped("");
   }, [open]);
 
-  const blocked = loading || (requireText ? typed.trim() !== requireText : false);
+  const blocked =
+    loading || confirmDisabled || (requireText ? typed.trim() !== requireText : false);
 
   return (
     <Modal

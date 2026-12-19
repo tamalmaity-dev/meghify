@@ -5,7 +5,8 @@ import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input, Label, Select, Textarea } from "@/components/ui/input";
+import { Input, Label, Textarea } from "@/components/ui/input";
+import { Dropdown } from "@/components/ui/dropdown";
 import { Modal } from "@/components/ui/modal";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
 import type { EnvVar } from "@/lib/types";
@@ -335,17 +336,18 @@ function NormalView({
             aria-label="Search environment variables"
           />
         </div>
-        <Select
+        <Dropdown
           value={filter}
-          onChange={(event) => onFilter(event.target.value as Filter)}
+          onChange={(val) => onFilter(val as Filter)}
           className="w-44"
-          aria-label="Filter variables"
-        >
-          <option value="all">All variables</option>
-          <option value="build">Build time only</option>
-          <option value="runtime">Runtime only</option>
-          <option value="secret">Secret only</option>
-        </Select>
+          ariaLabel="Filter variables"
+          options={[
+            { value: "all", label: "All variables" },
+            { value: "build", label: "Build time only" },
+            { value: "runtime", label: "Runtime only" },
+            { value: "secret", label: "Secret only" },
+          ]}
+        />
         <Button variant="primary" onClick={onAdd}>
           <Plus className="h-3.5 w-3.5" /> Add
         </Button>
