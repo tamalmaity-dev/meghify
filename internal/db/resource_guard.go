@@ -397,8 +397,8 @@ func (r *ResourceGuardRepo) ContainerMetricPoints(ctx context.Context, kind, wor
 		bucketExpr = "floor(extract(epoch FROM recorded_at) / ?)"
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT at, AVG(cpu_sum), CAST(AVG(memory_sum) AS BIGINT),
-		        CAST(AVG(storage_sum) AS BIGINT), AVG(container_count)
+		`SELECT MIN(at), AVG(cpu_sum), CAST(AVG(memory_sum) AS BIGINT),
+		        CAST(AVG(storage_sum) AS BIGINT), AVG(container_count * 1.0)
 		   FROM (
 		     SELECT MIN(recorded_at) AS at, `+bucketExpr+` AS bucket,
 		            SUM(cpu_percent) AS cpu_sum,

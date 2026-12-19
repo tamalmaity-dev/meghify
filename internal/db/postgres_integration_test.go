@@ -65,15 +65,22 @@ func TestPostgresMigrationsAndRepos(t *testing.T) {
 
 	// Container metric charts use the same epoch-bucket aggregation on
 	// Postgres, including the numeric AVG cast back to BIGINT memory bytes.
+	// Two containers at the first instant must SUM into the combined point
+	// (this also guards the bare-column GROUP BY Postgres rejects), then
+	// buckets average the combined instants.
 	containerBase := time.Now().UTC().Truncate(time.Minute)
 	var metricRows []*ContainerMetric
 	for i, cpu := range []float64{12.5, 22.5} {
 		metricRows = append(metricRows, &ContainerMetric{
-			ID: NewID(), WorkloadKind: GuardWorkloadApplication, WorkloadID: "pg-app",
-			CPUPercent: cpu, MemoryBytes: int64(100 + i*100),
+			ID: NewID(), WorkloadKind: GuardWorkloadApplication, WorkloadID: "pg-app", ContainerID: "c1",
+			CPUPercent: cpu, MemoryBytes: int64(100 + i*100), StorageBytes: int64(i * 10),
 			RecordedAt: containerBase.Add(time.Duration(i) * 15 * time.Second),
 		})
 	}
+	metricRows = append(metricRows, &ContainerMetric{
+		ID: NewID(), WorkloadKind: GuardWorkloadApplication, WorkloadID: "pg-app", ContainerID: "c2",
+		CPUPercent: 7.5, MemoryBytes: 50, StorageBytes: 10, RecordedAt: containerBase,
+	})
 	if err := store.ResourceGuard.InsertContainerMetrics(ctx, metricRows); err != nil {
 		t.Fatalf("insert container metrics: %v", err)
 	}
@@ -82,7 +89,10 @@ func TestPostgresMigrationsAndRepos(t *testing.T) {
 	if err != nil {
 		t.Fatalf("container metric points: %v", err)
 	}
-	if len(metricPoints) != 1 || metricPoints[0].CPUPercent != 17.5 || metricPoints[0].MemoryBytes != 150 {
+	// Combined instants: t0 = 20% / 150 / 10 across 2 containers,
+	// t+15 = 22.5% / 200 / 10 across 1 -> bucket averages 21.25 / 175 / 10.
+	if len(metricPoints) != 1 || metricPoints[0].CPUPercent != 21.25 ||
+		metricPoints[0].MemoryBytes != 175 || metricPoints[0].StorageBytes != 10 || metricPoints[0].Containers != 1.5 {
 		t.Fatalf("container metric points = %+v", metricPoints)
 	}
 
