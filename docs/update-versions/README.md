@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.48.2](0.48.2.md) | 2026-12-19 | Fix: `POST /api/me/verify-password` route (was shadowed by `/api/auth`); reusable multi-step `DestructiveDeleteDialog` (Options → Warning + Copyable Name → Password Final Confirmation) wired into Managed services & Projects |
 | [0.48.1](0.48.1.md) | 2026-12-19 | Fix: remove duplicate `verifyPassword` declarations in `handlers_auth.go` that broke `v0.48.0` cross-compile release builds |
 | [0.48.0](0.48.0.md) | 2026-12-19 | Password recovery via CLI (`meghify reset-password`) and Email ("Forgot password?" with migration `028_password_resets`, SHA-256 single-use tokens, session revocation, no enumeration); password-verified destructive deletes (`POST /api/auth/verify-password` + `ConfirmDialog` `requirePassword`); full `docs/password-reset.md` guide; production-grade, SEO-friendly `README.md` |
 | [0.47.2](0.47.2.md) | 2026-12-19 | Manual project color picker (7 swatches in New/Edit project modals); safe project deletion guard blocking deletion with `409 Conflict` + UI warning until all apps/DBs/S3/services are removed; reusable `Dropdown` in Runtime logs & Env panel; upgraded Settings → Account password UI with show/hide toggles & strength meter |
