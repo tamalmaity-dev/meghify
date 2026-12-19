@@ -30,10 +30,10 @@ import { useSession } from "@/lib/session";
 import { PageHeader } from "@/components/app-shell";
 import { GitHubAppDialog } from "@/components/github-app-dialog";
 import { DatabaseStartupLogsModal } from "@/components/database-startup-logs";
+import { ProjectResources } from "@/components/project-resources";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
-import { StatusBadge } from "@/components/ui/badge";
 import { Modal } from "@/components/ui/modal";
 import type {
   Application,
@@ -373,8 +373,6 @@ function randomToken(length: number) {
 }
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-const initials = (name: string) => name.trim().slice(0, 2).toUpperCase() || "AP";
 
 /** github.com unless the source points at a GitHub Enterprise server. */
 const gitHubWebBase = (app: GitHubApp) => app.baseUrl || "https://github.com";
@@ -829,223 +827,16 @@ export function ProjectDetailPage() {
             </div>
           )}
 
-          <Card className="mb-4">
-            <CardHeader>
-              <CardTitle>Applications</CardTitle>
-              <span className="text-[11px] text-faint">
-                {appList.length === 1 ? "1 application" : `${appList.length} applications`}
-              </span>
-            </CardHeader>
-            <CardContent className={appList.length === 0 ? "p-0" : "p-3 pt-3"}>
-              {appList.length === 0 ? (
-                <p className="px-4 py-6 text-center text-[12px] text-muted">
-                  {isAdmin ? (
-                    <>
-                      No applications yet -{" "}
-                      <button className="font-medium text-brand hover:underline" onClick={() => setView("choose")}>
-                        add a resource
-                      </button>
-                      .
-                    </>
-                  ) : (
-                    "No applications yet. An administrator can add one."
-                  )}
-                </p>
-              ) : (
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {appList.map((app) => (
-                    <Link
-                      key={app.id}
-                      to="/applications/$applicationId"
-                      params={{ applicationId: app.id }}
-                      className="group flex items-center gap-3 rounded-lg border border-line/70 bg-recessed/40 px-3.5 py-3 transition-colors hover:border-brand/50 hover:bg-recessed/80"
-                    >
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand/12 text-[10px] font-semibold text-brand uppercase">
-                        {initials(app.name)}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2">
-                          <span className="truncate text-[13px] font-semibold text-ink">{app.name}</span>
-                          <StatusBadge status={app.status} />
-                        </span>
-                        <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
-                          {app.gitRepository || "no repository"}
-                          {app.gitBranch && app.buildPack !== "image" ? ` @ ${app.gitBranch}` : ""}
-                        </span>
-                      </span>
-                      <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Databases</CardTitle>
-              <span className="text-[11px] text-faint">
-                {dbList.length === 1 ? "1 database" : `${dbList.length} databases`}
-              </span>
-            </CardHeader>
-            <CardContent className={dbList.length === 0 ? "p-0" : "p-3 pt-3"}>
-              {dbList.length === 0 ? (
-                <p className="px-4 py-6 text-center text-[12px] text-muted">
-                  {isAdmin ? (
-                    <>
-                      No databases yet -{" "}
-                      <button className="font-medium text-brand hover:underline" onClick={() => setView("choose")}>
-                        add a resource
-                      </button>
-                      .
-                    </>
-                  ) : (
-                    "No databases yet. An administrator can add one."
-                  )}
-                </p>
-              ) : (
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {dbList.map((db) => (
-                    <Link
-                      key={db.id}
-                      to="/databases/$databaseId"
-                      params={{ databaseId: db.id }}
-                      className="group flex items-center gap-3 rounded-lg border border-line/70 bg-recessed/40 px-3.5 py-3 transition-colors hover:border-brand/45"
-                    >
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-ok/12 text-ok">
-                        <DatabaseIcon className="h-4 w-4" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2">
-                          <span className="truncate text-[13px] font-semibold text-ink group-hover:text-brand">
-                            {db.name}
-                          </span>
-                          <StatusBadge status={db.status} />
-                        </span>
-                        <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
-                          {db.image || `${db.kind} ${db.version}`}
-                          {db.publicPort ? ` Â· port ${db.publicPort}` : ""}
-                        </span>
-                      </span>
-                      <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card className="mt-4">
-            <CardHeader>
-              <CardTitle>Object storage</CardTitle>
-              <span className="text-[11px] text-faint">
-                {s3List.length === 1 ? "1 storage" : `${s3List.length} storages`}
-              </span>
-            </CardHeader>
-            <CardContent className={s3List.length === 0 ? "p-0" : "p-3 pt-3"}>
-              {s3List.length === 0 ? (
-                <p className="px-4 py-6 text-center text-[12px] text-muted">
-                  {isAdmin ? (
-                    <>
-                      No S3 storage yet -{" "}
-                      <button className="font-medium text-brand hover:underline" onClick={() => setView("choose")}>
-                        add a resource
-                      </button>
-                      .
-                    </>
-                  ) : (
-                    "No S3 storage yet. An administrator can add one."
-                  )}
-                </p>
-              ) : (
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {s3List.map((storage) => (
-                    <Link
-                      key={storage.id}
-                      to="/s3-storages/$storageId"
-                      params={{ storageId: storage.id }}
-                      className="group flex items-center gap-3 rounded-lg border border-line/70 bg-recessed/40 px-3.5 py-3 transition-colors hover:border-brand/45"
-                    >
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
-                        <HardDrive className="h-4 w-4" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2">
-                          <span className="truncate text-[13px] font-semibold text-ink group-hover:text-brand">
-                            {storage.name}
-                          </span>
-                          <StatusBadge status={storage.status} />
-                        </span>
-                        <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
-                          {storage.engine === "garage" ? "Garage" : "SeaweedFS"} · S3 object storage
-                        </span>
-                      </span>
-                      <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card className="mt-4">
-            <CardHeader>
-              <CardTitle>Managed services</CardTitle>
-              <span className="text-[11px] text-faint">
-                {serviceList.length === 1 ? "1 service" : `${serviceList.length} services`}
-              </span>
-            </CardHeader>
-            <CardContent className={serviceList.length === 0 ? "p-0" : "p-3 pt-3"}>
-              {serviceList.length === 0 ? (
-                <p className="px-4 py-6 text-center text-[12px] text-muted">
-                  {isAdmin ? (
-                    <>
-                      No managed services yet -{" "}
-                      <button className="font-medium text-brand hover:underline" onClick={() => setView("choose")}>
-                        add a resource
-                      </button>
-                      .
-                    </>
-                  ) : (
-                    "No managed services yet. An administrator can add one."
-                  )}
-                </p>
-              ) : (
-                <div className="grid gap-2.5 sm:grid-cols-2">
-                  {serviceList.map((service) => {
-                    const card = SERVICE_CARDS.find((item) => item.kind === service.kind);
-                    return (
-                      <Link
-                        key={service.id}
-                        to="/services/$serviceId"
-                        params={{ serviceId: service.id }}
-                        className="group flex items-center gap-3 rounded-lg border border-line/70 bg-recessed/40 px-3.5 py-3 transition-colors hover:border-brand/45"
-                      >
-                        <span
-                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[11px] font-bold ${card?.iconClass ?? "bg-brand/15 text-brand"}`}
-                        >
-                          {card?.monogram ?? <Boxes className="h-4 w-4" />}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center gap-2">
-                            <span className="truncate text-[13px] font-semibold text-ink group-hover:text-brand">
-                              {service.name}
-                            </span>
-                            <StatusBadge status={service.status} />
-                          </span>
-                          <span className="mt-0.5 block truncate font-mono text-[11px] text-muted">
-                            {card?.title ?? service.kind}
-                            {service.endpointHost ? ` - ${service.endpointHost}` : ""}
-                          </span>
-                        </span>
-                        <ChevronRight className="h-4 w-4 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
-                      </Link>
-                    );
-                  })}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+          <ProjectResources
+            applications={appList}
+            databases={dbList}
+            storages={s3List}
+            services={serviceList}
+            nodes={isAdmin ? nodes.data : undefined}
+            showServer={isAdmin}
+            canManage={isAdmin}
+            onAdd={() => setView("choose")}
+          />
         </>
       ) : githubStep === "apps" ? (
         <>
