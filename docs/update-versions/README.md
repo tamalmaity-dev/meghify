@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.48.5](0.48.5.md) | 2026-12-20 | Managed services: searchable Service dropdown with live status dots in Runtime logs; ANSI escape stripping in runtime logs; Environment variables section + View Docker Compose viewer; auto-generated `<kind>-<token>` service names |
 | [0.48.4](0.48.4.md) | 2026-12-20 | Fix: PostgreSQL `SQLSTATE 22003` node memory overflow (`0 vCPU · 0 B`); dynamic PostgreSQL/SQLite label in Settings → General; scannable QR code for 2FA (`qrcode.react`); 3-step `DestructiveDeleteDialog` on Databases; `install.sh` `reset-password` forwarding + CLI hint on `/login`; descriptive backup filenames (`pg-dump-meghify-<unix>-<id>.sql`); fix `"Creating…"` mojibake |
 | [0.48.3](0.48.3.md) | 2026-12-20 | Fix: copy-to-clipboard HTTP fallback (`copyToClipboard`) so copy buttons work on plain HTTP IP origins across Delete dialogs, Terminal, Updates, Services, Backups & GitHub sources |
 | [0.48.2](0.48.2.md) | 2026-12-19 | Fix: `POST /api/me/verify-password` route (was shadowed by `/api/auth`); reusable multi-step `DestructiveDeleteDialog` (Options → Warning + Copyable Name → Password Final Confirmation) wired into Managed services & Projects |
