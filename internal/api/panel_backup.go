@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/robfig/cron/v3"
 
 	"github.com/tamalmaity-dev/meghify/internal/config"
 	"github.com/tamalmaity-dev/meghify/internal/docker"
@@ -26,10 +28,50 @@ import (
 // being backed up) means the backups survive losing the database itself.
 const (
 	panelBackupSubdir   = "panel"
-	panelBackupKeep     = 10
 	panelBackupHelper   = "panel-db-dump"
 	panelBackupHelperID = "panel-backup"
+
+	panelBackupSettingsKey     = "panel_backup.settings"
+	panelBackupDefaultSchedule = "0 3 * * *"
+	// panelBackupHardCap bounds the directory when retention is disabled; the
+	// operator's day-based retention is applied first.
+	panelBackupHardCap = 100
 )
+
+// errPanelBackupBusy is returned when another backup (manual or scheduled) is
+// already running.
+var errPanelBackupBusy = errors.New("a backup is already in progress")
+
+// panelBackupSettings is the operator's automatic-backup policy. It lives in
+// the panel database (unlike the backup files themselves) so it survives
+// restarts and is restored with a backup.
+type panelBackupSettings struct {
+	Enabled bool `json:"enabled"`
+	// Schedule is a standard five-field cron expression in the server's
+	// timezone.
+	Schedule string `json:"schedule"`
+	// RetentionDays deletes backups older than N days after every run; 0
+	// keeps everything (up to the hard cap).
+	RetentionDays int `json:"retentionDays"`
+}
+
+func defaultPanelBackupSettings() panelBackupSettings {
+	return panelBackupSettings{
+		Enabled:       false,
+		Schedule:      panelBackupDefaultSchedule,
+		RetentionDays: 3,
+	}
+}
+
+func (p panelBackupSettings) validate() error {
+	if _, err := cron.ParseStandard(strings.TrimSpace(p.Schedule)); err != nil {
+		return fmt.Errorf("schedule must be a five-field cron expression: %v", err)
+	}
+	if p.RetentionDays < 0 || p.RetentionDays > 365 {
+		return errors.New("retention must be between 0 and 365 days (0 keeps everything)")
+	}
+	return nil
+}
 
 // panelBackupName is both the accepted filename shape and the path-traversal
 // guard: no separators, no leading dot, only the timestamp and extension.
@@ -107,18 +149,123 @@ func listPanelBackupFiles(dataDir string) ([]panelBackupFile, error) {
 	return out, nil
 }
 
-// prunePanelBackups keeps the newest panelBackupKeep artifacts.
-func prunePanelBackups(dataDir string) {
+// prunePanelBackups applies the retention policy: artifacts older than
+// retentionDays are removed (0 keeps everything) and the hard cap always keeps
+// the newest ones. It runs after every backup and on every scheduler tick, so
+// lowering the retention takes effect within a minute even with no new backup.
+func prunePanelBackups(dataDir string, retentionDays int) {
 	files, err := listPanelBackupFiles(dataDir)
 	if err != nil {
 		return
 	}
+	cutoff := time.Time{}
+	if retentionDays > 0 {
+		cutoff = time.Now().UTC().AddDate(0, 0, -retentionDays)
+	}
 	dir := panelBackupDirectory(dataDir)
 	for i, file := range files {
-		if i < panelBackupKeep {
-			continue
+		expired := !cutoff.IsZero() && file.CreatedAt.Before(cutoff)
+		overCap := i >= panelBackupHardCap
+		if expired || overCap {
+			_ = os.Remove(filepath.Join(dir, file.Name))
 		}
-		_ = os.Remove(filepath.Join(dir, file.Name))
+	}
+}
+
+// loadPanelBackupSettings reads the policy from the panel database, falling
+// back to the defaults for an absent or malformed row.
+func (s *Server) loadPanelBackupSettings(ctx context.Context) (panelBackupSettings, error) {
+	out := defaultPanelBackupSettings()
+	if s.store == nil {
+		return out, nil
+	}
+	raw, err := s.store.GetSetting(ctx, panelBackupSettingsKey)
+	if err != nil {
+		return out, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return out, nil
+	}
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return defaultPanelBackupSettings(), nil
+	}
+	if strings.TrimSpace(out.Schedule) == "" {
+		out.Schedule = panelBackupDefaultSchedule
+	}
+	return out, nil
+}
+
+func (s *Server) savePanelBackupSettings(ctx context.Context, settings panelBackupSettings) error {
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	return s.store.SetSetting(ctx, panelBackupSettingsKey, string(raw))
+}
+
+// RunScheduledPanelBackup is the once-a-minute scheduler hook. It enforces the
+// retention policy and starts a backup when the cron schedule is due. The
+// newest artifact's timestamp is the last-run marker, so no extra state is
+// needed - deleting backups simply makes the next run sooner.
+func (s *Server) RunScheduledPanelBackup(ctx context.Context) {
+	if s.cfg == nil {
+		return
+	}
+	settings, err := s.loadPanelBackupSettings(ctx)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("panel backup: could not read settings", "error", err)
+		}
+		return
+	}
+	prunePanelBackups(s.cfg.DataDir, settings.RetentionDays)
+	if !settings.Enabled {
+		return
+	}
+	schedule, err := cron.ParseStandard(settings.Schedule)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("panel backup: invalid schedule", "schedule", settings.Schedule, "error", err)
+		}
+		return
+	}
+	files, err := listPanelBackupFiles(s.cfg.DataDir)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("panel backup: could not list backups", "error", err)
+		}
+		return
+	}
+	// Cron fields are in the server's local timezone; the artifact timestamp
+	// is UTC, so convert before asking for the next occurrence.
+	if len(files) > 0 && schedule.Next(files[0].CreatedAt.Local()).After(time.Now()) {
+		return
+	}
+	// A failing backup is retried every minute otherwise (the cron tick),
+	// which can be expensive (image pulls, broken connections). Back off 10
+	// minutes between scheduled attempts; manual backups are not affected.
+	s.panelBackupAttemptMu.Lock()
+	recentAttempt := time.Since(s.panelBackupAttemptAt) < 10*time.Minute
+	if !recentAttempt {
+		s.panelBackupAttemptAt = time.Now()
+	}
+	s.panelBackupAttemptMu.Unlock()
+	if recentAttempt {
+		return
+	}
+	backup, err := s.capturePanelBackup(ctx)
+	if err != nil {
+		if errors.Is(err, errPanelBackupBusy) {
+			return
+		}
+		if s.logger != nil {
+			s.logger.Warn("panel backup: scheduled run failed", "error", err)
+		}
+		return
+	}
+	if s.logger != nil {
+		s.logger.Info("panel backup: scheduled backup created",
+			"name", backup.Name, "sizeBytes", backup.SizeBytes)
 	}
 }
 
@@ -129,7 +276,9 @@ func (s *Server) capturePanelBackup(ctx context.Context) (*panelBackupFile, erro
 	if s.cfg == nil {
 		return nil, errors.New("configuration is unavailable")
 	}
-	s.panelBackupMu.Lock()
+	if !s.panelBackupMu.TryLock() {
+		return nil, errPanelBackupBusy
+	}
 	defer s.panelBackupMu.Unlock()
 
 	dir := panelBackupDirectory(s.cfg.DataDir)
@@ -198,7 +347,9 @@ func (s *Server) capturePanelBackup(ctx context.Context) (*panelBackupFile, erro
 		_ = os.Remove(tmpPath)
 		return nil, fmt.Errorf("install backup: %w", err)
 	}
-	prunePanelBackups(s.cfg.DataDir)
+	if settings, err := s.loadPanelBackupSettings(ctx); err == nil {
+		prunePanelBackups(s.cfg.DataDir, settings.RetentionDays)
+	}
 
 	info, err := os.Stat(finalPath)
 	if err != nil {
@@ -423,9 +574,47 @@ func (s *Server) listPanelBackups(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, panelBackupList{Driver: string(s.cfg.Dialect), Backups: files})
 }
 
+func (s *Server) panelBackupSettings(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.loadPanelBackupSettings(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
+func (s *Server) updatePanelBackupSettings(w http.ResponseWriter, r *http.Request) {
+	var body panelBackupSettings
+	if err := decode(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	body.Schedule = strings.TrimSpace(body.Schedule)
+	if err := body.validate(); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.savePanelBackupSettings(r.Context(), body); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// Apply a lowered retention immediately instead of waiting for the tick.
+	prunePanelBackups(s.cfg.DataDir, body.RetentionDays)
+	s.audit(r.Context(), r, "backup.settings", "panel_backup", "", map[string]any{
+		"enabled":       body.Enabled,
+		"schedule":      body.Schedule,
+		"retentionDays": body.RetentionDays,
+	})
+	writeJSON(w, http.StatusOK, body)
+}
+
 func (s *Server) createPanelBackup(w http.ResponseWriter, r *http.Request) {
 	backup, err := s.capturePanelBackup(r.Context())
 	if err != nil {
+		if errors.Is(err, errPanelBackupBusy) {
+			writeError(w, http.StatusConflict, err.Error())
+			return
+		}
 		writeError(w, http.StatusBadGateway, err.Error())
 		return
 	}
@@ -452,6 +641,28 @@ func (s *Server) downloadPanelBackup(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", name))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(w, r, path)
+}
+
+func (s *Server) deleteAllPanelBackups(w http.ResponseWriter, r *http.Request) {
+	files, err := listPanelBackupFiles(s.cfg.DataDir)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	removed := 0
+	for _, file := range files {
+		path, err := panelBackupPath(s.cfg.DataDir, file.Name)
+		if err != nil {
+			continue
+		}
+		if err := os.Remove(path); err == nil {
+			removed++
+		}
+	}
+	s.audit(r.Context(), r, "backup.delete_all", "panel_backup", "", map[string]any{
+		"removed": removed,
+	})
+	writeJSON(w, http.StatusOK, map[string]int{"removed": removed})
 }
 
 func (s *Server) deletePanelBackup(w http.ResponseWriter, r *http.Request) {

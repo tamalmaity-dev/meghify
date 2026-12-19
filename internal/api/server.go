@@ -65,8 +65,11 @@ type Server struct {
 	dockerUsageAt     time.Time
 
 	// panelBackupMu serialises control-plane backups: one dump at a time, and
-	// the helper container has a single fixed name.
-	panelBackupMu sync.Mutex
+	// the helper container has a single fixed name. The attempt timestamp
+	// backs off the scheduler after a failure instead of retrying every minute.
+	panelBackupMu        sync.Mutex
+	panelBackupAttemptMu sync.Mutex
+	panelBackupAttemptAt time.Time
 
 	// malwareMu serialises scan launches; hostScanner is a test seam
 	// (nil means the production host sweep). malwareRemoving is the
@@ -415,7 +418,10 @@ func (s *Server) Router() http.Handler {
 		r.Route("/panel-backups", func(r chi.Router) {
 			r.Use(s.authMW.RequireAdmin)
 			r.Get("/", s.listPanelBackups)
+			r.Delete("/", s.deleteAllPanelBackups)
 			r.Post("/", s.createPanelBackup)
+			r.Get("/settings", s.panelBackupSettings)
+			r.Put("/settings", s.updatePanelBackupSettings)
 			r.Get("/{name}", s.downloadPanelBackup)
 			r.Delete("/{name}", s.deletePanelBackup)
 		})

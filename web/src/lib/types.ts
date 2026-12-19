@@ -62,6 +62,15 @@ export interface PanelBackupList {
   backups: PanelBackup[];
 }
 
+/** Automatic-backup policy stored in the panel database. */
+export interface PanelBackupSettings {
+  enabled: boolean;
+  /** Five-field cron in the server's timezone. */
+  schedule: string;
+  /** Delete backups older than this many days; 0 keeps everything. */
+  retentionDays: number;
+}
+
 export interface UpdateStatus {
   /** Version this panel is running. */
   current: string;

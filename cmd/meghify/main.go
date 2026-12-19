@@ -354,6 +354,11 @@ func run() error {
 	runner.RegisterCronFunc("@every 1m", func(ctx context.Context) {
 		server.MaybeScheduledMalwareScan(ctx)
 	})
+	// Automatic panel-database backups: the schedule check and the retention
+	// sweep are cheap no-ops until an operator enables them.
+	runner.RegisterCronFunc("@every 1m", func(ctx context.Context) {
+		server.RunScheduledPanelBackup(ctx)
+	})
 	httpServer := &http.Server{
 		Addr:              cfg.Addr,
 		Handler:           server.Router(),
