@@ -24,6 +24,7 @@ import {
   Settings,
   ShieldAlert,
   Square,
+  TerminalSquare,
   Trash2,
   Variable,
 } from "lucide-react";
@@ -32,6 +33,7 @@ import { cn, copyToClipboard } from "@/lib/utils";
 import { api, formatBytes } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
 import { RuntimeLogs } from "@/components/runtime-logs";
+import { XTerminal } from "@/components/terminal";
 import { useSession } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -53,6 +55,7 @@ const SECTIONS = [
   { key: "env", label: "Environment variables", icon: Variable },
   { key: "resources", label: "Resources", icon: Cpu },
   { key: "metrics", label: "Metrics", icon: Activity },
+  { key: "terminal", label: "Terminal", icon: TerminalSquare },
   { key: "storage", label: "Persistent storage", icon: HardDrive },
   { key: "credentials", label: "Credentials", icon: KeyRound },
   { key: "deploymentLogs", label: "Deployment log", icon: History },
@@ -554,6 +557,7 @@ export function ServiceDetailPage() {
   const composeGutterRef = useRef<HTMLDivElement>(null);
   const [revealedEnvKeys, setRevealedEnvKeys] = useState<Record<string, boolean>>({});
   const [revealedDbCreds, setRevealedDbCreds] = useState<Record<string, boolean>>({});
+  const [terminalContainer, setTerminalContainer] = useState("");
 
   const serviceQuery = useQuery({
     queryKey: ["service", serviceId],
@@ -668,6 +672,27 @@ export function ServiceDetailPage() {
   });
 
   const containers = service?.containers ?? [];
+  const runningServiceContainers = useMemo(
+    () => containers.filter((c) => c.state === "running"),
+    [containers],
+  );
+  const terminalOptions = useMemo(
+    () =>
+      containers.map((c) => ({
+        value: c.name,
+        label: c.name,
+        description: `${c.service} · ${c.image}`,
+        dotClass: c.state === "running" ? "bg-ok" : "bg-faint",
+        disabled: c.state !== "running",
+      })),
+    [containers],
+  );
+  // The picker starts on the first running container and follows the stack
+  // when that container disappears (stopped or recreated with a new name).
+  const activeTerminalContainer =
+    terminalContainer && containers.some((c) => c.name === terminalContainer && c.state === "running")
+      ? terminalContainer
+      : (runningServiceContainers[0]?.name ?? "");
   const serviceIdShort = (service?.id ?? serviceId).slice(0, 8);
   const serviceUsage = useMemo(() => {
     const names = new Set(containers.map((c) => c.name.replace(/^\//, "")));
@@ -1904,6 +1929,65 @@ export function ServiceDetailPage() {
                 </CardContent>
               </Card>
             </div>
+          )}
+
+          {section === "terminal" && (
+            <Card className="overflow-hidden">
+              <CardHeader className="flex-wrap gap-y-2">
+                <CardTitle>
+                  <span className="inline-flex items-center gap-2">
+                    <TerminalSquare className="h-4 w-4 text-muted" />
+                    Terminal
+                  </span>
+                </CardTitle>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] text-faint">
+                    {runningServiceContainers.length} running container
+                    {runningServiceContainers.length === 1 ? "" : "s"}
+                  </span>
+                  <Dropdown
+                    value={activeTerminalContainer}
+                    options={terminalOptions}
+                    onChange={setTerminalContainer}
+                    placeholder="Select a container"
+                    ariaLabel="Terminal container"
+                    disabled={terminalOptions.length === 0}
+                    className="w-80 max-w-full"
+                    searchable
+                    searchPlaceholder="Search containers…"
+                  />
+                </div>
+              </CardHeader>
+              <CardContent className="p-0">
+                {!isAdmin ? (
+                  <EmptyState
+                    compact
+                    title="Terminal access is admin-only"
+                    icon={<TerminalSquare className="h-4 w-4" />}
+                  />
+                ) : activeTerminalContainer === "" ? (
+                  <EmptyState
+                    compact
+                    title="No running containers"
+                    description="Start or deploy this service to open a shell inside one of its containers."
+                    icon={<TerminalSquare className="h-4 w-4" />}
+                  />
+                ) : (
+                  <div className="h-[26rem] overflow-hidden">
+                    <XTerminal
+                      key={activeTerminalContainer}
+                      url={`${
+                        window.location.protocol === "https:" ? "wss" : "ws"
+                      }://${window.location.host}/api/services/${serviceId}/terminal?container=${encodeURIComponent(activeTerminalContainer)}`}
+                      className="h-full"
+                      title={activeTerminalContainer}
+                      subtitle="service container shell"
+                      banner={"\r\nConnected to service container.\r\n"}
+                    />
+                  </div>
+                )}
+              </CardContent>
+            </Card>
           )}
 
           {section === "storage" && (

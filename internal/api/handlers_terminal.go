@@ -108,6 +108,50 @@ func (s *Server) databaseTerminalSession(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+// serviceTerminal opens a shell inside one container of a managed service's
+// compose stack. The ?container= name is resolved within the service's own
+// compose project (never an arbitrary engine container), so a service
+// terminal can only reach containers the service owns.
+func (s *Server) serviceTerminal(w http.ResponseWriter, r *http.Request) {
+	service, err := s.store.Resources.ServiceByID(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, "service not found")
+		return
+	}
+	client, containerID, err := s.serviceResolveContainer(r.Context(), service, r.URL.Query().Get("container"))
+	if err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	info, err := client.InspectContainer(r.Context(), containerID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if info == nil || info.State == nil || !info.State.Running {
+		writeError(w, http.StatusConflict, "container is not running")
+		return
+	}
+
+	conn, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+
+	ctx := r.Context()
+	session, err := client.ExecInteractive(ctx, docker.ExecOptions{ContainerID: containerID})
+	if err != nil {
+		conn.Close(websocket.StatusInternalError, err.Error())
+		return
+	}
+	defer session.Conn.Close()
+
+	pumpTerminal(ctx, conn, session.Conn, func(rows, cols uint) {
+		_ = client.ResizeExec(ctx, session.ID, rows, cols)
+	})
+}
+
 // containerTerminal attaches a shell to any container on a server. The
 // application-scoped terminal above hides the container name; the global
 // Terminal page needs to open the exact container the operator picked.
