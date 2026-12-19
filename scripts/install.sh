@@ -135,8 +135,11 @@ upd_status() { # <status> <percent> <message>
 fetch_progress() { # <url> <dest> — download while reporting progress (10–60%)
   local url="$1" dest="$2" total="" pid="" size="" pct=10
   if command -v curl >/dev/null 2>&1; then
-    total="$(curl -fsSLI "$url" 2>/dev/null | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}')"
-    curl -fsSL "$url" -o "$dest" &
+    # A failed HEAD (proxy blocks it, rate limit) must not abort the updater
+    # under `set -e`: it only means the size is unknown (indeterminate bar).
+    total="$(curl -fsSLI --connect-timeout 15 --max-time 30 "$url" 2>/dev/null \
+      | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}' || true)"
+    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 "$url" -o "$dest" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
       if [[ -n "$total" && "$total" != "0" && -f "$dest" ]]; then
@@ -152,7 +155,7 @@ fetch_progress() { # <url> <dest> — download while reporting progress (10–60
     wait "$pid" || return 1
   else
     upd_status downloading -1 "Downloading Meghify ${UPD_TO}…"
-    wget -qO "$dest" "$url"
+    wget --tries=3 --timeout=30 -qO "$dest" "$url"
   fi
 }
 
@@ -1057,18 +1060,32 @@ fetch_txt() { fetch "$1" /dev/stdout 2>/dev/null || true; }
 # runs, each phase is published to $DIR/update-status.json (atomically, via
 # tmp + mv) and the panel renders it as a progress bar. Percent -1 means the
 # download size is unknown and the bar is indeterminate.
-UPD_FROM=""; UPD_TO=""
+UPD_FROM=""; UPD_TO=""; UPD_LAST=""
 upd_status() { # <status> <percent> <message>
   upd_tmp="${DIR}/.update-status.tmp.$$"
   printf '{"status":"%s","percent":%s,"message":"%s","fromVersion":"%s","toVersion":"%s","updatedAt":"%s"}\n' \
     "$1" "$2" "$3" "$UPD_FROM" "$UPD_TO" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$upd_tmp" 2>/dev/null \
     && mv -f "$upd_tmp" "${DIR}/update-status.json" 2>/dev/null || true
+  # Echo each phase once to stdout: the panel starts this CLI with its output
+  # appended to update.log, which the Updates page renders as a terminal.
+  if [[ "$1" != "$UPD_LAST" ]]; then
+    UPD_LAST="$1"
+    printf '%s\n' "$3"
+  fi
 }
 fetch_progress() { # <url> <dest> — download while reporting progress (10–60%)
   local url="$1" dest="$2" total="" pid="" size="" pct=10
   if command -v curl >/dev/null 2>&1; then
-    total="$(curl -fsSLI "$url" 2>/dev/null | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}')"
-    curl -fsSL "$url" -o "$dest" &
+    # A failed HEAD (proxy blocks it, rate limit) must not abort the updater
+    # under `set -e`: it only means the size is unknown (indeterminate bar).
+    total="$(curl -fsSLI --connect-timeout 15 --max-time 30 "$url" 2>/dev/null \
+      | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}' || true)"
+    if [[ -n "$total" && "$total" != "0" ]]; then
+      printf '==> %s (%s bytes)\n' "${url##*/}" "$total"
+    else
+      printf '==> %s\n' "${url##*/}"
+    fi
+    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 "$url" -o "$dest" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
       if [[ -n "$total" && "$total" != "0" && -f "$dest" ]]; then
@@ -1081,10 +1098,10 @@ fetch_progress() { # <url> <dest> — download while reporting progress (10–60
       fi
       sleep 1
     done
-    wait "$pid" || return 1
+    wait "$pid" || { printf '!! download failed: %s\n' "$url"; return 1; }
   else
     upd_status downloading -1 "Downloading Meghify ${UPD_TO}…"
-    wget -qO "$dest" "$url"
+    wget --tries=3 --timeout=30 -qO "$dest" "$url"
   fi
 }
 refresh_cli() { # refresh_cli <tag> — reinstall this CLI from the release installer
@@ -1350,6 +1367,7 @@ case "$cmd" in
   update)
     lt="$(latest_tag)"
     if [[ -z "$lt" ]]; then
+      upd_status failed 100 "Could not resolve the latest release (GitHub API limit?)"
       echo "could not resolve the latest release (GitHub API limit? try again soon)" >&2
       exit 1
     fi
@@ -1368,6 +1386,14 @@ case "$cmd" in
       exit 0
     fi
     UPD_TO="$lt"; UPD_FROM="$cur"
+    # Fresh transcript per attempt: the panel starts this CLI with stdout and
+    # stderr appended to update.log and the Updates page renders it as a
+    # terminal, so the download and install steps are visible while they run.
+    : > "${DIR}/update.log" 2>/dev/null || true
+    # A dead updater (network error under `set -e`, full disk) must not leave
+    # "downloading" frozen until the panel calls it stalled: record the exit
+    # code in the status file instead.
+    trap 'code=$?; if (( code != 0 )) && [[ "${UPD_LAST:-}" != failed ]]; then upd_status failed 100 "Update failed (exit ${code})"; fi' EXIT
     upd_status downloading 5 "Downloading Meghify ${lt}…"
     if serviced; then
       if [[ -n "$cur" && "$cur" == "$lt_nv" ]]; then

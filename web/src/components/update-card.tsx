@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
@@ -25,6 +25,7 @@ import {
   refreshUpdateCheck,
   UPDATE_STEPS,
   useUpdateCheck,
+  useUpdateLog,
   useUpdateState,
 } from "@/lib/update";
 
@@ -220,6 +221,60 @@ export function WhatsNewCard() {
   );
 }
 
+/**
+ * Terminal-style transcript of the updater: the GitHub binary download, its
+ * size, extraction and install steps, captured from the CLI's output.
+ */
+function UpdateTerminal({ log }: { log: string }) {
+  const ref = useRef<HTMLPreElement>(null);
+  const lines = useMemo(
+    () => log.split("\n").filter((line) => line.trim() !== "").slice(-120),
+    [log],
+  );
+  useEffect(() => {
+    const node = ref.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [log]);
+  return (
+    <div className="overflow-hidden rounded-lg border border-line/70 bg-[#0f1117]">
+      <div className="flex items-center justify-between border-b border-white/8 px-3 py-1.5">
+        <span className="font-mono text-[10px] tracking-wide text-zinc-500">
+          update terminal
+        </span>
+        <span className="flex gap-1" aria-hidden>
+          <span className="h-1.5 w-1.5 rounded-full bg-white/15" />
+          <span className="h-1.5 w-1.5 rounded-full bg-white/15" />
+          <span className="h-1.5 w-1.5 rounded-full bg-white/15" />
+        </span>
+      </div>
+      <pre
+        ref={ref}
+        className="max-h-40 min-h-16 overflow-auto p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-300"
+      >
+        {lines.length === 0 ? (
+          <span className="text-zinc-500">$ waiting for updater output…</span>
+        ) : (
+          lines.map((line, index) => (
+            <div
+              key={index}
+              className={cn(
+                line.startsWith("!!")
+                  ? "text-rose-400"
+                  : line.startsWith("==>")
+                    ? "text-emerald-300/90"
+                    : undefined,
+              )}
+            >
+              {line}
+            </div>
+          ))
+        )}
+        <span className="animate-pulse text-zinc-400">▍</span>
+      </pre>
+    </div>
+  );
+}
+
 export function UpdateCard({
   currentVersion,
   canUpdate = false,
@@ -234,8 +289,17 @@ export function UpdateCard({
   // Shared with the shell badge, the dashboard banner and the global
   // progress banner: one cached check, one session, one progress poll.
   const update = useUpdateCheck();
-  const { progress: upd, unreachable, updatingTo, completedTo, stalled, stepIndex, percent } =
-    useUpdateState();
+  const {
+    progress: upd,
+    unreachable,
+    updatingTo,
+    completedTo,
+    failed,
+    stalled,
+    stepIndex,
+    percent,
+  } = useUpdateState();
+  const updateLog = useUpdateLog(updatingTo !== null || failed !== null);
 
   const status = update.data;
   const current = status?.current ?? currentVersion ?? "dev";
@@ -432,6 +496,7 @@ export function UpdateCard({
                       </li>
                     ))}
                   </ol>
+                  <UpdateTerminal log={updateLog.data?.log ?? ""} />
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                     <p className="text-[11px] text-muted">
                       {stalled
@@ -465,6 +530,13 @@ export function UpdateCard({
                     ? status.applyBlockedReason ?? "This install cannot update from the panel."
                     : "Ask an administrator to apply the update."}
                 </p>
+              )}
+
+              {!updatingTo && failed && (
+                <div className="space-y-2">
+                  <p className="text-[11px] text-danger">{failed.message ?? "The update failed."}</p>
+                  <UpdateTerminal log={updateLog.data?.log ?? ""} />
+                </div>
               )}
 
               <div className="flex items-center gap-2 border-t border-line/45 pt-2.5">

@@ -470,3 +470,60 @@ func TestUpdateChangelogFallsBackToLocalNotes(t *testing.T) {
 		t.Fatalf("body kept release boilerplate: %q", text)
 	}
 }
+
+func TestUpdateLogEndpoint(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MEGHIFY_UPDATE_STATUS_FILE", filepath.Join(dir, "update-status.json"))
+	server := &Server{}
+
+	get := func() string {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		server.updateLog(recorder, httptest.NewRequest(http.MethodGet, "/api/update/log", nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d: %s", recorder.Code, recorder.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(recorder.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		text, _ := body["log"].(string)
+		return text
+	}
+
+	// No transcript yet: empty, not an error.
+	if got := get(); got != "" {
+		t.Fatalf("empty log = %q", got)
+	}
+
+	content := "==> meghify-linux-amd64.tar.gz (1234 bytes)\nDownloading Meghify v0.50.0...\nupdated to v0.50.0\n"
+	if err := os.WriteFile(filepath.Join(dir, "update.log"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(); got != content {
+		t.Fatalf("log = %q, want %q", got, content)
+	}
+
+	// Oversized transcripts keep only the tail, starting on a line boundary.
+	big := strings.Repeat("old line\n", 20<<10) + "LAST LINE\n"
+	if err := os.WriteFile(filepath.Join(dir, "update.log"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := get()
+	if len(got) > 48<<10 || !strings.HasSuffix(got, "LAST LINE\n") || !strings.HasPrefix(got, "old line") {
+		t.Fatalf("tail log len = %d, head = %q", len(got), got[:min(12, len(got))])
+	}
+}
+
+func TestPosixQuote(t *testing.T) {
+	cases := map[string]string{
+		"/usr/local/bin/meghify": "'/usr/local/bin/meghify'",
+		"/opt/it's here":         `'/opt/it'\''s here'`,
+	}
+	for in, want := range cases {
+		if got := posixQuote(in); got != want {
+			t.Fatalf("posixQuote(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+

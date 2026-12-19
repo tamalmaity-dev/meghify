@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -615,15 +616,45 @@ func runningInContainer() bool {
 }
 
 // runSystemdUpdate starts a transient unit. --no-block returns as soon as the
-// unit is queued; --collect removes it once it exits.
+// unit is queued; --collect removes it once it exits. The updater's stdout and
+// stderr are appended to update.log beside the progress file, so the Updates
+// page can show a terminal of the download/install steps even when the CLI
+// itself is an older version that only prints sparse messages.
 func runSystemdUpdate(cli string) error {
+	logPath := filepath.Join(updateprogress.Dir(), "update.log")
+	script := fmt.Sprintf("%s update >> %s 2>&1", posixQuote(cli), posixQuote(logPath))
 	cmd := exec.Command("systemd-run",
 		"--unit=meghify-update",
 		"--collect",
 		"--no-block",
 		"--description=Meghify panel update",
-		cli, "update")
+		"/bin/sh", "-c", script)
 	return cmd.Run()
+}
+
+// posixQuote single-quotes a value for /bin/sh.
+func posixQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// updateLog returns the tail of the updater transcript for the Updates page's
+// terminal. Missing file reads as an empty log, not an error: an update that
+// has not started (or a CLI that predates the transcript) simply has none.
+func (s *Server) updateLog(w http.ResponseWriter, r *http.Request) {
+	path := filepath.Join(updateprogress.Dir(), "update.log")
+	const maxBytes = 48 << 10
+	logText := ""
+	if data, err := os.ReadFile(path); err == nil {
+		if len(data) > maxBytes {
+			data = data[len(data)-maxBytes:]
+			// Drop a possibly torn first line after the cut.
+			if newline := strings.IndexByte(string(data), '\n'); newline >= 0 {
+				data = data[newline+1:]
+			}
+		}
+		logText = string(data)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"log": logText})
 }
 
 func updateInProgress() bool {

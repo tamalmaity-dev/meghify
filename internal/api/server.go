@@ -173,6 +173,8 @@ func (s *Server) Router() http.Handler {
 		r.Get("/update/changelog", s.updateChangelog)
 		// Self-update progress written by the `meghify update` CLI.
 		r.Get("/update/status", s.updateProgress)
+		// The updater's captured output, shown as a terminal beside the bar.
+		r.Get("/update/log", s.updateLog)
 		// Applying an update is a root-level action, so it stays admin-only.
 		r.Group(func(r chi.Router) {
 			r.Use(s.authMW.RequireAdmin)

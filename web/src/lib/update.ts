@@ -193,6 +193,20 @@ export function useUpdateProgress(active: boolean) {
   });
 }
 
+/**
+ * Polls the updater transcript (the CLI's captured output) for the terminal
+ * shown under the progress bar. Fast while an update is in flight, slow
+ * otherwise so a shell-started `meghify update` is still picked up.
+ */
+export function useUpdateLog(active: boolean) {
+  return useQuery({
+    queryKey: ["update-log"],
+    queryFn: () => api.get<{ log: string }>("/update/log"),
+    refetchInterval: active ? 1_500 : 30_000,
+    retry: false,
+  });
+}
+
 export interface UpdateState {
   session: UpdateSession | null;
   /** Non-stale progress snapshot, or null when idle/stale. */
