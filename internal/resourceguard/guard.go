@@ -86,6 +86,10 @@ type Engine interface {
 	ListContainers(ctx context.Context, labelKey, labelValue string) ([]*docker.ContainerInfo, error)
 	ListAllContainers(ctx context.Context) ([]*docker.ContainerInfo, error)
 	ContainerUsage(ctx context.Context, id string) (*docker.ContainerUsage, error)
+	// ContainerStorageSizes returns writable-layer bytes per container ID
+	// and on-disk bytes per volume name. The engine walks its stores to
+	// answer, so the guard calls it at most once per storage interval.
+	ContainerStorageSizes(ctx context.Context) (containers map[string]int64, volumes map[string]int64, err error)
 	UpdateContainerResources(ctx context.Context, id string, cpuLimit float64, memoryLimit int64) error
 	StopContainer(ctx context.Context, id string, timeout time.Duration) error
 }
@@ -127,6 +131,20 @@ type Guard struct {
 	// inserts by two thirds keeps the metrics tables (and the database behind
 	// them) small with no visible loss on any chart range.
 	lastMetricAt time.Time
+
+	// storageByNode caches the last engine storage walk per node. Measuring
+	// writable layers and volume sizes (`docker system df` scoped to
+	// containers + volumes) is far too expensive for every 30s metric row,
+	// so one walk per node is reused for containerStorageInterval.
+	storageByNode map[string]*storageSnapshot
+}
+
+// storageSnapshot is one engine storage measurement for a node: writable
+// layer bytes per container ID and on-disk bytes per volume name.
+type storageSnapshot struct {
+	at         time.Time
+	containers map[string]int64
+	volumes    map[string]int64
 }
 
 type actionTimes struct {
@@ -225,6 +243,7 @@ func (g *Guard) Run(ctx context.Context) error {
 		g.apps = map[string]*appState{}
 		g.cooldowns = map[string]*actionTimes{}
 		g.nodes = map[string]*nodeState{}
+		g.storageByNode = map[string]*storageSnapshot{}
 		g.mu.Unlock()
 		return nil
 	}
@@ -630,16 +649,45 @@ func siblingsOf(stack []*docker.ContainerInfo, self *docker.ContainerInfo) []*do
 // thinned out.
 const containerMetricInterval = 30 * time.Second
 
+// containerStorageInterval is how often a node's storage walk (writable
+// layers + volume sizes) is refreshed for the Metrics charts. Storage
+// changes slowly next to CPU/RAM, and the walk is the expensive part, so
+// samples in between reuse the last measurement.
+const containerStorageInterval = 5 * time.Minute
+
 // recordMetrics persists this pass's samples for the per-container
 // Metrics charts. Best-effort: a failed insert must never break guarding.
 func (g *Guard) recordMetrics(ctx context.Context, targets []*target, now time.Time) {
 	if len(targets) > 0 && !g.lastMetricAt.IsZero() && now.Sub(g.lastMetricAt) < containerMetricInterval {
 		return
 	}
+	storage := g.storageSnapshots(ctx, targets, now)
+	// A volume shared by several containers of one workload must be
+	// charged once, or the combined chart would count it per container.
+	seenVolumes := map[string]map[string]bool{}
 	rows := make([]*db.ContainerMetric, 0, len(targets))
 	for _, t := range targets {
 		if t.err != nil || t.usage == nil {
 			continue
+		}
+		var storageBytes int64
+		if snapshot := storage[t.nodeID]; snapshot != nil {
+			storageBytes = snapshot.containers[t.container.ID]
+			for _, mount := range t.container.Mounts {
+				if mount.Type != "volume" || mount.Name == "" {
+					continue
+				}
+				charged := seenVolumes[t.workloadKey()]
+				if charged == nil {
+					charged = map[string]bool{}
+					seenVolumes[t.workloadKey()] = charged
+				}
+				if charged[mount.Name] {
+					continue
+				}
+				charged[mount.Name] = true
+				storageBytes += snapshot.volumes[mount.Name]
+			}
 		}
 		rows = append(rows, &db.ContainerMetric{
 			ID:            db.NewID(),
@@ -651,6 +699,7 @@ func (g *Guard) recordMetrics(ctx context.Context, targets []*target, now time.T
 			NodeID:        t.nodeID,
 			CPUPercent:    t.usage.CPUPercent,
 			MemoryBytes:   t.usage.MemoryBytes,
+			StorageBytes:  storageBytes,
 			RecordedAt:    now,
 		})
 	}
@@ -661,6 +710,58 @@ func (g *Guard) recordMetrics(ctx context.Context, targets []*target, now time.T
 	if len(rows) > 0 {
 		g.lastMetricAt = now
 	}
+}
+
+// storageSnapshots returns the cached storage measurement per node,
+// refreshing any measurement older than containerStorageInterval (or not
+// yet taken) with one engine walk. A failed walk keeps the previous
+// measurement but still stamps the attempt, so a struggling engine is not
+// walked on every guard pass.
+func (g *Guard) storageSnapshots(ctx context.Context, targets []*target, now time.Time) map[string]*storageSnapshot {
+	out := make(map[string]*storageSnapshot)
+	clients := make(map[string]Engine)
+	for _, t := range targets {
+		if t.client != nil {
+			clients[t.nodeID] = t.client
+		}
+	}
+
+	g.mu.Lock()
+	if g.storageByNode == nil {
+		g.storageByNode = map[string]*storageSnapshot{}
+	}
+	for nodeID := range clients {
+		if snapshot := g.storageByNode[nodeID]; snapshot != nil && now.Sub(snapshot.at) < containerStorageInterval {
+			out[nodeID] = snapshot
+		}
+	}
+	missing := make(map[string]*storageSnapshot, len(clients)-len(out))
+	for nodeID := range clients {
+		if _, ok := out[nodeID]; !ok {
+			missing[nodeID] = g.storageByNode[nodeID]
+		}
+	}
+	g.mu.Unlock()
+
+	for nodeID, previous := range missing {
+		snapshot := &storageSnapshot{at: now}
+		if previous != nil {
+			snapshot.containers, snapshot.volumes = previous.containers, previous.volumes
+		}
+		measureCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		containers, volumes, err := clients[nodeID].ContainerStorageSizes(measureCtx)
+		cancel()
+		if err != nil {
+			g.logger.Debug("resource guard: storage measurement failed", "node", nodeID, "error", err)
+		} else {
+			snapshot.containers, snapshot.volumes = containers, volumes
+		}
+		g.mu.Lock()
+		g.storageByNode[nodeID] = snapshot
+		g.mu.Unlock()
+		out[nodeID] = snapshot
+	}
+	return out
 }
 
 func (g *Guard) sample(ctx context.Context, targets []*target) {
@@ -1206,6 +1307,7 @@ func (g *Guard) ResetAll() {
 	g.apps = map[string]*appState{}
 	g.cooldowns = map[string]*actionTimes{}
 	g.nodes = map[string]*nodeState{}
+	g.storageByNode = map[string]*storageSnapshot{}
 	g.mu.Unlock()
 }
 

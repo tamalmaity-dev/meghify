@@ -95,6 +95,49 @@ func (c *Client) DiskUsageDetail(ctx context.Context) (DiskUsageReport, []UsageI
 	return report, top, nil
 }
 
+// ContainerStorageSizes returns on-disk sizes keyed by container ID
+// (writable layer only) and by volume name. It asks the engine for just
+// the container and volume categories of `docker system df` — still a
+// walk of the engine's stores, so callers must throttle it (the resource
+// guard refreshes once every few minutes, never per page view). Image
+// layers are excluded on purpose: they are shared between workloads, so
+// charging a service its image size would double-count across services.
+func (c *Client) ContainerStorageSizes(ctx context.Context) (containers map[string]int64, volumes map[string]int64, err error) {
+	usage, err := c.cli.DiskUsage(ctx, types.DiskUsageOptions{Types: []types.DiskUsageObject{
+		types.ContainerObject, types.VolumeObject,
+	}})
+	if err != nil {
+		return nil, nil, fmt.Errorf("disk usage: %w", err)
+	}
+	containers, volumes = storageSizesFromDiskUsage(&usage)
+	return containers, volumes, nil
+}
+
+// storageSizesFromDiskUsage splits one engine disk-usage reply into the
+// container and volume size maps. Pure so the mapping is unit tested
+// without a daemon.
+func storageSizesFromDiskUsage(usage *types.DiskUsage) (containers map[string]int64, volumes map[string]int64) {
+	containers = make(map[string]int64, len(usage.Containers))
+	for _, item := range usage.Containers {
+		if item == nil || item.ID == "" {
+			continue
+		}
+		if item.SizeRw > 0 {
+			containers[item.ID] = item.SizeRw
+		} else if _, ok := containers[item.ID]; !ok {
+			containers[item.ID] = 0
+		}
+	}
+	volumes = make(map[string]int64, len(usage.Volumes))
+	for _, item := range usage.Volumes {
+		if item == nil || item.Name == "" || item.UsageData == nil {
+			continue
+		}
+		volumes[item.Name] = item.UsageData.Size
+	}
+	return containers, volumes
+}
+
 // pruneCandidate is one removal: tags of one image inside one repository, plus
 // the bytes its image carries. Removing the tags untags them from that
 // repository; the engine only frees layers once no reference remains.

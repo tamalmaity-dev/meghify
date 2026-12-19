@@ -222,11 +222,18 @@ its cache volume kept.
 
 ## Per-workload metrics & limits
 
-Every application and database page carries the same two cards: **Metrics**
-(CPU/memory history charts with the same 5m–30d range list as the Resources
-page, built from the resource guard's ~10s samples — captured every pass and
-persisted every 30s — with SQL-side bucket aggregation for long ranges) and
-**Resource limits** (the full Docker constraint set:
+Every application, database, object-storage and managed-service page carries
+the same **Metrics** charts: **combined** CPU, memory and storage history
+with the same 5m–30d range list as the Resources page. For multi-container
+workloads (compose applications and managed services such as Appwrite) each
+chart totals every container in the stack at each sample instant before
+bucketing, so a 15-container stack graphs ~1.6 GB combined RAM — not the
+average container. Samples come from the resource guard's ~10s pass
+(persisted every 30s, SQL-side bucket aggregation for long ranges); storage
+is each container's writable layer plus its attached named volumes (a volume
+shared inside one workload is charged once), re-measured by the guard every
+~5 minutes so opening the page never triggers a disk walk. **Resource
+limits** (the full Docker constraint set:
 CPU limit, CPU weight/shares, CPU set, memory limit, memory reservation,
 memory + swap limit, swappiness — each field explains itself via tooltip
 and links Docker's own constraint docs).

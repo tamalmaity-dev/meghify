@@ -236,6 +236,18 @@ func (s *Server) applicationMetrics(w http.ResponseWriter, r *http.Request) {
 	s.workloadMetrics(w, r, db.GuardWorkloadApplication, app.ID, app.CPULimit, app.MemoryLimit)
 }
 
+// serviceMetrics is the same combined history for a managed service's
+// Metrics section: every container in the stack contributes to one
+// summed CPU/memory/storage series.
+func (s *Server) serviceMetrics(w http.ResponseWriter, r *http.Request) {
+	service, err := s.store.Resources.ServiceByID(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		mapError(w, err)
+		return
+	}
+	s.workloadMetrics(w, r, db.GuardWorkloadService, service.ID, 0, 0)
+}
+
 // databaseMetrics is the same history for a database's Metrics section.
 func (s *Server) databaseMetrics(w http.ResponseWriter, r *http.Request) {
 	database, err := s.store.Resources.DatabaseByID(r.Context(), chi.URLParam(r, "id"))

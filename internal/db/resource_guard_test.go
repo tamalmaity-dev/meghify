@@ -280,3 +280,55 @@ func TestContainerMetricPointsBucketedSQLite(t *testing.T) {
 		t.Fatalf("limited points = %d, want 1", len(limited))
 	}
 }
+
+// Multi-container workloads (compose stacks, managed services) record one
+// row per container at each sample instant. The chart query must sum those
+// rows into the combined total the service used — then average buckets —
+// for CPU, memory and storage alike, instead of averaging containers.
+func TestContainerMetricPointsCombinedContainers(t *testing.T) {
+	store := openStore(t)
+	ctx := context.Background()
+
+	minute := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC).Unix()
+	base := time.Unix(minute, 500_000_000).UTC()
+	row := func(container string, at time.Time, cpu float64, mem, storage int64) *db.ContainerMetric {
+		return &db.ContainerMetric{
+			ID: db.NewID(), WorkloadKind: db.GuardWorkloadService, WorkloadID: "svc-1",
+			ContainerID: container, CPUPercent: cpu, MemoryBytes: mem,
+			StorageBytes: storage, RecordedAt: at,
+		}
+	}
+	rows := []*db.ContainerMetric{
+		// t0: two containers -> combined 40% / 400 / 4000.
+		row("c1", base, 10, 100, 1000),
+		row("c2", base, 30, 300, 3000),
+		// t+15: combined 60% / 600 / 6000.
+		row("c1", base.Add(15*time.Second), 20, 200, 2000),
+		row("c2", base.Add(15*time.Second), 40, 400, 4000),
+		// t+30: c2 stopped -> combined is just c1: 50% / 500 / 5000.
+		row("c1", base.Add(30*time.Second), 50, 500, 5000),
+	}
+	if err := store.ResourceGuard.InsertContainerMetrics(ctx, rows); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	points, err := store.ResourceGuard.ContainerMetricPoints(
+		ctx, db.GuardWorkloadService, "svc-1", base.Add(-time.Second), 30, config.DialectSQLite, 10)
+	if err != nil {
+		t.Fatalf("points: %v", err)
+	}
+	if len(points) != 2 {
+		t.Fatalf("points = %d, want 2 buckets", len(points))
+	}
+	first := points[0]
+	if first.CPUPercent != 50 || first.MemoryBytes != 500 || first.StorageBytes != 5000 {
+		t.Fatalf("first bucket = %+v, want combined averages 50 / 500 / 5000", first)
+	}
+	if first.Containers != 2 {
+		t.Fatalf("first bucket containers = %v, want 2", first.Containers)
+	}
+	second := points[1]
+	if second.CPUPercent != 50 || second.MemoryBytes != 500 || second.StorageBytes != 5000 || second.Containers != 1 {
+		t.Fatalf("second bucket = %+v, want single-container 50 / 500 / 5000 / 1", second)
+	}
+}

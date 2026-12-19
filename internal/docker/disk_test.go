@@ -4,7 +4,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/docker/docker/api/types"
+	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/api/types/volume"
 )
 
 func summary(id string, repo string, tag string, created time.Time, size int64) image.Summary {
@@ -325,5 +328,31 @@ func TestSelectRepoExceptionsUntanglesSharedImage(t *testing.T) {
 	victims := selectRepoExceptions([]image.Summary{shared}, "ghcr.io/tamalmaity-dev/meghify-helper", "ghcr.io/tamalmaity-dev/meghify-helper:v0.6.3")
 	if len(victims) != 1 || len(victims[0].Tags) != 1 || victims[0].Tags[0] != "ghcr.io/tamalmaity-dev/meghify-helper:latest" {
 		t.Fatalf("victims = %+v, want only the :latest tag removed", victims)
+	}
+}
+
+// The metrics storage walk splits one scoped `docker system df` reply
+// into per-container writable-layer sizes and per-volume sizes, skipping
+// the nil/empty entries older engines can return.
+func TestStorageSizesFromDiskUsage(t *testing.T) {
+	usage := &types.DiskUsage{
+		Containers: []*container.Summary{
+			{ID: "c1", SizeRw: 100},
+			{ID: "c2", SizeRw: 0},
+			nil,
+			{ID: "", SizeRw: 50},
+		},
+		Volumes: []*volume.Volume{
+			{Name: "data", UsageData: &volume.UsageData{Size: 700}},
+			{Name: "empty"},
+			nil,
+		},
+	}
+	containers, volumes := storageSizesFromDiskUsage(usage)
+	if containers["c1"] != 100 || containers["c2"] != 0 || len(containers) != 2 {
+		t.Fatalf("containers = %v, want c1=100 c2=0 only", containers)
+	}
+	if volumes["data"] != 700 || len(volumes) != 1 {
+		t.Fatalf("volumes = %v, want data=700 only", volumes)
 	}
 }

@@ -3,10 +3,12 @@ package resourceguard
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/tamalmaity-dev/meghify/internal/config"
 	"github.com/tamalmaity-dev/meghify/internal/db"
 	"github.com/tamalmaity-dev/meghify/internal/deploy"
 	"github.com/tamalmaity-dev/meghify/internal/docker"
@@ -18,6 +20,9 @@ type fakeEngine struct {
 	usage         *docker.ContainerUsage
 	usageByID     map[string]*docker.ContainerUsage
 	usageErr      error
+	storageSizes  map[string]int64
+	volumeSizes   map[string]int64
+	storageCalls  int
 	stopped       bool
 	stoppedIDs    []string
 	updated       bool
@@ -50,6 +55,11 @@ func (f *fakeEngine) ContainerUsage(_ context.Context, id string) (*docker.Conta
 		}
 	}
 	return f.usage, nil
+}
+
+func (f *fakeEngine) ContainerStorageSizes(context.Context) (map[string]int64, map[string]int64, error) {
+	f.storageCalls++
+	return f.storageSizes, f.volumeSizes, nil
 }
 
 func (f *fakeEngine) UpdateContainerResources(_ context.Context, _ string, cpuLimit float64, memoryLimit int64) error {
@@ -992,5 +1002,64 @@ func TestGuardHostDiskStopsLargestWriter(t *testing.T) {
 	}
 	if len(events) != 1 || events[0].Metric != db.GuardMetricHostDisk {
 		t.Fatalf("events = %+v", events)
+	}
+}
+
+// Metric rows must carry each container's storage footprint — writable
+// layer plus its named volumes, with a volume shared inside one workload
+// charged only once — and the engine walk behind it must be throttled to
+// the storage interval, not repeated on every 30s metric row.
+func TestRecordMetricsCarriesCombinedStorage(t *testing.T) {
+	store := guardTestStore(t)
+	engine := &fakeEngine{
+		storageSizes: map[string]int64{"c1": 100, "c2": 200},
+		volumeSizes:  map[string]int64{"shared": 1000, "only-c1": 500},
+	}
+	guard := &Guard{store: store, logger: slog.Default()}
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	targets := []*target{
+		{
+			kind: db.GuardWorkloadService, id: "svc-1", name: "stack", nodeID: db.LocalNodeID, client: engine,
+			container: &docker.ContainerInfo{ID: "c1", Name: "c1", State: "running", Mounts: []docker.ContainerMount{
+				{Type: "volume", Name: "shared", Destination: "/shared"},
+				{Type: "volume", Name: "only-c1", Destination: "/mine"},
+				{Type: "bind", Source: "/host", Destination: "/host"},
+			}},
+			usage: &docker.ContainerUsage{CPUPercent: 10, MemoryBytes: 100},
+		},
+		{
+			kind: db.GuardWorkloadService, id: "svc-1", name: "stack", nodeID: db.LocalNodeID, client: engine,
+			container: &docker.ContainerInfo{ID: "c2", Name: "c2", State: "running", Mounts: []docker.ContainerMount{
+				{Type: "volume", Name: "shared", Destination: "/shared"},
+			}},
+			usage: &docker.ContainerUsage{CPUPercent: 30, MemoryBytes: 300},
+		},
+	}
+
+	ctx := context.Background()
+	guard.recordMetrics(ctx, targets, now)
+	if engine.storageCalls != 1 {
+		t.Fatalf("storage walks = %d, want 1", engine.storageCalls)
+	}
+	guard.recordMetrics(ctx, targets, now.Add(30*time.Second))
+	if engine.storageCalls != 1 {
+		t.Fatalf("storage walks after second row = %d, want still 1 (cached)", engine.storageCalls)
+	}
+
+	points, err := store.ResourceGuard.ContainerMetricPoints(
+		ctx, db.GuardWorkloadService, "svc-1", now.Add(-time.Second), 60, config.DialectSQLite, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 1 {
+		t.Fatalf("points = %+v, want one combined point", points)
+	}
+	point := points[0]
+	// Combined: cpu 10+30, memory 100+300, storage (100+1000+500) + 200.
+	if point.CPUPercent != 40 || point.MemoryBytes != 400 || point.StorageBytes != 1800 {
+		t.Fatalf("point = %+v, want combined 40 / 400 / 1800", point)
+	}
+	if point.Containers != 2 {
+		t.Fatalf("containers = %v, want 2", point.Containers)
 	}
 }

@@ -310,6 +310,11 @@ func (r *ResourceGuardRepo) PruneEvents(ctx context.Context, before time.Time) (
 // --- container metrics (historical charts) -----------------------------------
 
 // ContainerMetric is one persisted usage sample for a workload container.
+// StorageBytes is the container's on-disk footprint at sample time: its
+// writable layer plus the sizes of its attached named volumes (a volume
+// shared by several containers of one workload is attributed to the first
+// of them, so summing a workload's rows never double-counts it). Zero on
+// rows recorded before storage sampling existed.
 type ContainerMetric struct {
 	ID            string    `json:"id"`
 	WorkloadKind  string    `json:"workloadKind"`
@@ -320,14 +325,23 @@ type ContainerMetric struct {
 	NodeID        string    `json:"nodeId"`
 	CPUPercent    float64   `json:"cpuPercent"`
 	MemoryBytes   int64     `json:"memoryBytes"`
+	StorageBytes  int64     `json:"storageBytes"`
 	RecordedAt    time.Time `json:"recordedAt"`
 }
 
-// ContainerMetricPoint is one downsampled chart point (bucket average).
+// ContainerMetricPoint is one downsampled chart point. CPU, memory and
+// storage are combined totals across every container the workload had at
+// each sample instant in the bucket, averaged over those instants — a
+// three-container stack charts the sum its containers actually used, not
+// the average container.
 type ContainerMetricPoint struct {
-	At          time.Time `json:"t"`
-	CPUPercent  float64   `json:"cpuPercent"`
-	MemoryBytes int64     `json:"memoryBytes"`
+	At           time.Time `json:"t"`
+	CPUPercent   float64   `json:"cpuPercent"`
+	MemoryBytes  int64     `json:"memoryBytes"`
+	StorageBytes int64     `json:"storageBytes"`
+	// Containers is the average number of containers sampled per instant
+	// in the bucket (1 for a single-container workload).
+	Containers float64 `json:"containers"`
 }
 
 // InsertContainerMetrics stores one guard pass of samples in a transaction.
@@ -342,8 +356,8 @@ func (r *ResourceGuardRepo) InsertContainerMetrics(ctx context.Context, rows []*
 	defer func() { _ = tx.Rollback() }()
 	stmt, err := tx.PrepareContext(ctx,
 		`INSERT INTO container_metrics (id, workload_kind, workload_id, workload_name,
-		     container_id, container_name, node_id, cpu_percent, memory_bytes, recorded_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		     container_id, container_name, node_id, cpu_percent, memory_bytes, storage_bytes, recorded_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return fmt.Errorf("insert container metrics: %w", err)
 	}
@@ -351,7 +365,7 @@ func (r *ResourceGuardRepo) InsertContainerMetrics(ctx context.Context, rows []*
 	for _, row := range rows {
 		if _, err := stmt.ExecContext(ctx, row.ID, row.WorkloadKind, row.WorkloadID,
 			row.WorkloadName, row.ContainerID, row.ContainerName, row.NodeID,
-			row.CPUPercent, row.MemoryBytes, Text(row.RecordedAt)); err != nil {
+			row.CPUPercent, row.MemoryBytes, row.StorageBytes, Text(row.RecordedAt)); err != nil {
 			return fmt.Errorf("insert container metrics: %w", err)
 		}
 	}
@@ -361,11 +375,15 @@ func (r *ResourceGuardRepo) InsertContainerMetrics(ctx context.Context, rows []*
 	return nil
 }
 
-// ContainerMetricPoints returns bucket-averaged samples for one workload
-// since the given time, oldest first. Aggregation happens in SQL with a
-// dialect-specific epoch expression (the same shape node metrics use), so a
-// 30-day range over millions of rows still returns only ~240 points instead
-// of streaming every sample into Go. The database groups by epoch seconds, so
+// ContainerMetricPoints returns combined samples for one workload since
+// the given time, oldest first. The inner query sums every container the
+// workload had at each sample instant (all rows of one guard pass share
+// the same recorded_at), and the outer query averages those combined
+// totals into time buckets — so a stack's chart shows what the whole
+// service used. Aggregation happens in SQL with a dialect-specific epoch
+// expression (the same shape node metrics use), so a 30-day range over
+// millions of rows still returns only ~240 points instead of streaming
+// every sample into Go. The database groups by epoch seconds, so
 // sub-second precision in RFC3339Nano timestamps is truncated there.
 func (r *ResourceGuardRepo) ContainerMetricPoints(ctx context.Context, kind, workloadID string, since time.Time, bucketSeconds int64, dialect config.Dialect, limit int) ([]*ContainerMetricPoint, error) {
 	if bucketSeconds <= 0 {
@@ -379,12 +397,21 @@ func (r *ResourceGuardRepo) ContainerMetricPoints(ctx context.Context, kind, wor
 		bucketExpr = "floor(extract(epoch FROM recorded_at) / ?)"
 	}
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT MIN(recorded_at), AVG(cpu_percent), CAST(AVG(memory_bytes) AS BIGINT)
-		   FROM container_metrics
-		  WHERE workload_kind = ? AND workload_id = ? AND recorded_at >= ?
-		  GROUP BY `+bucketExpr+`
+		`SELECT at, AVG(cpu_sum), CAST(AVG(memory_sum) AS BIGINT),
+		        CAST(AVG(storage_sum) AS BIGINT), AVG(container_count)
+		   FROM (
+		     SELECT MIN(recorded_at) AS at, `+bucketExpr+` AS bucket,
+		            SUM(cpu_percent) AS cpu_sum,
+		            CAST(SUM(memory_bytes) AS BIGINT) AS memory_sum,
+		            CAST(SUM(storage_bytes) AS BIGINT) AS storage_sum,
+		            COUNT(*) AS container_count
+		       FROM container_metrics
+		      WHERE workload_kind = ? AND workload_id = ? AND recorded_at >= ?
+		      GROUP BY recorded_at, bucket
+		   )
+		  GROUP BY bucket
 		  ORDER BY 1
-		  LIMIT ?`, kind, workloadID, Text(since), bucketSeconds, limit)
+		  LIMIT ?`, bucketSeconds, kind, workloadID, Text(since), limit)
 	if err != nil {
 		return nil, fmt.Errorf("query container metrics: %w", err)
 	}
@@ -394,7 +421,8 @@ func (r *ResourceGuardRepo) ContainerMetricPoints(ctx context.Context, kind, wor
 	for rows.Next() {
 		var point ContainerMetricPoint
 		var recorded string
-		if err := rows.Scan(&recorded, &point.CPUPercent, &point.MemoryBytes); err != nil {
+		if err := rows.Scan(&recorded, &point.CPUPercent, &point.MemoryBytes,
+			&point.StorageBytes, &point.Containers); err != nil {
 			return nil, err
 		}
 		point.At = Parse(recorded)

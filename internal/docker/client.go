@@ -273,6 +273,17 @@ type ContainerInfo struct {
 	Labels  map[string]string `json:"labels"`
 	Ports   []string          `json:"ports"`
 	Created int64             `json:"created"`
+	Mounts  []ContainerMount  `json:"mounts,omitempty"`
+}
+
+// ContainerMount is one mount on a container as the engine reports it.
+// Type is "volume", "bind" or "tmpfs"; Name carries the volume name for
+// volume mounts (empty for binds).
+type ContainerMount struct {
+	Type        string `json:"type"`
+	Name        string `json:"name,omitempty"`
+	Source      string `json:"source,omitempty"`
+	Destination string `json:"destination,omitempty"`
 }
 
 // ContainerUsage is one resource sample for a container. CPUPercent is a
@@ -671,6 +682,15 @@ func toContainerInfo(item container.Summary) *ContainerInfo {
 		}
 		ports = append(ports, fmt.Sprintf("%d/%s", p.PrivatePort, p.Type))
 	}
+	mounts := make([]ContainerMount, 0, len(item.Mounts))
+	for _, m := range item.Mounts {
+		mounts = append(mounts, ContainerMount{
+			Type:        string(m.Type),
+			Name:        m.Name,
+			Source:      m.Source,
+			Destination: m.Destination,
+		})
+	}
 	return &ContainerInfo{
 		ID:      item.ID,
 		Name:    strings.TrimPrefix(firstName(item.Names), "/"),
@@ -681,6 +701,7 @@ func toContainerInfo(item container.Summary) *ContainerInfo {
 		Labels:  item.Labels,
 		Ports:   ports,
 		Created: item.Created,
+		Mounts:  mounts,
 	}
 }
 
