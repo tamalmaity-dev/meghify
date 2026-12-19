@@ -20,8 +20,14 @@ const REFETCH_MS = 15_000;
 
 /** Selectable history ranges for the Resources metrics view. */
 export const METRICS_RANGES = [
+  { value: "5m", label: "5 minutes" },
+  { value: "30m", label: "30 minutes" },
+  { value: "1h", label: "1 hour" },
+  { value: "6h", label: "6 hours" },
+  { value: "12h", label: "12 hours" },
   { value: "24h", label: "24 hours" },
   { value: "168h", label: "7 days" },
+  { value: "360h", label: "15 days" },
   { value: "720h", label: "30 days" },
 ] as const;
 
@@ -29,9 +35,8 @@ export type MetricsRange = (typeof METRICS_RANGES)[number]["value"];
 
 /** Long ranges change slowly; polling them every 15s would only re-read data. */
 export function metricsRefetchMs(since: string): number {
-  if (since === "720h") return 5 * 60_000;
-  if (since === "168h") return 2 * 60_000;
-  if (since === "24h") return 30_000;
+  if (since === "720h" || since === "360h" || since === "168h") return 5 * 60_000;
+  if (since === "24h" || since === "12h" || since === "6h") return 30_000;
   return REFETCH_MS;
 }
 

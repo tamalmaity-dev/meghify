@@ -35,6 +35,7 @@ import {
 } from "@/components/system-metrics";
 import { DockerDiskUsage } from "@/components/docker-disk";
 import { Button } from "@/components/ui/button";
+import { Select } from "@/components/ui/input";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/badge";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
@@ -78,27 +79,18 @@ export function ResourcesPage() {
         description="Live RAM, CPU and disk usage for this server — with the limits and cleanup actions that keep small nodes healthy."
         actions={
           isAdmin ? (
-            <div
-              className="inline-flex rounded-lg border border-line/80 bg-base p-0.5"
-              role="group"
+            <Select
+              value={range}
+              onChange={(event) => setRange(event.target.value as MetricsRange)}
               aria-label="Metrics range"
+              className="w-40"
             >
               {METRICS_RANGES.map((item) => (
-                <button
-                  key={item.value}
-                  type="button"
-                  onClick={() => setRange(item.value)}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors",
-                    range === item.value
-                      ? "bg-brand/12 text-brand"
-                      : "text-muted hover:text-ink",
-                  )}
-                >
+                <option key={item.value} value={item.value}>
                   {item.label}
-                </button>
+                </option>
               ))}
-            </div>
+            </Select>
           ) : undefined
         }
       />

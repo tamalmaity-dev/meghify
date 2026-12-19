@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Link } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { Boxes, ChevronRight, Database as DatabaseIcon, HardDrive, Plus } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { EmptyState, StatusBadge } from "@/components/ui/badge";
@@ -197,6 +197,26 @@ export function ProjectResources({
     (a, b) => TYPE_ORDER[a.type] - TYPE_ORDER[b.type] || a.name.localeCompare(b.name),
   );
 
+  // The whole row opens the resource; the name stays a real link for keyboard
+  // and middle-click users, so the row handler ignores clicks on links.
+  const navigate = useNavigate();
+  const openResource = (target: ResourceTarget) => {
+    switch (target.kind) {
+      case "application":
+        void navigate({ to: "/applications/$applicationId", params: { applicationId: target.id } });
+        break;
+      case "database":
+        void navigate({ to: "/databases/$databaseId", params: { databaseId: target.id } });
+        break;
+      case "storage":
+        void navigate({ to: "/s3-storages/$storageId", params: { storageId: target.id } });
+        break;
+      case "service":
+        void navigate({ to: "/services/$serviceId", params: { serviceId: target.id } });
+        break;
+    }
+  };
+
   const nodeName = (nodeId?: string) => {
     if (!nodes) return "-";
     const id = nodeId || "local";
@@ -251,7 +271,11 @@ export function ProjectResources({
                 {rows.map((row) => (
                   <tr
                     key={row.key}
-                    className="group border-b border-line/40 transition-colors last:border-0 hover:bg-recessed/40"
+                    onClick={(event) => {
+                      if ((event.target as HTMLElement).closest("a, button")) return;
+                      openResource(row.target);
+                    }}
+                    className="group cursor-pointer border-b border-line/40 transition-colors last:border-0 hover:bg-recessed/40"
                   >
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-3">
