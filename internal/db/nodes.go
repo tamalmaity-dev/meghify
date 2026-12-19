@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/tamalmaity-dev/meghify/internal/config"
 )
 
 // NodeRepo persists servers and their metric samples.
@@ -296,6 +298,51 @@ func (r *NodeRepo) Metrics(ctx context.Context, nodeID string, since time.Time, 
 			return nil, err
 		}
 		m.RecordedAt = Parse(recordedAt)
+		out = append(out, &m)
+	}
+	return out, rows.Err()
+}
+
+// MetricsBucketed returns downsampled history for long ranges: rows are
+// grouped into fixed time buckets and averaged, so a 30-day chart stays a few
+// hundred points instead of a hundred thousand. Network counters are
+// cumulative, so each bucket keeps its maximum (the last reading in it).
+// dialect picks the timestamp-to-epoch expression; both produce the same rows.
+func (r *NodeRepo) MetricsBucketed(ctx context.Context, nodeID string, since time.Time, bucket time.Duration, dialect config.Dialect, limit int) ([]*NodeMetrics, error) {
+	if bucket < time.Second {
+		bucket = time.Second
+	}
+	if limit <= 0 {
+		limit = 500
+	}
+	bucketExpr := "CAST(strftime('%s', recorded_at) AS INTEGER) / ?"
+	if dialect == config.DialectPostgres {
+		bucketExpr = "floor(extract(epoch FROM recorded_at) / ?)"
+	}
+	rows, err := r.db.QueryContext(ctx,
+		`SELECT MIN(recorded_at), AVG(cpu_percent), CAST(AVG(mem_used) AS BIGINT),
+		        MAX(mem_total), CAST(AVG(disk_used) AS BIGINT), MAX(disk_total),
+		        MAX(net_rx), MAX(net_tx)
+		   FROM node_metrics
+		  WHERE node_id = ? AND recorded_at >= ?
+		  GROUP BY `+bucketExpr+`
+		  ORDER BY 1
+		  LIMIT ?`,
+		nodeID, Text(since), int64(bucket.Seconds()), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []*NodeMetrics
+	for rows.Next() {
+		var m NodeMetrics
+		var recorded string
+		if err := rows.Scan(&recorded, &m.CPUPercent, &m.MemUsed, &m.MemTotal,
+			&m.DiskUsed, &m.DiskTotal, &m.NetRx, &m.NetTx); err != nil {
+			return nil, err
+		}
+		m.RecordedAt = Parse(recorded)
 		out = append(out, &m)
 	}
 	return out, rows.Err()

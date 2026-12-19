@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/tamalmaity-dev/meghify/internal/config"
 	"github.com/tamalmaity-dev/meghify/internal/db"
 	"github.com/tamalmaity-dev/meghify/internal/docker"
 	"github.com/tamalmaity-dev/meghify/internal/node"
@@ -372,7 +373,14 @@ func (s *Server) provisionAsync(n *db.Node) {
 	}
 }
 
-// nodeMetrics returns historical resource samples.
+// metricsTargetPoints is how many chart points a history response aims for.
+// A 30-day range at 240 points is ~3 hours per bucket, a 1-hour range stays
+// at the raw 15s samples.
+const metricsTargetPoints = 240
+
+// nodeMetrics returns historical resource samples, downsampled to a bounded
+// number of points so any range from an hour to a month stays cheap to fetch
+// and render.
 func (s *Server) nodeMetrics(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	since := time.Now().UTC().Add(-24 * time.Hour)
@@ -381,7 +389,15 @@ func (s *Server) nodeMetrics(w http.ResponseWriter, r *http.Request) {
 			since = time.Now().UTC().Add(-parsed)
 		}
 	}
-	metrics, err := s.store.Nodes.Metrics(r.Context(), id, since, 500)
+	bucket := time.Since(since) / metricsTargetPoints
+	if bucket < 15*time.Second {
+		bucket = 15 * time.Second
+	}
+	dialect := config.DialectSQLite
+	if s.cfg != nil {
+		dialect = s.cfg.Dialect
+	}
+	metrics, err := s.store.Nodes.MetricsBucketed(r.Context(), id, since, bucket, dialect, 500)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

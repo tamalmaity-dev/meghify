@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { CSSProperties } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, createFileRoute } from "@tanstack/react-router";
@@ -25,7 +26,13 @@ import { api, formatBytes } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { useTheme } from "@/lib/theme";
 import { PageHeader } from "@/components/app-shell";
-import { SystemMetrics } from "@/components/system-metrics";
+import {
+  METRICS_RANGES,
+  SystemMetrics,
+  metricsRangeLabel,
+  metricsRefetchMs,
+  type MetricsRange,
+} from "@/components/system-metrics";
 import { DockerDiskUsage } from "@/components/docker-disk";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -62,12 +69,38 @@ function formatIdle(seconds: number): string {
 export function ResourcesPage() {
   const { user } = useSession();
   const isAdmin = user?.role === "admin";
+  const [range, setRange] = useState<MetricsRange>("24h");
 
   return (
     <>
       <PageHeader
         title="Resources"
         description="Live RAM, CPU and disk usage for this server — with the limits and cleanup actions that keep small nodes healthy."
+        actions={
+          isAdmin ? (
+            <div
+              className="inline-flex rounded-lg border border-line/80 bg-base p-0.5"
+              role="group"
+              aria-label="Metrics range"
+            >
+              {METRICS_RANGES.map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  onClick={() => setRange(item.value)}
+                  className={cn(
+                    "rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors",
+                    range === item.value
+                      ? "bg-brand/12 text-brand"
+                      : "text-muted hover:text-ink",
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          ) : undefined
+        }
       />
       {!isAdmin ? (
         <Card>
@@ -77,8 +110,8 @@ export function ResourcesPage() {
         </Card>
       ) : (
         <>
-          <SystemMetrics />
-          <DiskHistoryChart />
+          <SystemMetrics since={range} />
+          <DiskHistoryChart since={range} />
           <ContainerUsageTable />
           <S3ObjectStorageCard />
           <DockerDiskUsage />
@@ -158,7 +191,7 @@ function S3ObjectStorageCard() {
   );
 }
 
-function DiskHistoryChart() {
+function DiskHistoryChart({ since }: { since: MetricsRange }) {
   const { resolvedTheme } = useTheme();
   const isLight = resolvedTheme === "light";
   const color = isLight ? "#0284c7" : "#38bdf8";
@@ -188,11 +221,13 @@ function DiskHistoryChart() {
   };
   const gridStroke = isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(255, 255, 255, 0.08)";
 
-  // Same key and fetcher as SystemMetrics, so the query cache is shared.
+  // Same key and fetcher as SystemMetrics for this range, so the query cache
+  // is shared and only one request covers both charts.
   const metrics = useQuery({
-    queryKey: ["node-metrics", "local"],
-    queryFn: () => api.get<NodeMetrics[]>("/nodes/local/metrics?since=1h"),
-    refetchInterval: 15_000,
+    queryKey: ["node-metrics", "local", since],
+    queryFn: () =>
+      api.get<NodeMetrics[]>(`/nodes/local/metrics?since=${encodeURIComponent(since)}`),
+    refetchInterval: metricsRefetchMs(since),
   });
 
   const rows = metrics.data ?? [];
@@ -211,6 +246,11 @@ function DiskHistoryChart() {
             Disk usage history
           </span>
         </CardTitle>
+        {latest && latest.diskTotal > 0 && (
+          <span className="text-[11px] text-faint">
+            {((latest.diskUsed / latest.diskTotal) * 100).toFixed(0)}% used
+          </span>
+        )}
       </CardHeader>
       <CardContent className="pt-3">
         {rows.length === 0 ? (
@@ -279,7 +319,7 @@ function DiskHistoryChart() {
                 <span className="tabular-nums">
                   Total <span className="text-ink">{formatBytes(latest.diskTotal)}</span>
                 </span>
-                <span className="text-faint">last hour · sampled every 15s</span>
+                <span className="text-faint">{metricsRangeLabel(since)} · downsampled for display</span>
               </div>
             )}
           </>
@@ -412,7 +452,7 @@ function OptimizationPanel() {
     queryFn: () => api.get<DockerDiskUsageData>("/docker/df"),
   });
   const metrics = useQuery({
-    queryKey: ["node-metrics", "local"],
+    queryKey: ["node-metrics", "local", "1h"],
     queryFn: () => api.get<NodeMetrics[]>("/nodes/local/metrics?since=1h"),
     refetchInterval: 15_000,
   });

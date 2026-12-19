@@ -145,8 +145,9 @@ type Config struct {
 	WorkerConcurrency int `env:"WORKER_CONCURRENCY" envDefault:"4"`
 	JobMaxAttempts    int `env:"JOB_MAX_ATTEMPTS" envDefault:"3"`
 
-	// MetricsRetentionDays controls how long container metrics are kept.
-	MetricsRetentionDays int `env:"METRICS_RETENTION_DAYS" envDefault:"14"`
+	// MetricsRetentionDays controls how long node and container metrics are
+	// kept. 30 days is the default so the Resources page can chart a month.
+	MetricsRetentionDays int `env:"METRICS_RETENTION_DAYS" envDefault:"30"`
 
 	// Malware removal presets. These seed the panel's malware_settings row
 	// on first boot only; afterwards the policy is edited in the UI and

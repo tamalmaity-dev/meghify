@@ -5,6 +5,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/tamalmaity-dev/meghify/internal/config"
 )
 
 // TestPostgresMigrationsAndRepos runs the whole migration set and a slice of
@@ -32,6 +34,28 @@ func TestPostgresMigrationsAndRepos(t *testing.T) {
 	}
 	if err := store.Nodes.EnsureLocalNode(ctx); err != nil {
 		t.Fatalf("ensure local node: %v", err)
+	}
+
+	// Bucketed history uses a Postgres-specific epoch expression and scans
+	// TIMESTAMPTZ into the panel's string convention.
+	now := time.Now().UTC().Truncate(time.Second)
+	for i, cpu := range []float64{12.5, 22.5} {
+		if err := store.Nodes.InsertMetric(ctx, &NodeMetrics{
+			ID: NewID(), NodeID: LocalNodeID, CPUPercent: cpu,
+			MemUsed: int64(100 + i*100), MemTotal: 1000,
+			DiskUsed: int64(50 + i*50), DiskTotal: 500,
+			NetRx: int64(10 * (i + 1)), NetTx: int64(5 * (i + 1)),
+			RecordedAt: now.Add(time.Duration(i) * 15 * time.Second),
+		}); err != nil {
+			t.Fatalf("insert metric: %v", err)
+		}
+	}
+	buckets, err := store.Nodes.MetricsBucketed(ctx, LocalNodeID, now.Add(-time.Minute), time.Minute, config.DialectPostgres, 10)
+	if err != nil {
+		t.Fatalf("bucketed metrics: %v", err)
+	}
+	if len(buckets) != 1 || buckets[0].CPUPercent != 17.5 || buckets[0].NetRx != 20 {
+		t.Fatalf("bucketed metrics = %+v", buckets)
 	}
 
 	user := &User{ID: NewID(), Email: "pg@example.com", PasswordHash: "hash", Name: "PG", Role: "admin"}

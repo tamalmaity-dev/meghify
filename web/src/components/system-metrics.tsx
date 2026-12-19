@@ -18,6 +18,31 @@ import type { NodeMetrics } from "@/lib/types";
 
 const REFETCH_MS = 15_000;
 
+/** Selectable history ranges for the Resources metrics view. */
+export const METRICS_RANGES = [
+  { value: "24h", label: "24 hours" },
+  { value: "168h", label: "7 days" },
+  { value: "720h", label: "30 days" },
+] as const;
+
+export type MetricsRange = (typeof METRICS_RANGES)[number]["value"];
+
+/** Long ranges change slowly; polling them every 15s would only re-read data. */
+export function metricsRefetchMs(since: string): number {
+  if (since === "720h") return 5 * 60_000;
+  if (since === "168h") return 2 * 60_000;
+  if (since === "24h") return 30_000;
+  return REFETCH_MS;
+}
+
+export function metricsRangeLabel(since: string): string {
+  return METRICS_RANGES.find((range) => range.value === since)?.label ?? "hour";
+}
+
+function refetchText(ms: number): string {
+  return ms >= 60_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 1000)}s`;
+}
+
 interface SeriesPoint {
   t: number;
   cpu: number;
@@ -66,7 +91,13 @@ function usageTone(percent: number): string {
  * for the server the panel runs on, with an hour of history behind each chart.
  * Pass a nodeId to render the same charts for another server.
  */
-export function SystemMetrics({ nodeId = "local" }: { nodeId?: string }) {
+export function SystemMetrics({
+  nodeId = "local",
+  since = "1h",
+}: {
+  nodeId?: string;
+  since?: string;
+}) {
   const { resolvedTheme } = useTheme();
   const isLight = resolvedTheme === "light";
 
@@ -101,38 +132,52 @@ export function SystemMetrics({ nodeId = "local" }: { nodeId?: string }) {
   };
   const gridStroke = isLight ? "rgba(15, 23, 42, 0.08)" : "rgba(255, 255, 255, 0.08)";
 
-  const metrics = useQuery({
-    queryKey: ["node-metrics", nodeId],
+  // The tiles always show the current reading, so they keep the raw 1h query.
+  const live = useQuery({
+    queryKey: ["node-metrics", nodeId, "1h"],
     queryFn: () => api.get<NodeMetrics[]>(`/nodes/${nodeId}/metrics?since=1h`),
     refetchInterval: REFETCH_MS,
   });
+  // The charts follow the selected range. The API downsamples long ranges to
+  // ~240 points, so a month costs the same to render as an hour.
+  const history = useQuery({
+    queryKey: ["node-metrics", nodeId, since],
+    queryFn: () =>
+      api.get<NodeMetrics[]>(`/nodes/${nodeId}/metrics?since=${encodeURIComponent(since)}`),
+    refetchInterval: metricsRefetchMs(since),
+    enabled: since !== "1h",
+  });
+  const metrics = since === "1h" ? live : history;
 
-  const rows = metrics.data ?? [];
-  if (rows.length === 0) {
+  const historyRows = metrics.data ?? live.data ?? [];
+  if (historyRows.length === 0) {
     return (
       <Card className="mb-4">
         <CardContent className="py-6 text-center text-[12px] text-muted">
           {metrics.isError
-            ? "Metrics are unavailable right now — the panel retries every 15 seconds."
+            ? "Metrics are unavailable right now — the panel retries automatically."
             : "Collecting the first sample — machine metrics appear within 15 seconds."}
         </CardContent>
       </Card>
     );
   }
 
-  const latest = rows[rows.length - 1];
-  const series = buildSeries(rows);
+  const liveRows = live.data ?? [];
+  const latest = liveRows[liveRows.length - 1] ?? historyRows[historyRows.length - 1];
+  const series = buildSeries(historyRows);
   const last = series[series.length - 1];
 
   const memPercent = latest.memTotal > 0 ? (latest.memUsed / latest.memTotal) * 100 : 0;
   const diskPercent = latest.diskTotal > 0 ? (latest.diskUsed / latest.diskTotal) * 100 : 0;
+  const sampledAt = latest.recordedAt ? Date.parse(latest.recordedAt) : last.t;
 
   return (
     <section className="mb-5">
       <div className="mb-2.5 flex items-baseline justify-between">
         <h2 className="text-[13px] font-semibold tracking-tight text-ink">Machine</h2>
         <span className="text-[11px] text-faint">
-          sampled at {clock(last.t)} · refreshes every 15s
+          sampled at {clock(sampledAt)} · {metricsRangeLabel(since)} · refreshes every{" "}
+          {refetchText(metricsRefetchMs(since))}
         </span>
       </div>
 
@@ -181,8 +226,8 @@ export function SystemMetrics({ nodeId = "local" }: { nodeId?: string }) {
             <CardTitle>CPU &amp; memory</CardTitle>
             <Legend
               keys={[
-                ["CPU", cpuColor],
-                ["Memory", memoryColor],
+                [`CPU ${latest.cpuPercent.toFixed(1)}%`, cpuColor],
+                [`Memory ${memPercent.toFixed(0)}%`, memoryColor],
               ]}
             />
           </CardHeader>
@@ -251,8 +296,8 @@ export function SystemMetrics({ nodeId = "local" }: { nodeId?: string }) {
             <CardTitle>Network</CardTitle>
             <Legend
               keys={[
-                ["Down", rxColor],
-                ["Up", txColor],
+                [`Down ${formatBytes(last.rx)}/s`, rxColor],
+                [`Up ${formatBytes(last.tx)}/s`, txColor],
               ]}
             />
           </CardHeader>

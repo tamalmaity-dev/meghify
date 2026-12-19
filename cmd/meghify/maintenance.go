@@ -100,7 +100,7 @@ func collectMetrics(ctx context.Context, store *db.Store, client *docker.Client)
 func collectGarbage(ctx context.Context, store *db.Store, client *docker.Client, cfg *config.Config, logger *slog.Logger) error {
 	retentionDays := cfg.MetricsRetentionDays
 	if retentionDays <= 0 {
-		retentionDays = 14
+		retentionDays = 30
 	}
 	if _, err := store.Nodes.PruneMetrics(ctx, time.Now().AddDate(0, 0, -retentionDays)); err != nil {
 		return err
