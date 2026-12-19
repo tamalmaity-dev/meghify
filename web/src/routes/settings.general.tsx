@@ -1,21 +1,21 @@
 import { useEffect, useState } from "react";
 import { Copy, Eye, EyeOff, Radar } from "lucide-react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
+import { copyToClipboard } from "@/lib/utils";
 import { useSession } from "@/lib/session";
 import { useInstanceSettings } from "@/lib/instance";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
-import type { InstanceSettings } from "@/lib/types";
+import type { InstanceSettings, PanelBackupList } from "@/lib/types";
 
 async function copyText(value: string, label: string) {
-  try {
-    await navigator.clipboard.writeText(value);
+  if (await copyToClipboard(value)) {
     toast.success(`${label} copied`);
-  } catch {
+  } else {
     toast.error("Clipboard is unavailable. Select the value and copy it manually.");
   }
 }
@@ -83,6 +83,19 @@ function GeneralPage() {
   const queryClient = useQueryClient();
   const isAdmin = user?.role === "admin";
   const instance = useInstanceSettings(isAdmin);
+  const backups = useQuery({
+    queryKey: ["panel-backups"],
+    queryFn: () => api.get<PanelBackupList>("/panel-backups"),
+    enabled: isAdmin,
+    staleTime: 60_000,
+  });
+  const driver = backups.data?.driver;
+  const databaseLabel =
+    driver === "postgres"
+      ? "PostgreSQL"
+      : driver === "sqlite"
+        ? "SQLite (WAL)"
+        : "database";
   const [generalForm, setGeneralForm] = useState<GeneralForm | null>(null);
   const [showIPv4, setShowIPv4] = useState(false);
   const [showIPv6, setShowIPv6] = useState(false);
@@ -161,7 +174,7 @@ function GeneralPage() {
           </div>
           <div className="flex items-baseline justify-between gap-4">
             <span className="text-muted">Database</span>
-            <span className="font-mono text-ink">SQLite (WAL)</span>
+            <span className="font-mono text-ink">{databaseLabel}</span>
           </div>
           <div className="flex items-baseline justify-between gap-4">
             <span className="text-muted">Queue</span>

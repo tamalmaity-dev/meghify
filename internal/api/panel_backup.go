@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -74,8 +75,19 @@ func (p panelBackupSettings) validate() error {
 }
 
 // panelBackupName is both the accepted filename shape and the path-traversal
-// guard: no separators, no leading dot, only the timestamp and extension.
-var panelBackupName = regexp.MustCompile(`^panel-\d{8}-\d{6}\.(sql|db)$`)
+// guard. Accepts the current descriptive format (pg-dump-meghify-<unix>-<id>.sql
+// or sqlite-meghify-<unix>-<id>.db) as well as legacy panel-YYYYMMDD-HHMMSS files.
+var panelBackupName = regexp.MustCompile(`^(?:(?:pg-dump|sqlite)-meghify-\d+-[a-z0-9]+|panel-\d{8}-\d{6})\.(sql|db)$`)
+
+func backupToken(n int) string {
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
+	buf := make([]byte, n)
+	_, _ = rand.Read(buf)
+	for i := range buf {
+		buf[i] = alphabet[int(buf[i])%len(alphabet)]
+	}
+	return string(buf)
+}
 
 // panelBackupFile is one stored artifact rendered in Settings -> Backups.
 type panelBackupFile struct {
@@ -287,10 +299,12 @@ func (s *Server) capturePanelBackup(ctx context.Context) (*panelBackupFile, erro
 	}
 
 	ext := ".sql"
+	prefix := "pg-dump-meghify"
 	if s.cfg.Dialect == config.DialectSQLite {
 		ext = ".db"
+		prefix = "sqlite-meghify"
 	}
-	name := "panel-" + time.Now().UTC().Format("20060102-150405") + ext
+	name := fmt.Sprintf("%s-%d-%s%s", prefix, time.Now().UTC().Unix(), backupToken(16), ext)
 	finalPath := filepath.Join(dir, name)
 	if _, err := os.Stat(finalPath); err == nil {
 		return nil, fmt.Errorf("a backup named %s already exists; try again in a second", name)

@@ -1667,7 +1667,7 @@ export function ProjectDetailPage() {
                   });
                 }}
               >
-                {createDatabase.isPending ? "Creatingâ€¦" : "Create database"}
+                {createDatabase.isPending ? "Creating…" : "Create database"}
               </Button>
             </div>
           </div>

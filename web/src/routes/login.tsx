@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { ArrowLeft, CheckCircle2, Eye, EyeOff, KeyRound, Mail } from "lucide-react";
+import { ArrowLeft, CheckCircle2, Copy, Eye, EyeOff, KeyRound, Mail, Terminal } from "lucide-react";
 import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
+import { copyToClipboard } from "@/lib/utils";
 import { BrandMark, ThemeToggle } from "@/components/app-shell";
 import { DatabaseSetupPage } from "@/components/database-setup";
 import { Button } from "@/components/ui/button";
@@ -252,6 +253,35 @@ export function LoginPage() {
                   className="font-mono tracking-[0.3em]"
                   onKeyDown={(event) => event.key === "Enter" && submit()}
                 />
+              </div>
+            )}
+
+            {mode === "forgot" && (
+              <div className="rounded-xl border border-line/70 bg-recessed/55 p-3 text-[11px] leading-relaxed text-muted">
+                <div className="flex items-center gap-1.5 font-medium text-ink">
+                  <Terminal className="h-3.5 w-3.5 text-brand" />
+                  Email not configured? Reset via VPS CLI
+                </div>
+                <p className="mt-1 text-faint">
+                  SSH into your server and run:
+                </p>
+                <div className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-line/70 bg-base px-2.5 py-1.5">
+                  <code className="min-w-0 flex-1 truncate font-mono text-[10.5px] text-ink">
+                    meghify reset-password --email {email.trim() || "admin@example.com"}
+                  </code>
+                  <button
+                    type="button"
+                    aria-label="Copy CLI reset command"
+                    onClick={async () => {
+                      const cmd = `meghify reset-password --email ${email.trim() || "admin@example.com"}`;
+                      if (await copyToClipboard(cmd)) toast.success("Command copied");
+                      else toast.error("Could not copy command");
+                    }}
+                    className="shrink-0 cursor-pointer rounded p-1 text-faint transition hover:bg-subtle hover:text-ink"
+                  >
+                    <Copy className="h-3 w-3" />
+                  </button>
+                </div>
               </div>
             )}
 

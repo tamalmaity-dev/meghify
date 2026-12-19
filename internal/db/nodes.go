@@ -67,13 +67,13 @@ func (r *NodeRepo) UpdateLocalNodeFacts(ctx context.Context, osName, kernel, arc
 		    kernel = COALESCE(NULLIF(?, ''), kernel),
 		    arch = COALESCE(NULLIF(?, ''), arch),
 		    docker_version = COALESCE(NULLIF(?, ''), docker_version),
-		    cpus = CASE WHEN ? > 0 THEN ? ELSE cpus END,
-		    memory_bytes = CASE WHEN ? > 0 THEN ? ELSE memory_bytes END,
+		    cpus = COALESCE(NULLIF(?, 0), cpus),
+		    memory_bytes = COALESCE(NULLIF(?, 0), memory_bytes),
 		    boot_time = COALESCE(?, boot_time),
 		    last_seen_at = ?, updated_at = ?
 		  WHERE id = ?`,
 		osName, kernel, arch, dockerVersion,
-		cpus, cpus, memoryBytes, memoryBytes,
+		cpus, memoryBytes,
 		TextOptional(bootTime), now, now, LocalNodeID)
 	if err != nil {
 		return fmt.Errorf("update local node facts: %w", err)
@@ -159,13 +159,13 @@ func (r *NodeRepo) UpdateNodeFacts(ctx context.Context, id, osName, kernel, arch
 		    kernel = COALESCE(NULLIF(?, ''), kernel),
 		    arch = COALESCE(NULLIF(?, ''), arch),
 		    docker_version = COALESCE(NULLIF(?, ''), docker_version),
-		    cpus = CASE WHEN ? > 0 THEN ? ELSE cpus END,
-		    memory_bytes = CASE WHEN ? > 0 THEN ? ELSE memory_bytes END,
+		    cpus = COALESCE(NULLIF(?, 0), cpus),
+		    memory_bytes = COALESCE(NULLIF(?, 0), memory_bytes),
 		    boot_time = COALESCE(?, boot_time),
 		    last_seen_at = ?, updated_at = ?
 		  WHERE id = ?`,
 		osName, kernel, arch, dockerVersion,
-		cpus, cpus, memory, memory,
+		cpus, memory,
 		TextOptional(bootTime), Text(lastSeen), Text(time.Now().UTC()), id)
 	if err != nil {
 		return err

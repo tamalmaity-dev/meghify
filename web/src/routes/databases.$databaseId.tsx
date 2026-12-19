@@ -44,7 +44,7 @@ import { useSession } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select } from "@/components/ui/input";
-import { Modal } from "@/components/ui/modal";
+import { DestructiveDeleteDialog } from "@/components/ui/modal";
 import { StatusBadge } from "@/components/ui/badge";
 import type { Database, DatabaseCredentials } from "@/lib/types";
 import { createFileRoute } from "@tanstack/react-router";
@@ -858,30 +858,30 @@ export function DatabaseDetailPage() {
         onClose={() => setLogsOpen(false)}
       />
 
-      <Modal
+      <DestructiveDeleteDialog
         open={confirmDelete}
         onClose={() => setConfirmDelete(false)}
-        title="Delete database"
-        footer={
-          <>
-            <Button variant="neutral" onClick={() => setConfirmDelete(false)} disabled={remove.isPending}>
-              Cancel
-            </Button>
-            <Button
-              variant="danger"
-              disabled={remove.isPending}
-              onClick={() => remove.mutate()}
-            >
-              {remove.isPending ? "Deleting…" : "Delete database"}
-            </Button>
-          </>
-        }
-      >
-        <p className="text-[12.5px] leading-relaxed text-muted">
-          Delete <span className="font-medium text-ink">{database.name}</span>? The container and
-          its data volume are removed permanently.
-        </p>
-      </Modal>
+        onConfirm={() => remove.mutate()}
+        title="Delete database?"
+        resourceName={database.name}
+        resourceLabel="Database name"
+        baseAction="Permanently delete this database container and its configuration."
+        options={[
+          {
+            key: "volumes",
+            label: "Permanently delete all data volumes associated with this database.",
+            defaultChecked: true,
+            whenChecked: "Permanently delete all data volumes associated with this database.",
+          },
+          {
+            key: "cleanup",
+            label: "Run Docker Cleanup (remove unused images and builder cache).",
+            defaultChecked: true,
+            whenChecked: "Run Docker Cleanup (remove unused images and builder cache).",
+          },
+        ]}
+        loading={remove.isPending}
+      />
     </>
   );
 }

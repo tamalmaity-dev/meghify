@@ -1284,6 +1284,26 @@ swap_and_check() { # swap_and_check <tag> — binary swap with rollback (systemd
 
 cmd="${1:-help}"; shift 2>/dev/null || true
 cmd="${cmd#--}"; cmd="${cmd#-}" # accept --status / -status forms too
+
+# Forward reset-password straight to the panel binary (with .env loaded) so
+# flags like --email and --password are passed through untouched.
+if [[ "$cmd" == "reset-password" ]]; then
+  if serviced && [[ -x "$DIR/meghify" ]]; then
+    if [[ -f "$DIR/.env" ]]; then
+      set -a
+      # shellcheck disable=SC1090
+      source "$DIR/.env"
+      set +a
+    fi
+    exec "$DIR/meghify" reset-password "$@"
+  elif composed; then
+    exec docker compose -f "$DIR/docker-compose.yml" exec -it meghify /meghify reset-password "$@"
+  else
+    echo "not installed at ${DIR}" >&2
+    exit 1
+  fi
+fi
+
 CHECK=0; YES=0
 for a in "$@"; do
   case "$a" in
