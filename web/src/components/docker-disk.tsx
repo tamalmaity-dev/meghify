@@ -206,7 +206,7 @@ export function DockerDiskUsage() {
                   />
                   Refresh
                 </Button>
-                <Button
+                <Button loading={cleanup.isPending}
                   variant="danger"
                   size="sm"
                   disabled={cleanup.isPending}

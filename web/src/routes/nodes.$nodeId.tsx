@@ -218,7 +218,7 @@ export function NodeDetailPage() {
                 <CardHeader>
                   <CardTitle>Server overview</CardTitle>
                   <div className="flex items-center gap-2">
-                    <Button
+                    <Button loading={validate.isPending}
                       variant="ghost"
                       size="icon"
                       title="Refresh the facts reported by the engine"
@@ -283,7 +283,7 @@ export function NodeDetailPage() {
               <Card>
                 <CardHeader>
                   <CardTitle>Connection</CardTitle>
-                  <Button
+                  <Button loading={validate.isPending}
                     variant="neutral"
                     size="sm"
                     onClick={() => validate.mutate()}

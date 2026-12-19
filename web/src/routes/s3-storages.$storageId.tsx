@@ -506,7 +506,7 @@ export function S3StorageDetailPage() {
               </Card>
 
               <div className="flex justify-end">
-                <Button
+                <Button loading={save.isPending}
                   variant="primary"
                   disabled={!isAdmin || !dirty || save.isPending || form.name.trim() === ""}
                   onClick={() => save.mutate()}
@@ -743,7 +743,7 @@ export function S3StorageDetailPage() {
             <Button variant="neutral" onClick={() => setConfirmDelete(false)} disabled={remove.isPending}>
               Cancel
             </Button>
-            <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
+            <Button loading={remove.isPending} variant="danger" disabled={remove.isPending} onClick={() => remove.mutate()}>
               {remove.isPending ? "Deleting…" : "Delete storage"}
             </Button>
           </>
@@ -967,7 +967,7 @@ function ConfigurePanel({
           <CardTitle>Environment variables</CardTitle>
           <span className="text-[11px] text-faint">auto-set from the fields above</span>
           {isAdmin && storage.engine === "seaweedfs" && !adminCreds && (
-            <Button
+            <Button loading={revealAdmin.isPending}
               variant="neutral"
               size="sm"
               disabled={revealAdmin.isPending}
@@ -1068,7 +1068,7 @@ function ConfigurePanel({
 
       {isAdmin && (
         <div className="flex justify-end">
-          <Button variant="primary" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
+          <Button loading={save.isPending} variant="primary" disabled={!dirty || save.isPending} onClick={() => save.mutate()}>
             {save.isPending ? "Saving…" : "Save configuration"}
           </Button>
         </div>
@@ -1431,7 +1431,7 @@ function BucketsPanel({ storage, isAdmin }: { storage: S3Storage; isAdmin: boole
             <Button variant="neutral" onClick={() => setBucketModalOpen(false)} disabled={createBucket.isPending}>
               Cancel
             </Button>
-            <Button
+            <Button loading={createBucket.isPending}
               variant="primary"
               disabled={createBucket.isPending || bucketSuffix.trim() === ""}
               onClick={() => createBucket.mutate()}
@@ -1469,7 +1469,7 @@ function BucketsPanel({ storage, isAdmin }: { storage: S3Storage; isAdmin: boole
             <Button variant="neutral" onClick={() => setKeyModalOpen(false)} disabled={createKey.isPending}>
               Cancel
             </Button>
-            <Button
+            <Button loading={createKey.isPending}
               variant="primary"
               disabled={createKey.isPending || (!keyForm.canRead && !keyForm.canWrite)}
               onClick={() => createKey.mutate()}
@@ -1592,7 +1592,7 @@ function BucketsPanel({ storage, isAdmin }: { storage: S3Storage; isAdmin: boole
             <Button variant="neutral" onClick={() => setAttachTarget(null)} disabled={attachKey.isPending}>
               Cancel
             </Button>
-            <Button
+            <Button loading={attachKey.isPending}
               variant="primary"
               disabled={attachKey.isPending || attachAppId === ""}
               onClick={() => attachTarget && attachKey.mutate(attachTarget)}
@@ -1633,7 +1633,7 @@ function BucketsPanel({ storage, isAdmin }: { storage: S3Storage; isAdmin: boole
             <Button variant="neutral" onClick={() => setRevokeTarget(null)} disabled={revokeKey.isPending}>
               Cancel
             </Button>
-            <Button variant="danger" disabled={revokeKey.isPending} onClick={() => revokeTarget && revokeKey.mutate(revokeTarget)}>
+            <Button loading={revokeKey.isPending} variant="danger" disabled={revokeKey.isPending} onClick={() => revokeTarget && revokeKey.mutate(revokeTarget)}>
               {revokeKey.isPending ? "Revoking…" : "Revoke key"}
             </Button>
           </>
@@ -1664,7 +1664,7 @@ function BucketsPanel({ storage, isAdmin }: { storage: S3Storage; isAdmin: boole
             >
               Cancel
             </Button>
-            <Button
+            <Button loading={deleteBucket.isPending}
               variant="danger"
               disabled={deleteBucket.isPending}
               onClick={() => deleteBucket.mutate(forceDelete)}

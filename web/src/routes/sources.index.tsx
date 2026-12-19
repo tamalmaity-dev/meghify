@@ -81,7 +81,7 @@ export function SourcesPage() {
         description="Git providers Meghify deploys from. A GitHub App unlocks private repositories and deploys on every push."
         actions={
           <>
-            <Button
+            <Button loading={sync.isPending}
               variant="neutral"
               onClick={() => sync.mutate()}
               disabled={sync.isPending || all.length === 0}

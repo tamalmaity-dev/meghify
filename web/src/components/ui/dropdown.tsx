@@ -17,6 +17,8 @@ export interface DropdownProps<T extends string = string> {
   value: T;
   options: readonly DropdownOption<T>[];
   onChange: (value: T) => void;
+  /** Id applied to the trigger, so an external <Label htmlFor> associates. */
+  id?: string;
   placeholder?: string;
   ariaLabel?: string;
   className?: string;
@@ -39,6 +41,7 @@ export function Dropdown<T extends string = string>({
   value,
   options,
   onChange,
+  id,
   placeholder,
   ariaLabel,
   className,
@@ -90,6 +93,7 @@ export function Dropdown<T extends string = string>({
     <div ref={rootRef} className={cn("relative inline-block", className)}>
       <button
         type="button"
+        id={id}
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}

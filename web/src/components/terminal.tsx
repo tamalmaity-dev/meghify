@@ -15,6 +15,7 @@ import {
 import { toast } from "sonner";
 import { cn, copyToClipboard } from "@/lib/utils";
 import { useTheme } from "@/lib/theme";
+import { Dropdown } from "@/components/ui/dropdown";
 
 const PREFS_KEY = "meghify.terminal.prefs";
 const MIN_FONT = 10;
@@ -584,30 +585,22 @@ export function XTerminal({
               className={cn("mx-1.5 h-4 w-px", lightToolbar ? "bg-black/10" : "bg-white/10")}
             />
 
-            <select
+            <Dropdown
               value={prefs.theme}
-              onChange={(event) =>
-                setPrefs((current) => ({ ...current, theme: event.target.value }))
-              }
-              className={cn(
-                "h-6.5 rounded-md border px-2 text-[10.5px] font-medium outline-none cursor-pointer transition",
+              options={Object.entries(THEMES).map(([key, value]) => ({
+                value: key,
+                label: value.label,
+              }))}
+              onChange={(next) => setPrefs((current) => ({ ...current, theme: next }))}
+              ariaLabel="Terminal theme"
+              className="w-auto"
+              buttonClassName={cn(
+                "h-6.5 w-auto rounded-md border px-2 text-[10.5px] font-medium transition",
                 lightToolbar
-                  ? "border-black/15 bg-white/75 text-stone-800 focus:border-black/35"
-                  : "border-white/12 bg-white/6 text-white/85 focus:border-white/30",
+                  ? "border-black/15 bg-white/75 text-stone-800 hover:border-black/25"
+                  : "border-white/12 bg-white/6 text-white/85 hover:border-white/25",
               )}
-              aria-label="Terminal theme"
-              title="Terminal theme"
-            >
-              {Object.entries(THEMES).map(([key, value]) => (
-                <option
-                  key={key}
-                  value={key}
-                  className={lightToolbar ? "bg-white text-stone-900" : "bg-[#18181f] text-white"}
-                >
-                  {value.label}
-                </option>
-              ))}
-            </select>
+            />
 
             <button
               type="button"

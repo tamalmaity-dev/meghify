@@ -219,7 +219,7 @@ export function DatabasesPage() {
             >
               Cancel
             </Button>
-            <Button
+            <Button loading={remove.isPending}
               variant="danger"
               disabled={remove.isPending}
               onClick={() => deleteTarget && remove.mutate(deleteTarget.id)}

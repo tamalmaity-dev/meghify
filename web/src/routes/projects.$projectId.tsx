@@ -897,7 +897,7 @@ export function ProjectDetailPage() {
             description="Pick the GitHub App and account Meghify should use to reach your repositories."
             actions={
               <>
-                <Button
+                <Button loading={syncInstallations.isPending}
                   variant="neutral"
                   onClick={() => syncInstallations.mutate()}
                   disabled={syncInstallations.isPending}
@@ -1642,7 +1642,7 @@ export function ProjectDetailPage() {
               <Button variant="ghost" onClick={() => setDbStep("gallery")}>
                 Cancel
               </Button>
-              <Button
+              <Button loading={createDatabase.isPending}
                 variant="primary"
                 disabled={
                   dbForm.name.trim() === "" ||
@@ -1945,7 +1945,7 @@ export function ProjectDetailPage() {
             <Button variant="ghost" onClick={() => setServiceForm(null)} disabled={createManagedService.isPending}>
               Cancel
             </Button>
-            <Button
+            <Button loading={createManagedService.isPending}
               variant="primary"
               disabled={
                 !serviceForm ||
@@ -2049,7 +2049,7 @@ export function ProjectDetailPage() {
             <Button variant="ghost" onClick={() => setS3Form(null)} disabled={createS3Storage.isPending}>
               Cancel
             </Button>
-            <Button
+            <Button loading={createS3Storage.isPending}
               variant="primary"
               disabled={
                 !s3Form || s3Form.name.trim() === "" || environmentId === "" || createS3Storage.isPending
@@ -2371,7 +2371,7 @@ export function ProjectDetailPage() {
             <Button variant="ghost" onClick={() => setEditOpen(false)} disabled={updateProject.isPending}>
               Cancel
             </Button>
-            <Button
+            <Button loading={updateProject.isPending}
               variant="primary"
               disabled={!editName.trim() || updateProject.isPending}
               onClick={() => updateProject.mutate()}

@@ -590,7 +590,7 @@ export function ResourceGuardPanel() {
         </p>
         <div className="flex items-center gap-2">
           {dirty && <span className="text-[11px] font-medium text-warn">Unsaved changes</span>}
-          <Button
+          <Button loading={save.isPending}
             variant="primary"
             size="sm"
             onClick={() => save.mutate(form)}
@@ -830,7 +830,7 @@ export function ApplicationResourceGuardCard({
           <p className="text-[10.5px] text-faint">
             CPU and memory ceilings are set in the card above.
           </p>
-          <Button
+          <Button loading={save.isPending}
             variant="primary"
             size="sm"
             onClick={() => save.mutate()}

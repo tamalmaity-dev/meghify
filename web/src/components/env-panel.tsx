@@ -185,7 +185,7 @@ export function EnvPanel({ applicationId, vars }: { applicationId: string; vars:
             <Button variant="neutral" onClick={() => setFormOpen(false)} disabled={save.isPending}>
               Cancel
             </Button>
-            <Button variant="primary" onClick={() => save.mutate()} disabled={!canSave}>
+            <Button loading={save.isPending} variant="primary" onClick={() => save.mutate()} disabled={!canSave}>
               {save.isPending ? "Saving…" : "Save variable"}
             </Button>
           </>
@@ -268,7 +268,7 @@ export function EnvPanel({ applicationId, vars }: { applicationId: string; vars:
             <Button variant="neutral" onClick={() => setDeleteTarget(null)} disabled={remove.isPending}>
               Cancel
             </Button>
-            <Button
+            <Button loading={remove.isPending}
               variant="danger"
               onClick={() => deleteTarget && remove.mutate(deleteTarget)}
               disabled={remove.isPending}
@@ -520,7 +520,7 @@ function DeveloperView({
               Revert
             </Button>
           )}
-          <Button
+          <Button loading={save.isPending}
             variant="primary"
             onClick={() => save.mutate()}
             disabled={!dirty || save.isPending}

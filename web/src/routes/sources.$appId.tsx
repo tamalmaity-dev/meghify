@@ -188,7 +188,7 @@ export function SourceDetailPage() {
           source.configured ? (
             <>
               {attached.length > 0 && <LiveIndicator label="Connected" />}
-              <Button variant="neutral" onClick={() => sync.mutate()} disabled={sync.isPending}>
+              <Button loading={sync.isPending} variant="neutral" onClick={() => sync.mutate()} disabled={sync.isPending}>
                 <RefreshCw className={sync.isPending ? "h-4 w-4 animate-spin" : "h-4 w-4"} />
                 Refresh
               </Button>

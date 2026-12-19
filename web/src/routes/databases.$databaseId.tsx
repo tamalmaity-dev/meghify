@@ -727,7 +727,7 @@ export function DatabaseDetailPage() {
         </Card>
 
         <div className="flex justify-end">
-          <Button
+          <Button loading={save.isPending}
             variant="primary"
             disabled={!isAdmin || !dirty || save.isPending || form.name.trim() === ""}
             onClick={submitSave}

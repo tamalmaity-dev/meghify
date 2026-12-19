@@ -1005,7 +1005,7 @@ function BuildDeployCard({
         {canEdit && (
           <div className="flex items-center justify-end gap-2 border-t border-line/60 pt-3">
             {dirty && <span className="text-[11px] font-medium text-warn">Unsaved changes</span>}
-            <Button variant="primary" size="sm" disabled={!canSave} onClick={() => save.mutate()}>
+            <Button loading={save.isPending} variant="primary" size="sm" disabled={!canSave} onClick={() => save.mutate()}>
               {save.isPending ? "Saving…" : "Save build settings"}
             </Button>
           </div>
@@ -1239,7 +1239,7 @@ function DomainsCard({
             }
             right={
               <>
-                <Button
+                <Button loading={checkAll.isPending}
                   variant="neutral"
                   size="sm"
                   onClick={() => checkAll.mutate()}
@@ -2056,7 +2056,7 @@ function PersistentStorageSection({
             <Button variant="neutral" onClick={() => setFormOpen(false)} disabled={save.isPending}>
               Cancel
             </Button>
-            <Button variant="primary" disabled={!canSave} onClick={() => save.mutate()}>
+            <Button loading={save.isPending} variant="primary" disabled={!canSave} onClick={() => save.mutate()}>
               {save.isPending ? "Saving…" : editing ? "Save changes" : "Add mount"}
             </Button>
           </>
@@ -3081,7 +3081,7 @@ function RuntimeCard({ app, applicationId }: { app: Application; applicationId: 
               Applying limits also clears a temporary resource-guard CPU throttle.
             </p>
             <div className="flex items-center gap-2">
-              <Button
+              <Button loading={apply.isPending}
                 variant="neutral"
                 size="sm"
                 disabled={apply.isPending}

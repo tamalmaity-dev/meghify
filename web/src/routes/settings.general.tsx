@@ -227,7 +227,7 @@ function GeneralPage() {
             <div className="border-t border-line/60 pt-4">
               <div className="mb-3 flex items-center justify-between gap-3">
                 <h3 className="text-[13px] font-medium text-ink">Network addresses</h3>
-                <Button
+                <Button loading={detectNetwork.isPending}
                   variant="neutral"
                   size="sm"
                   disabled={detectNetwork.isPending}
@@ -263,7 +263,7 @@ function GeneralPage() {
 
             <div className="flex items-center justify-end gap-2 border-t border-line/60 pt-3">
               {generalDirty && <span className="text-[11px] font-medium text-warn">Unsaved changes</span>}
-              <Button
+              <Button loading={saveGeneral.isPending}
                 variant="primary"
                 disabled={!generalDirty || saveGeneral.isPending}
                 onClick={() => generalForm && saveGeneral.mutate(generalForm)}

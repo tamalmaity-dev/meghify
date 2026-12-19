@@ -213,7 +213,12 @@ export function ConfirmDialog({
           <Button variant="ghost" onClick={onClose} disabled={loading || verifying}>
             {cancelLabel}
           </Button>
-          <Button variant={variant} disabled={blocked} onClick={() => void handleConfirm()}>
+          <Button
+            variant={variant}
+            disabled={blocked}
+            loading={verifying || loading}
+            onClick={() => void handleConfirm()}
+          >
             {verifying ? "Verifying…" : confirmLabel}
           </Button>
         </>
@@ -266,14 +271,16 @@ export function ConfirmDialog({
                   if (event.key === "Enter" && !blocked) void handleConfirm();
                 }}
               />
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={() => setShowPassword((prev) => !prev)}
                 aria-label={showPassword ? "Hide password" : "Show password"}
-                className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded p-1 text-faint transition hover:bg-subtle hover:text-ink"
+                className="absolute top-1/2 right-1 h-6 w-6 -translate-y-1/2"
               >
                 {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
+              </Button>
             </div>
             {passwordError && (
               <p className="mt-1 text-[11px] text-danger">{passwordError}</p>
@@ -438,6 +445,7 @@ export function DestructiveDeleteDialog({
             <Button
               variant="danger"
               disabled={loading || verifying || password.length === 0}
+              loading={loading || verifying}
               onClick={() => void handleFinalConfirm()}
             >
               {verifying ? "Verifying…" : loading ? "Deleting…" : "Confirm"}
@@ -517,15 +525,17 @@ export function DestructiveDeleteDialog({
               <span className="min-w-0 flex-1 select-all truncate font-mono text-[12.5px] text-ink">
                 {resourceName}
               </span>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={() => void copyResourceName()}
                 title={`Copy ${resourceLabel.toLowerCase()}`}
                 aria-label={`Copy ${resourceLabel.toLowerCase()}`}
-                className="shrink-0 cursor-pointer rounded p-1 text-faint transition hover:bg-subtle hover:text-ink"
+                className="h-6 w-6 shrink-0"
               >
                 {copied ? <Check className="h-3.5 w-3.5 text-ok" /> : <Copy className="h-3.5 w-3.5" />}
-              </button>
+              </Button>
             </div>
 
             <div>
@@ -583,14 +593,16 @@ export function DestructiveDeleteDialog({
                   }
                 }}
               />
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="icon"
                 onClick={() => setShowPassword((prev) => !prev)}
                 aria-label={showPassword ? "Hide password" : "Show password"}
-                className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded p-1 text-faint transition hover:bg-subtle hover:text-ink"
+                className="absolute top-1/2 right-1 h-6 w-6 -translate-y-1/2"
               >
                 {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-              </button>
+              </Button>
             </div>
             {passwordError && (
               <p className="mt-1 text-[11px] text-danger">{passwordError}</p>

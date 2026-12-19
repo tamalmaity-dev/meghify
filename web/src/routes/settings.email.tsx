@@ -682,7 +682,7 @@ function EmailPage() {
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/60 pt-3">
-          <Button
+          <Button loading={test.isPending}
             variant="neutral"
             disabled={test.isPending || isDirty}
             title={isDirty ? "Save your settings first" : "Send a test email to the recipients above"}
@@ -693,7 +693,7 @@ function EmailPage() {
           </Button>
           <span className="flex items-center gap-2">
             {isDirty && <span className="text-[11px] font-medium text-warn">Unsaved changes</span>}
-            <Button
+            <Button loading={save.isPending}
               variant="primary"
               disabled={!isDirty || save.isPending}
               onClick={() => save.mutate(form)}

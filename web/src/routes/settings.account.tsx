@@ -207,7 +207,7 @@ function AccountPage() {
               </code>{" "}
               over SSH.
             </span>
-            <Button
+            <Button loading={changePassword.isPending}
               variant="primary"
               size="sm"
               disabled={!current || !next || !confirm || mismatch || tooShort || changePassword.isPending}

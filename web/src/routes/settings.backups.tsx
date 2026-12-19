@@ -217,7 +217,7 @@ export function BackupsPage() {
                 {form.enabled ? "Disable Backup" : "Enable Backup"}
               </Button>
             )}
-            <Button
+            <Button loading={create.isPending}
               variant="primary"
               size="sm"
               onClick={() => create.mutate()}
@@ -293,7 +293,7 @@ export function BackupsPage() {
                     ? "You have unsaved schedule changes."
                     : "Schedule is evaluated every minute with no restart needed."}
                 </span>
-                <Button
+                <Button loading={saveSettings.isPending}
                   variant="primary"
                   size="sm"
                   disabled={!isDirty || saveSettings.isPending}

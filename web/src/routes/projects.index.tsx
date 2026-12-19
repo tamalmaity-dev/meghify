@@ -287,7 +287,7 @@ export function ProjectsPage() {
             <Button variant="ghost" onClick={() => setEditTarget(null)} disabled={update.isPending}>
               Cancel
             </Button>
-            <Button
+            <Button loading={update.isPending}
               variant="primary"
               disabled={!editName.trim() || editNameTaken || update.isPending}
               onClick={() =>

@@ -195,7 +195,7 @@ export function OptimizationPanel() {
             </dl>
           )}
           <div className="mt-4 flex flex-wrap gap-2 border-t border-line/60 pt-3">
-            <Button
+            <Button loading={stopSandbox.isPending}
               variant="neutral"
               size="sm"
               disabled={!lim?.sandboxRunning || stopSandbox.isPending}
@@ -204,7 +204,7 @@ export function OptimizationPanel() {
               <Power className="h-3.5 w-3.5" />
               {stopSandbox.isPending ? "Stopping…" : "Stop sandbox now"}
             </Button>
-            <Button
+            <Button loading={cleanup.isPending}
               variant="danger"
               size="sm"
               disabled={cleanup.isPending}

@@ -1,5 +1,6 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { Dropdown, type DropdownOption } from "./dropdown";
 
 /** A compact 32px control, matching every other input in the panel. */
 export const Input = React.forwardRef<HTMLInputElement, React.ComponentProps<"input">>(
@@ -37,29 +38,63 @@ export const Textarea = React.forwardRef<
 ));
 Textarea.displayName = "Textarea";
 
-export const Select = React.forwardRef<
-  HTMLSelectElement,
-  React.ComponentProps<"select">
->(({ className, children, ...props }, ref) => (
-  <div className={cn("relative inline-block w-full", className)}>
-    <select
-      ref={ref}
-      className={cn(
-        "h-8 w-full appearance-none rounded-lg bg-recessed px-2.5 pr-7 text-[13px] text-ink",
-        "border border-line/85 outline-none transition-[border-color,box-shadow]",
-        "focus:border-brand focus:ring-2 focus:ring-brand/25",
-        "disabled:cursor-not-allowed disabled:opacity-50",
-      )}
-      {...props}
-    >
-      {children}
-    </select>
-    <span
-      aria-hidden
-      className="select-chevron-icon pointer-events-none absolute top-1/2 right-2 h-3.5 w-3.5 -translate-y-1/2"
+// Select is the legacy <select> API kept for its ~40 call sites, rendered by
+// the shared Dropdown so every dropdown in the panel looks and behaves the
+// same. onChange receives a select-shaped event (target.value) so existing
+// handlers keep working unchanged.
+type SelectProps = Omit<
+  React.ComponentProps<"select">,
+  "onChange" | "multiple" | "size"
+> & {
+  onChange?: (event: { target: { value: string } }) => void;
+};
+
+/** Flattens <option> children (through fragments and arrays) into dropdown options. */
+function selectOptionsFromChildren(children: React.ReactNode): DropdownOption[] {
+  const options: DropdownOption[] = [];
+  React.Children.forEach(children, (child) => {
+    if (!React.isValidElement(child)) return;
+    if (child.type === React.Fragment) {
+      options.push(
+        ...selectOptionsFromChildren((child.props as { children?: React.ReactNode }).children),
+      );
+      return;
+    }
+    if (child.type !== "option") return;
+    const props = child.props as React.OptionHTMLAttributes<HTMLOptionElement>;
+    const label = props.children;
+    const value =
+      props.value != null ? String(props.value) : typeof label === "string" ? label : "";
+    options.push({ value, label, disabled: props.disabled });
+  });
+  return options;
+}
+
+export const Select = ({
+  className,
+  children,
+  onChange,
+  value,
+  disabled,
+  id,
+  ...props
+}: SelectProps) => {
+  const options = React.useMemo(() => selectOptionsFromChildren(children), [children]);
+  const ariaLabel =
+    (props["aria-label"] as string | undefined) ?? (props.title as string | undefined);
+  return (
+    <Dropdown
+      id={id}
+      className={cn("w-full", className)}
+      value={value == null ? "" : String(value)}
+      options={options}
+      onChange={(next) => onChange?.({ target: { value: next } })}
+      disabled={disabled}
+      ariaLabel={ariaLabel}
+      align="left"
     />
-  </div>
-));
+  );
+};
 Select.displayName = "Select";
 
 export const Label = React.forwardRef<

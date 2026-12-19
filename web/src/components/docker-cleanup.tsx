@@ -159,7 +159,7 @@ export function DockerCleanupPanel() {
           >
             <RefreshCw className={history.isFetching ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"} />
           </Button>
-          <Button
+          <Button loading={run.isPending}
             variant="primary"
             size="sm"
             onClick={() => {
@@ -367,7 +367,7 @@ export function DockerCleanupPanel() {
             <p className="text-[10.5px] text-faint">
               Schedule changes take effect within a minute; no panel restart is needed.
             </p>
-            <Button
+            <Button loading={save.isPending}
               variant="primary"
               size="sm"
               onClick={() => save.mutate(form)}

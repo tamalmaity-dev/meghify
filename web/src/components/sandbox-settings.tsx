@@ -348,7 +348,7 @@ export function SandboxSettingsPanel({ node }: { node: Node }) {
       </Card>
 
       <div className="flex flex-wrap items-center gap-2">
-        <Button
+        <Button loading={save.isPending}
           variant="primary"
           size="sm"
           disabled={save.isPending || !hydrated}
@@ -369,7 +369,7 @@ export function SandboxSettingsPanel({ node }: { node: Node }) {
           <RotateCcw className="h-3.5 w-3.5" />
           Reset to auto
         </Button>
-        <Button
+        <Button loading={stopSandbox.isPending}
           variant="neutral"
           size="sm"
           disabled={!eff?.sandboxRunning || stopSandbox.isPending}

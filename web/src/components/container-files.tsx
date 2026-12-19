@@ -301,7 +301,7 @@ export function ContainerFiles({
                 {formatBytes(new Blob([draft]).size)}
               </span>
               {!readOnly && (
-                <Button
+                <Button loading={save.isPending}
                   variant="primary"
                   size="sm"
                   disabled={!dirty || save.isPending}

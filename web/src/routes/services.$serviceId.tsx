@@ -833,7 +833,8 @@ export function ServiceDetailPage() {
               <Button
                 variant="neutral"
                 size="sm"
-                disabled={!isAdmin || stopAction.isPending || deploying}
+                loading={stopAction.isPending}
+                disabled={!isAdmin || deploying}
                 onClick={() => stopAction.mutate()}
               >
                 <Square className="h-3.5 w-3.5" /> Stop
@@ -842,7 +843,8 @@ export function ServiceDetailPage() {
             <Button
               variant="primary"
               size="sm"
-              disabled={!isAdmin || deployAction.isPending || deploying}
+              loading={deployAction.isPending}
+              disabled={!isAdmin || deploying}
               onClick={() => deployAction.mutate()}
               title={running ? "Recreate the stack with the saved configuration" : "Deploy this service"}
             >
@@ -873,15 +875,16 @@ export function ServiceDetailPage() {
             const Icon = item.icon;
             const activeTab = section === item.key;
             return (
-              <button
+              <Button
                 key={item.key}
+                variant="ghost"
                 onClick={() => setSection(item.key)}
                 className={cn(
-                  "flex h-8.5 items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] whitespace-nowrap transition-colors cursor-pointer",
+                  "h-8.5 justify-start gap-2 rounded-lg px-2.5 text-left text-[12.5px] font-normal whitespace-nowrap",
                   activeTab
                     ? item.key === "danger"
-                      ? "bg-danger/12 font-medium text-danger"
-                      : "bg-brand/12 font-medium text-brand"
+                      ? "bg-danger/12 font-medium text-danger hover:bg-danger/12 hover:text-danger"
+                      : "bg-brand/12 font-medium text-brand hover:bg-brand/12 hover:text-brand"
                     : "text-muted hover:bg-recessed hover:text-ink",
                   item.key === "danger" &&
                     !activeTab &&
@@ -890,7 +893,7 @@ export function ServiceDetailPage() {
               >
                 <Icon className="h-3.5 w-3.5 shrink-0" />
                 {item.label}
-              </button>
+              </Button>
             );
           })}
         </nav>
@@ -1149,7 +1152,8 @@ export function ServiceDetailPage() {
               <div className="flex justify-end">
                 <Button
                   variant="primary"
-                  disabled={!isAdmin || !dirty || save.isPending || form.name.trim() === ""}
+                  loading={save.isPending}
+                  disabled={!isAdmin || !dirty || form.name.trim() === ""}
                   onClick={() => save.mutate()}
                 >
                   {save.isPending ? "Saving..." : "Save changes"}
@@ -1176,9 +1180,9 @@ export function ServiceDetailPage() {
                     </Button>
                     <Button
                       variant="primary"
+                      loading={composeSaving}
                       disabled={
                         !isAdmin ||
-                        composeSaving ||
                         !composeQuery.data ||
                         composeDraft === (composeQuery.data?.compose ?? "")
                       }
@@ -1394,18 +1398,20 @@ export function ServiceDetailPage() {
                     </Label>
                     {service.suggestedEndpointHost &&
                       form.endpointHost.trim() !== service.suggestedEndpointHost && (
-                        <button
+                        <Button
                           type="button"
+                          variant="ghost"
+                          size="sm"
                           onClick={() =>
                             setForm((current) => ({
                               ...current,
                               endpointHost: service.suggestedEndpointHost ?? "",
                             }))
                           }
-                          className="cursor-pointer text-[11px] font-medium text-brand hover:underline"
+                          className="h-auto px-0 text-[11px] font-medium text-brand hover:bg-transparent hover:text-brand hover:underline"
                         >
                           Use suggested ({service.suggestedEndpointHost})
-                        </button>
+                        </Button>
                       )}
                   </div>
                   <Input
@@ -1447,7 +1453,8 @@ export function ServiceDetailPage() {
                     <Button
                       variant="primary"
                       size="sm"
-                      disabled={!dirty || !form.name.trim() || save.isPending}
+                      loading={save.isPending}
+                      disabled={!dirty || !form.name.trim()}
                       onClick={() => save.mutate()}
                     >
                       {save.isPending ? "Saving…" : "Save domain"}
@@ -1560,7 +1567,8 @@ export function ServiceDetailPage() {
                         <Button
                           variant="primary"
                           size="sm"
-                          disabled={!envDirty || composeSaving}
+                          loading={composeSaving}
+                          disabled={!envDirty}
                           onClick={() => void saveDeveloperEnv()}
                         >
                           {composeSaving ? "Saving…" : "Save environment"}
@@ -1694,13 +1702,15 @@ export function ServiceDetailPage() {
                     {label} runs as a multi-container Compose stack (
                     <span className="font-mono text-ink">{composeProject}</span>). Live CPU and
                     memory usage across every container is tracked under{" "}
-                    <button
+                    <Button
                       type="button"
+                      variant="ghost"
+                      size="sm"
                       onClick={() => setSection("metrics")}
-                      className="cursor-pointer font-medium text-brand hover:underline"
+                      className="h-auto px-0 text-[12px] font-medium text-brand hover:bg-transparent hover:text-brand hover:underline"
                     >
                       Metrics
-                    </button>
+                    </Button>
                     .
                   </p>
                   <p className="text-[11.5px] text-faint">

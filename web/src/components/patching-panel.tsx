@@ -603,7 +603,7 @@ export function PatchingPanel() {
             <Button variant="neutral" onClick={() => setConfirmNames(null)} disabled={apply.isPending}>
               Cancel
             </Button>
-            <Button
+            <Button loading={apply.isPending}
               variant="primary"
               disabled={apply.isPending || !confirmNames?.length}
               onClick={() => confirmNames && apply.mutate(confirmNames)}

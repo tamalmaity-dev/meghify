@@ -119,7 +119,7 @@ function SecurityPage() {
                 </button>
               </div>
             </div>
-            <Button
+            <Button loading={disableTotp.isPending}
               variant="danger"
               size="sm"
               disabled={!disablePassword || disableTotp.isPending}
@@ -210,7 +210,7 @@ function SecurityPage() {
             </div>
 
             <div className="flex flex-wrap gap-2 border-t border-line/50 pt-3">
-              <Button
+              <Button loading={confirmTotp.isPending}
                 variant="primary"
                 size="sm"
                 disabled={totpCode.length !== 6 || confirmTotp.isPending}
@@ -237,7 +237,7 @@ function SecurityPage() {
               Require a 6-digit code from an authenticator app in addition to your password when
               signing in.
             </p>
-            <Button variant="primary" size="sm" disabled={enroll.isPending} onClick={startEnrollment}>
+            <Button loading={enroll.isPending} variant="primary" size="sm" disabled={enroll.isPending} onClick={startEnrollment}>
               <KeyRound className="h-3.5 w-3.5" />
               {enroll.isPending ? "Preparing QR code…" : "Set up two-factor authentication"}
             </Button>
