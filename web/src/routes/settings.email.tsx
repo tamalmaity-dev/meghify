@@ -79,25 +79,103 @@ const SMTP_PRESETS = {
 
 type PresetKey = keyof typeof SMTP_PRESETS;
 
-function DnsRecordRow({ label, value }: { label: string; value: string }) {
+/** One label/value row of a DNS record with an optional copy button. */
+function DnsField({
+  label,
+  value,
+  copyLabel,
+  hint,
+}: {
+  label: string;
+  value: string;
+  copyLabel?: string;
+  hint?: string;
+}) {
   return (
-    <div>
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-medium text-muted">{label}</span>
+    <div className="flex items-start gap-2 rounded-md border border-line/60 bg-base/70 px-2.5 py-1.5">
+      <span className="w-11 shrink-0 pt-0.5 text-[9.5px] font-semibold uppercase tracking-wider text-faint">
+        {label}
+      </span>
+      <div className="min-w-0 flex-1">
+        <code className="block break-all font-mono text-[11px] leading-relaxed text-ink">{value}</code>
+        {hint && <span className="mt-0.5 block text-[10px] leading-relaxed text-faint">{hint}</span>}
+      </div>
+      {copyLabel && (
         <Button
           variant="ghost"
           size="icon"
           className="h-6 w-6 shrink-0"
-          title="Copy DNS record"
-          aria-label="Copy DNS record"
-          onClick={() => void copyText(value, "DNS record")}
+          title={`Copy ${copyLabel}`}
+          aria-label={`Copy ${copyLabel}`}
+          onClick={() => void copyText(value, copyLabel)}
         >
-          <Copy className="h-3.5 w-3.5" />
+          <Copy className="h-3 w-3" />
+        </Button>
+      )}
+    </div>
+  );
+}
+
+type DnsKind = "DKIM" | "SPF" | "DMARC";
+
+/**
+ * One TXT record the operator has to publish, rendered like the rows of a DNS
+ * provider's form: the exact Type, Name and Value, each copyable. The short
+ * name is shown when the provider appends the zone on its own (Cloudflare and
+ * many registrars do), which is the most common reason a correct-looking
+ * record still fails.
+ */
+function DnsRecordCard({
+  kind,
+  purpose,
+  host,
+  value,
+  domain,
+  note,
+}: {
+  kind: DnsKind;
+  purpose: string;
+  host: string;
+  value: string;
+  domain: string;
+  note?: string;
+}) {
+  const suffix = domain ? `.${domain.toLowerCase()}` : "";
+  const lowerHost = host.toLowerCase();
+  const relative = suffix && lowerHost.endsWith(suffix) ? host.slice(0, host.length - suffix.length) : "";
+  const shortHint =
+    relative !== ""
+      ? `Short form (providers that append ${domain}): ${relative}`
+      : host.toLowerCase() === domain.toLowerCase()
+        ? 'Short form: @ (the root domain)'
+        : undefined;
+
+  return (
+    <div className="rounded-lg border border-line/70 bg-recessed/35 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="rounded-md border border-brand/30 bg-brand/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide text-brand">
+            {kind}
+          </span>
+          <span className="text-[11.5px] font-medium text-ink">{purpose}</span>
+        </div>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-6 px-2 text-[10.5px]"
+          title={`Copy the ${kind} value`}
+          onClick={() => void copyText(value, `${kind} value`)}
+        >
+          <Copy className="h-3 w-3" />
+          Copy value
         </Button>
       </div>
-      <div className="mt-1 rounded-md border border-line/70 bg-recessed px-2 py-1.5 font-mono text-[11px] break-all text-ink">
-        {value}
+      <div className="mt-2.5 space-y-1.5">
+        <DnsField label="Type" value="TXT" />
+        <DnsField label="Name" value={host} copyLabel={`${kind} name`} hint={shortHint} />
+        <DnsField label="Value" value={value} copyLabel={`${kind} value`} />
       </div>
+      {note && <p className="mt-2 text-[10.5px] leading-relaxed text-faint">{note}</p>}
     </div>
   );
 }
@@ -219,6 +297,25 @@ function EmailPage() {
       </Card>
     );
   }
+
+  // DNS records for the built-in sender. The sending domain drives the host
+  // names; the panel's public addresses are what SPF must authorize. SPF is
+  // only shown when at least one address is known - a bare "v=spf1 -all"
+  // would tell receivers to reject every message.
+  const sendingDomain = form.directDomain.trim().toLowerCase().replace(/\.$/, "");
+  const dkimHost = dkimRecord?.dnsName ?? settings.data?.dkimDnsName ?? "";
+  const dkimValue = dkimRecord?.dnsValue ?? settings.data?.dkimDnsValue ?? "";
+  const spfAddress = Boolean(dkimRecord?.spfValue || instance.data?.publicIpv4 || instance.data?.publicIpv6);
+  const spfValue =
+    dkimRecord?.spfValue ??
+    [
+      "v=spf1",
+      instance.data?.publicIpv4 ? `ip4:${instance.data.publicIpv4}` : "",
+      instance.data?.publicIpv6 ? `ip6:${instance.data.publicIpv6}` : "",
+      "-all",
+    ]
+      .filter(Boolean)
+      .join(" ");
 
   const toggles: { key: keyof EmailForm; label: string; hint: string }[] = [
     {
@@ -414,7 +511,7 @@ function EmailPage() {
             <p className="text-[11.5px] leading-relaxed text-muted">
               Built-in sender: Meghify delivers straight to your recipients' mail servers on port
               25 and signs each email with DKIM. You need <span className="font-medium text-ink">a domain you control DNS for</span> (your
-              sender address above must end with it), the two DNS records below, and outbound
+              sender address above must end with it), the DNS records below, and outbound
               port 25 open on this server. New domains often land in Spam at first until
               reputation builds.
             </p>
@@ -442,61 +539,107 @@ function EmailPage() {
                 />
               </div>
             </div>
-            {form.directDomain &&
+            {sendingDomain &&
               form.fromAddress &&
-              !form.fromAddress.toLowerCase().endsWith(`@${form.directDomain.toLowerCase()}`) && (
+              !form.fromAddress.toLowerCase().endsWith(`@${sendingDomain}`) && (
                 <p className="text-[11.5px] font-medium text-warn">
-                  Your sender address must end with @{form.directDomain} for direct sending.
+                  Your sender address must end with @{sendingDomain} for direct sending.
                 </p>
               )}
-            {(dkimRecord ||settings.data?.hasDkimKey) && (
-              <div className="space-y-2.5">
-                <DnsRecordRow
-                  label={`DKIM TXT record · ${dkimRecord?.dnsName ?? settings.data?.dkimDnsName ?? ""}`}
-                  value={dkimRecord?.dnsValue ?? settings.data?.dkimDnsValue ?? ""}
-                />
-                <DnsRecordRow
-                  label={`SPF TXT record · ${dkimRecord?.spfName ?? form.directDomain}`}
-                  value={
-                    dkimRecord?.spfValue ??
-                    `v=spf1${instance.data?.publicIpv4 ? ` ip4:${instance.data.publicIpv4}` : ""}${instance.data?.publicIpv6 ? ` ip6:${instance.data.publicIpv6}` : ""} -all`
-                  }
-                />
-                <DnsRecordRow
-                  label={`DMARC TXT record · _dmarc.${form.directDomain}`}
-                  value="v=DMARC1; p=none"
-                />
-                <p className="text-[11px] leading-relaxed text-faint">
-                  DMARC at p=none asks receivers to report authentication results without rejecting
-                  mail. It helps long-term inbox placement as your domain builds reputation (new
-                  senders often land in Spam at first — mark “Not spam” once).
-                </p>
-                <p className="text-[11px] text-faint">
-                  Add both records at your domain's DNS provider, then send a test email. DNS can
-                  take a few minutes to propagate.
-                </p>
+            {sendingDomain && (
+              <div className="overflow-hidden rounded-lg border border-line/70 bg-base/60">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line/60 bg-recessed/40 px-3 py-2.5">
+                  <div className="min-w-0">
+                    <div className="text-[12px] font-medium text-ink">DNS records to publish</div>
+                    <div className="mt-0.5 text-[10.5px] leading-relaxed text-faint">
+                      Add these TXT records where{" "}
+                      <span className="font-mono text-muted">{sendingDomain}</span> is managed.
+                    </div>
+                  </div>
+                  <Button
+                    variant="neutral"
+                    size="sm"
+                    disabled={generateDKIM.isPending || !form.directDomain.trim()}
+                    onClick={() => generateDKIM.mutate()}
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    {generateDKIM.isPending
+                      ? "Generating…"
+                      : settings.data?.hasDkimKey
+                        ? "Regenerate DKIM key"
+                        : "Generate DKIM key"}
+                  </Button>
+                </div>
+
+                <div className="space-y-2.5 p-3">
+                  {dkimHost && dkimValue ? (
+                    <DnsRecordCard
+                      kind="DKIM"
+                      purpose="Signs your outgoing mail"
+                      host={dkimHost}
+                      domain={sendingDomain}
+                      value={dkimValue}
+                      note="Paste the whole value as one record. Some providers split long TXT values automatically - that is fine. Regenerating the key changes this value, so re-publish it afterwards."
+                    />
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-line/80 px-3 py-4 text-center text-[11.5px] text-muted">
+                      Generate a DKIM key to get the exact DKIM record for this domain.
+                    </div>
+                  )}
+
+                  {spfAddress ? (
+                    <DnsRecordCard
+                      kind="SPF"
+                      purpose="Lists servers allowed to send"
+                      host={sendingDomain}
+                      domain={sendingDomain}
+                      value={spfValue}
+                      note="Only one SPF record is allowed per domain. If one already exists, merge these mechanisms into it instead of adding a second TXT record."
+                    />
+                  ) : (
+                    <div className="rounded-lg border border-dashed border-line/80 px-3 py-3 text-[10.5px] leading-relaxed text-muted">
+                      SPF needs this server's public address. Set it under Settings → General
+                      (public IPv4/IPv6) and it appears here automatically.
+                    </div>
+                  )}
+
+                  <DnsRecordCard
+                    kind="DMARC"
+                    purpose="Tells receivers how to handle failures"
+                    host={`_dmarc.${sendingDomain}`}
+                    domain={sendingDomain}
+                    value="v=DMARC1; p=none"
+                    note="p=none only monitors: receivers report problems but still deliver your mail. Move to quarantine or reject once the reports look clean."
+                  />
+                </div>
+
+                <details className="border-t border-line/60 px-3 py-2.5 text-[10.5px] leading-relaxed text-muted">
+                  <summary className="cursor-pointer font-medium text-ink">
+                    Where do I add these records?
+                  </summary>
+                  <ol className="mt-2 list-decimal space-y-1 pl-4">
+                    <li>
+                      Open the DNS settings of the provider where{" "}
+                      <span className="font-mono text-ink">{sendingDomain}</span> is registered
+                      (Cloudflare, Namecheap, GoDaddy, Route 53, your registrar…).
+                    </li>
+                    <li>
+                      Add a record and choose type <span className="font-mono text-ink">TXT</span>.
+                    </li>
+                    <li>
+                      Paste the <span className="font-medium text-ink">Name</span> and{" "}
+                      <span className="font-medium text-ink">Value</span> exactly as shown - no
+                      quotes, no extra spaces. Leave TTL at its default.
+                    </li>
+                    <li>Save, wait a few minutes (up to 24-48h), then send a test email.</li>
+                  </ol>
+                  <p className="mt-2 text-faint">
+                    If your provider appends the domain to the Name field automatically, use the
+                    short form shown under each record instead of the full name.
+                  </p>
+                </details>
               </div>
             )}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[11.5px] text-muted">
-                {settings.data?.hasDkimKey
-                  ? "DKIM key active. Regenerating creates a new key — re-publish the DKIM record after."
-                  : "No DKIM key yet — generate one, then publish the records above."}
-              </span>
-              <Button
-                variant="neutral"
-                size="sm"
-                disabled={generateDKIM.isPending || !form.directDomain.trim()}
-                onClick={() => generateDKIM.mutate()}
-              >
-                <KeyRound className="h-3.5 w-3.5" />
-                {generateDKIM.isPending
-                  ? "Generating…"
-                  : settings.data?.hasDkimKey
-                    ? "Regenerate DKIM key"
-                    : "Generate DKIM key"}
-              </Button>
-            </div>
             <p className="text-[11px] leading-relaxed text-faint">
               Many VPS providers block outbound port 25 by default — if the test email fails with a
               connection error, ask your provider to unblock it, or use provider mode instead.
