@@ -185,7 +185,7 @@ audited (`s3.storage_create`, `s3.bucket_create`, `s3.key_create`,
 
 | Route | Purpose |
 |---|---|
-| `POST /projects/{id}/s3-storages` `{environmentId, name, engine, nodeId}` | deploy a storage (pull → config → create → verify startup) |
+| `POST /projects/{id}/s3-storages` `{environmentId, name, engine, nodeId, endpointHost?}` | deploy a storage (pull → config → create → verify startup); blank host auto-generates one |
 | `GET /s3-storages?environmentId=` / `GET /s3-storages/{id}` | list / detail (breadcrumb + endpoints enriched) |
 | `PUT /s3-storages/{id}` | name, description, public endpoint host, resource limits (live-pushed) |
 | `POST /s3-storages/{id}/start|stop|restart` | lifecycle |
@@ -215,9 +215,13 @@ audited (`s3.storage_create`, `s3.bucket_create`, `s3.key_create`,
 
 ## Notes & limitations
 
-- Public endpoint host defaults to `s3-<storage>.<panel-host>` when
-  the panel URL is a real domain; editable per storage. IP/localhost
-  panels start internal-only.
+- Public endpoint host defaults to `s3-<storage>-<short-id>.<panel-host>`
+  when the panel URL is a real domain; otherwise it falls back to
+  `s3-<storage>-<short-id>.<public-ip>.sslip.io` (using Settings →
+  General's public IPv4 when configured, or the panel URL's IP) so
+  IP-only installs still get zero-DNS public S3 and Admin UI links. The
+  host is editable per storage and validated as a DNS name; the short ID
+  keeps storages with the same display name from colliding.
 - Garage's container image may lack a POSIX shell in some builds —
   Terminal/Files sections then error gracefully; Runtime logs and
   `garage json-api` exec (which needs no shell) still work.

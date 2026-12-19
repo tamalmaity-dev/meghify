@@ -43,6 +43,7 @@ type s3StoragePayload struct {
 	AdminVolume       string `json:"adminVolume,omitempty"`
 	AdminEndpoint     string `json:"adminEndpoint,omitempty"`
 	AdminLoopbackPort int    `json:"adminLoopbackPort,omitempty"`
+	SuggestedEndpoint string `json:"suggestedEndpointHost,omitempty"`
 	// Containers mirrors the Coolify "Compose resources" table: the
 	// deployment's containers with their live engine state.
 	Containers []s3ContainerRow `json:"containers,omitempty"`
@@ -66,6 +67,8 @@ func (s *Server) s3Payload(ctx context.Context, st *db.S3Storage) s3StoragePaylo
 	}
 	if st.EndpointHost != "" {
 		payload.PublicEndpoint = "https://" + st.EndpointHost
+	} else {
+		payload.SuggestedEndpoint = s.s3DefaultEndpointHost(ctx, st.Name, st.ID, st.NodeID)
 	}
 	if st.Engine == db.S3EngineSeaweedFS {
 		payload.AdminVolume = s3AdminVolume(st)
@@ -139,34 +142,185 @@ func (s *Server) s3RunningContainer(ctx context.Context, st *db.S3Storage) (*doc
 	return client, container, nil
 }
 
-// s3DefaultEndpointHost derives s3-<slug>.<panel-host> when the panel's
-// public URL is a real domain (subdomains can be routed); IP/localhost
-// panel URLs yield no public endpoint until the operator sets one.
-func (s *Server) s3DefaultEndpointHost(ctx context.Context, name string) string {
-	raw := s.publicURL(ctx)
-	u, err := url.Parse(raw)
+var s3HostLabelPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// normalizeS3EndpointHost validates and lowercases the operator-provided
+// public hostname (scheme/path/port/quotes are rejected so it is safe in
+// Traefik rules, garage.toml and S3_ENDPOINT_URL values).
+func normalizeS3EndpointHost(raw string) (string, error) {
+	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(raw), "."))
+	if host == "" {
+		return "", nil
+	}
+	if len(host) > 253 {
+		return "", errors.New("public endpoint host is too long")
+	}
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 {
+		return "", errors.New("public endpoint host must be a DNS name such as s3-files.example.com")
+	}
+	for _, label := range labels {
+		if !s3HostLabelPattern.MatchString(label) {
+			return "", fmt.Errorf("invalid public endpoint host %q", raw)
+		}
+	}
+	if net.ParseIP(host) != nil {
+		return "", errors.New("public endpoint host must be a DNS name, not an IP address")
+	}
+	return host, nil
+}
+
+// s3NodeIPv4 resolves the public IPv4 of the node hosting an S3 storage, used
+// for the sslip.io automatic-domain fallback.
+func (s *Server) s3NodeIPv4(ctx context.Context, nodeID string) string {
+	if nodeID == "" || nodeID == "local" || nodeID == db.LocalNodeID {
+		// Prefer the public IPv4 saved under Settings → General; it also
+		// covers installs whose PANEL_PUBLIC_URL is localhost/a private host.
+		if s.store != nil {
+			if v, err := s.store.GetSetting(ctx, settingPublicIPv4); err == nil {
+				if ip := net.ParseIP(strings.TrimSpace(v)); ip != nil {
+					if v4 := ip.To4(); v4 != nil && !v4.IsLoopback() {
+						return v4.String()
+					}
+				}
+			}
+		}
+		ip := s.panelIPv4(ctx)
+		if parsed := net.ParseIP(ip); parsed != nil && parsed.IsLoopback() {
+			return ""
+		}
+		return ip
+	}
+	node, err := s.store.Nodes.NodeByID(ctx, nodeID)
 	if err != nil {
 		return ""
 	}
-	host := u.Hostname()
-	if host == "" || host == "localhost" || net.ParseIP(host) != nil || !strings.Contains(host, ".") {
-		return ""
-	}
+	return resolveIPv4(ctx, node.Address)
+}
+
+// s3DefaultEndpointHost derives s3-<slug>-<short-id>.<panel-host> when the
+// panel's public URL is a real domain (subdomains can be routed), otherwise
+// falls back to an sslip.io name pointing at the node's public IPv4 — the
+// same zero-DNS convenience Coolify offers. The short ID keeps two storages
+// with the same display name from fighting over one hostname.
+func (s *Server) s3DefaultEndpointHost(ctx context.Context, name, id, nodeID string) string {
 	slug := s3Slug(name)
 	if slug == "" {
 		slug = "storage"
 	}
-	return "s3-" + slug + "." + host
+	if len(slug) > 32 {
+		slug = strings.Trim(slug[:32], "-")
+	}
+	if id != "" {
+		shortID := strings.ToLower(strings.ReplaceAll(id, "-", ""))
+		if len(shortID) > 6 {
+			shortID = shortID[:6]
+		}
+		if shortID != "" {
+			slug += "-" + shortID
+		}
+	}
+	prefix := "s3-" + slug
+
+	if raw := s.publicURL(ctx); raw != "" {
+		if u, err := url.Parse(raw); err == nil {
+			host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
+			if host != "" && host != "localhost" && net.ParseIP(host) == nil && strings.Contains(host, ".") {
+				if normalized, nerr := normalizeS3EndpointHost(host); nerr == nil {
+					return prefix + "." + normalized
+				}
+			}
+		}
+	}
+	ip := s.s3NodeIPv4(ctx, nodeID)
+	if ip == "" {
+		return ""
+	}
+	return fmt.Sprintf("%s.%s.sslip.io", prefix, ip)
 }
 
-func (s *Server) s3SyncRoutes(ctx context.Context, st *db.S3Storage) {
+// s3SyncRoutes pushes the storage's public routes and reports failures so
+// callers can surface them instead of silently losing public links.
+func (s *Server) s3SyncRoutes(ctx context.Context, st *db.S3Storage) error {
 	if s.pipeline == nil {
-		return
+		return errors.New("reverse proxy pipeline is unavailable")
 	}
-	_ = s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID, st.EndpointHost, s3ContainerName(st), deploy.S3EnginePort(st.Engine))
+	if err := s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID, st.EndpointHost, s3ContainerName(st), deploy.S3EnginePort(st.Engine)); err != nil {
+		return err
+	}
 	if st.Engine == db.S3EngineSeaweedFS {
-		_ = s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID+"-admin", deploy.S3AdminHost(st.EndpointHost), s3AdminContainerName(st), deploy.S3AdminPort)
+		if err := s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID+"-admin", deploy.S3AdminHost(st.EndpointHost), s3AdminContainerName(st), deploy.S3AdminPort); err != nil {
+			return fmt.Errorf("admin route: %w", err)
+		}
 	}
+	return nil
+}
+
+func (s *Server) s3SyncRoutesLogged(ctx context.Context, st *db.S3Storage, log *s3OpLog) {
+	if err := s.s3SyncRoutes(ctx, st); err != nil && log != nil {
+		log.add("Routing warning: public routing was not applied: " + err.Error())
+	}
+}
+
+// s3PortConflict reports whether port is already used by another S3 storage's
+// main or admin loopback port on the same node (excluding self).
+func (s *Server) s3PortConflict(ctx context.Context, st *db.S3Storage, port int) (*db.S3Storage, int, error) {
+	storages, err := s.store.ObjectStorage.ListS3Storages(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, other := range storages {
+		if other == nil || other.ID == st.ID || !sameNodeID(other.NodeID, st.NodeID) {
+			continue
+		}
+		if other.LoopbackPort == port {
+			return other, other.LoopbackPort, nil
+		}
+		if other.Engine == db.S3EngineSeaweedFS {
+			if adminPort := s3AdminLoopbackPort(other); adminPort > 0 && adminPort == port {
+				return other, adminPort, nil
+			}
+		}
+	}
+	return nil, 0, nil
+}
+
+// s3ValidatePorts checks a candidate loopback port and its derived admin port
+// against every other storage on the same node.
+func (s *Server) s3ValidatePorts(ctx context.Context, st *db.S3Storage, port int) error {
+	candidate := *st
+	candidate.LoopbackPort = port
+	ports := []int{port}
+	if st.Engine == db.S3EngineSeaweedFS {
+		adminPort := s3AdminLoopbackPort(&candidate)
+		if adminPort > 0 {
+			if adminPort == port {
+				return fmt.Errorf("loopback port %d collides with the derived admin UI port", port)
+			}
+			ports = append(ports, adminPort)
+		}
+	}
+	for _, p := range ports {
+		if other, used, err := s.s3PortConflict(ctx, &candidate, p); err != nil {
+			return err
+		} else if other != nil {
+			return fmt.Errorf("loopback port %d is already used by S3 storage %q", used, other.Name)
+		}
+	}
+	return nil
+}
+
+// s3AllocateLoopbackPort picks the deterministic hash port unless another
+// storage on the node already owns it, then probes forward for a free one.
+func (s *Server) s3AllocateLoopbackPort(ctx context.Context, st *db.S3Storage) int {
+	base := s3LoopbackPort(st.ID)
+	for offset := 0; offset < 8000; offset++ {
+		port := 18333 + ((base - 18333 + offset) % 8000)
+		if err := s.s3ValidatePorts(ctx, st, port); err == nil {
+			return port
+		}
+	}
+	return base
 }
 
 // createS3Container (re)creates and starts the engine container from
@@ -220,17 +374,24 @@ func (s *Server) createS3Container(ctx context.Context, st *db.S3Storage, pull b
 	if err != nil {
 		return err
 	}
+	cleanupFailed := func() {
+		_ = client.StopContainer(ctx, containerID, 5*time.Second)
+		_ = client.RemoveContainer(ctx, containerID)
+	}
 	if err := client.CopyFileToContainer(ctx, containerID, s3ConfigDir, configName, []byte(configContent), s3ConfigPerm); err != nil {
+		cleanupFailed()
 		return fmt.Errorf("write engine config: %w", err)
 	}
 	logf("Container " + s3ContainerName(st) + " starting")
 	if err := client.StartContainer(ctx, containerID); err != nil {
+		cleanupFailed()
 		return err
 	}
 	if err := confirmDatabaseStartup(ctx, client, containerID); err != nil {
 		if tail, terr := client.TailContainerLogs(ctx, containerID, "40", 8*1024); terr == nil && strings.TrimSpace(tail) != "" {
 			logf("Recent container output:\n" + tail)
 		}
+		cleanupFailed()
 		return fmt.Errorf("container failed to stay running: %w (see Runtime logs)", err)
 	}
 	logf("Storage started.")
@@ -260,12 +421,15 @@ func (s *Server) createS3AdminContainer(ctx context.Context, st *db.S3Storage, c
 	}
 	logf("Admin UI container " + s3AdminContainerName(st) + " starting")
 	if err := client.StartContainer(ctx, containerID); err != nil {
+		_ = client.RemoveContainer(ctx, containerID)
 		return err
 	}
 	if err := confirmDatabaseStartup(ctx, client, containerID); err != nil {
 		if tail, terr := client.TailContainerLogs(ctx, containerID, "40", 8*1024); terr == nil && strings.TrimSpace(tail) != "" {
 			logf("Recent admin container output:\n" + tail)
 		}
+		_ = client.StopContainer(ctx, containerID, 5*time.Second)
+		_ = client.RemoveContainer(ctx, containerID)
 		return fmt.Errorf("admin container failed to stay running: %w (see Runtime logs)", err)
 	}
 	logf("Admin UI started.")
@@ -425,6 +589,7 @@ type createS3StorageRequest struct {
 	Engine        string `json:"engine"`
 	NodeID        string `json:"nodeId"`
 	Description   string `json:"description"`
+	EndpointHost  string `json:"endpointHost"`
 }
 
 func (s *Server) createS3Storage(w http.ResponseWriter, r *http.Request) {
@@ -439,7 +604,10 @@ func (s *Server) createS3Storage(w http.ResponseWriter, r *http.Request) {
 		mapError(w, err)
 		return
 	}
-	_ = env
+	if projectID := chi.URLParam(r, "id"); projectID != "" && env.ProjectID != projectID {
+		writeError(w, http.StatusNotFound, "environment not found in this project")
+		return
+	}
 	switch req.Engine {
 	case db.S3EngineSeaweedFS, db.S3EngineGarage:
 	default:
@@ -467,8 +635,17 @@ func (s *Server) createS3Storage(w http.ResponseWriter, r *http.Request) {
 		ForcePathStyle: true,
 		Swappiness:     -1,
 	}
-	st.LoopbackPort = s3LoopbackPort(st.ID)
-	st.EndpointHost = s.s3DefaultEndpointHost(ctx, name)
+	if strings.TrimSpace(req.EndpointHost) != "" {
+		host, herr := normalizeS3EndpointHost(req.EndpointHost)
+		if herr != nil {
+			writeError(w, http.StatusBadRequest, herr.Error())
+			return
+		}
+		st.EndpointHost = host
+	} else {
+		st.EndpointHost = s.s3DefaultEndpointHost(ctx, name, st.ID, st.NodeID)
+	}
+	st.LoopbackPort = s.s3AllocateLoopbackPort(ctx, st)
 	// Engine admin credentials, generated once and sealed.
 	if req.Engine == db.S3EngineGarage {
 		// AdminAccessKey carries the Garage RPC secret (stable node
@@ -514,8 +691,8 @@ func (s *Server) createS3Storage(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.ObjectStorage.PatchS3StorageStatus(ctx, st.ID, db.StatusRunning)
 	st.Status = db.StatusRunning
+	s.s3SyncRoutesLogged(ctx, st, log)
 	log.save(ctx, s.store, st.ID)
-	s.s3SyncRoutes(ctx, st)
 	s.audit(ctx, r, "s3.storage_create", "s3_storage", st.ID, map[string]any{"engine": st.Engine, "name": st.Name})
 	writeJSON(w, http.StatusCreated, s.s3Payload(ctx, st))
 }
@@ -615,6 +792,10 @@ func (s *Server) updateS3Storage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if port != st.LoopbackPort {
+			if err := s.s3ValidatePorts(ctx, st, port); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
 			st.LoopbackPort = port
 			portChanged = true
 		}
@@ -640,7 +821,11 @@ func (s *Server) updateS3Storage(w http.ResponseWriter, r *http.Request) {
 		st.Description = *req.Description
 	}
 	if req.EndpointHost != nil {
-		host := strings.TrimSpace(*req.EndpointHost)
+		host, herr := normalizeS3EndpointHost(*req.EndpointHost)
+		if herr != nil {
+			writeError(w, http.StatusBadRequest, herr.Error())
+			return
+		}
 		if host != st.EndpointHost {
 			st.EndpointHost = host
 			endpointChanged = true
@@ -680,27 +865,44 @@ func (s *Server) updateS3Storage(w http.ResponseWriter, r *http.Request) {
 	}
 	// Configuration application: port mappings and container env are
 	// create-time facts (recreate), Garage's region/public endpoint live
-	// in garage.toml (config restart). A stopped storage just records
-	// the values and applies them at its next start/recreate.
-	if portChanged || envChanged || ((regionChanged || endpointChanged) && st.Engine == db.S3EngineGarage) {
+	// in garage.toml (config restart). A stopped storage that needs a
+	// recreate has its stale containers removed so the next Start builds
+	// them from the new values; the volumes survive.
+	needsRecreate := portChanged || envChanged
+	needsConfigRestart := (regionChanged || endpointChanged) && st.Engine == db.S3EngineGarage
+	if needsRecreate || needsConfigRestart {
 		if client, cerr := s.clientForNode(ctx, st.NodeID); cerr == nil && client != nil {
 			if existing, cerr := client.ContainerByName(ctx, s3ContainerName(st)); cerr == nil && existing != nil {
 				log := &s3OpLog{}
 				log.add("Applying configuration changes.")
 				var applyErr error
-				switch {
-				case (portChanged || envChanged) && existing.State == "running":
-					applyErr = s.createS3Container(ctx, st, false, log.add)
-				case existing.State == "running":
-					applyErr = s.applyEngineConfig(ctx, st)
-					if applyErr == nil {
-						log.add("Configuration applied (engine restarted).")
+				if needsRecreate {
+					if existing.State == "running" {
+						applyErr = s.createS3Container(ctx, st, false, log.add)
+					} else {
+						for _, name := range []string{s3ContainerName(st), s3AdminContainerName(st)} {
+							old, ferr := client.ContainerByName(ctx, name)
+							if ferr != nil || old == nil {
+								continue
+							}
+							_ = client.StopContainer(ctx, old.ID, 20*time.Second)
+							if rerr := client.RemoveContainer(ctx, old.ID); rerr != nil {
+								applyErr = rerr
+								break
+							}
+						}
+						if applyErr == nil {
+							log.add("Configuration saved; the container will be recreated on the next start to apply it.")
+						}
 					}
-				default:
-					// Stopped: copy the fresh config in for the next start.
+				} else {
 					applyErr = s.applyEngineConfig(ctx, st)
 					if applyErr == nil {
-						log.add("Configuration saved; it applies on the next start.")
+						if existing.State == "running" {
+							log.add("Configuration applied (engine restarted).")
+						} else {
+							log.add("Configuration saved; it applies on the next start.")
+						}
 					}
 				}
 				if applyErr != nil {
@@ -718,12 +920,9 @@ func (s *Server) updateS3Storage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if endpointChanged {
-		s.s3SyncRoutes(ctx, st)
-	}
 	if limitsChanged {
-		if client, container, err := s.s3RunningContainer(ctx, st); err == nil && container != nil {
-			_ = client.UpdateContainerResourcesFull(ctx, container.ID, docker.ResourceLimits{
+		if client, err := s.clientForNode(ctx, st.NodeID); err == nil && client != nil {
+			limits := docker.ResourceLimits{
 				CPULimit:          st.CPULimit,
 				MemoryLimit:       st.MemoryLimitBytes,
 				CPUShares:         specCPUSharesFor(st.CPUShares),
@@ -731,11 +930,72 @@ func (s *Server) updateS3Storage(w http.ResponseWriter, r *http.Request) {
 				MemoryReservation: st.MemoryReservationBytes,
 				MemorySwap:        st.MemorySwapBytes,
 				Swappiness:        specSwappinessFor(st.Swappiness),
-			})
+			}
+			names := []string{s3ContainerName(st)}
+			if st.Engine == db.S3EngineSeaweedFS {
+				names = append(names, s3AdminContainerName(st))
+			}
+			for _, name := range names {
+				container, cerr := client.ContainerByName(ctx, name)
+				if cerr != nil || container == nil {
+					continue
+				}
+				if uerr := client.UpdateContainerResourcesFull(ctx, container.ID, limits); uerr != nil {
+					s.logger.Warn("could not push S3 resource limits", "storage", st.ID, "container", name, "error", uerr)
+				}
+			}
 		}
 	}
-	s.audit(ctx, r, "s3_storage.update", "s3_storage", st.ID, map[string]any{"endpointChanged": endpointChanged, "limitsChanged": limitsChanged})
+	s.audit(ctx, r, "s3_storage.update", "s3_storage", st.ID, map[string]any{
+		"endpointChanged": endpointChanged, "portChanged": portChanged,
+		"envChanged": envChanged, "regionChanged": regionChanged, "limitsChanged": limitsChanged,
+	})
+	if endpointChanged {
+		if err := s.s3SyncRoutes(ctx, st); err != nil {
+			writeError(w, http.StatusInternalServerError, "settings saved but public routing failed: "+err.Error())
+			return
+		}
+	}
 	writeJSON(w, http.StatusOK, s.s3Payload(ctx, st))
+}
+
+// teardownS3Storage removes everything the panel created for one S3 storage
+// (routes, containers, volumes and rows). It is shared by explicit deletion
+// and project/environment teardown; each step is best effort and logged.
+func (s *Server) teardownS3Storage(ctx context.Context, st *db.S3Storage) {
+	if st == nil {
+		return
+	}
+	if s.pipeline != nil && st.EndpointHost != "" {
+		if err := s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID, "", s3ContainerName(st), deploy.S3EnginePort(st.Engine)); err != nil {
+			s.logger.Warn("could not clear S3 route during teardown", "storage", st.ID, "error", err)
+		}
+		if st.Engine == db.S3EngineSeaweedFS {
+			if err := s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID+"-admin", "", s3AdminContainerName(st), deploy.S3AdminPort); err != nil {
+				s.logger.Warn("could not clear S3 admin route during teardown", "storage", st.ID, "error", err)
+			}
+		}
+	}
+	if client, err := s.clientForNode(ctx, st.NodeID); err != nil {
+		s.logger.Warn("could not reach node during S3 teardown; engine resources may remain", "storage", st.ID, "error", err)
+	} else if client != nil {
+		for _, name := range []string{s3ContainerName(st), s3AdminContainerName(st)} {
+			if container, cerr := client.ContainerByName(ctx, name); cerr == nil && container != nil {
+				_ = client.StopContainer(ctx, container.ID, 20*time.Second)
+				if rerr := client.RemoveContainer(ctx, container.ID); rerr != nil {
+					s.logger.Warn("could not remove S3 container during teardown", "storage", st.ID, "container", name, "error", rerr)
+				}
+			}
+		}
+		for _, volume := range []string{s3DataVolume(st), s3ConfigVolume(st), s3AdminVolume(st)} {
+			if rerr := client.RemoveVolume(ctx, volume); rerr != nil {
+				s.logger.Warn("could not remove S3 volume during teardown", "storage", st.ID, "volume", volume, "error", rerr)
+			}
+		}
+	}
+	if err := s.store.ObjectStorage.DeleteS3Storage(ctx, st.ID); err != nil {
+		s.logger.Warn("could not delete S3 storage row during teardown", "storage", st.ID, "error", err)
+	}
 }
 
 func (s *Server) deleteS3Storage(w http.ResponseWriter, r *http.Request) {
@@ -744,28 +1004,7 @@ func (s *Server) deleteS3Storage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Clear public routes first, while the row still describes them.
-	if s.pipeline != nil {
-		_ = s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID, "", s3ContainerName(st), deploy.S3EnginePort(st.Engine))
-		if st.Engine == db.S3EngineSeaweedFS {
-			_ = s.pipeline.S3StorageRoutes(ctx, st.NodeID, st.ID+"-admin", "", s3AdminContainerName(st), deploy.S3AdminPort)
-		}
-	}
-	if client, err := s.clientForNode(ctx, st.NodeID); err == nil && client != nil {
-		for _, name := range []string{s3ContainerName(st), s3AdminContainerName(st)} {
-			if container, err := client.ContainerByName(ctx, name); err == nil && container != nil {
-				_ = client.StopContainer(ctx, container.ID, 20*time.Second)
-				_ = client.RemoveContainer(ctx, container.ID)
-			}
-		}
-		_ = client.RemoveVolume(ctx, s3DataVolume(st))
-		_ = client.RemoveVolume(ctx, s3ConfigVolume(st))
-		_ = client.RemoveVolume(ctx, s3AdminVolume(st))
-	}
-	if err := s.store.ObjectStorage.DeleteS3Storage(ctx, st.ID); err != nil {
-		mapError(w, err)
-		return
-	}
+	s.teardownS3Storage(ctx, st)
 	s.audit(ctx, r, "s3.storage_delete", "s3_storage", st.ID, map[string]any{"engine": st.Engine, "name": st.Name})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -812,6 +1051,7 @@ func (s *Server) s3StorageAction(w http.ResponseWriter, r *http.Request, action 
 		st.Status = db.StatusStopped
 		log.add("Storage stopped.")
 		log.save(ctx, s.store, st.ID)
+		s.audit(ctx, r, "s3.storage_"+action, "s3_storage", st.ID, nil)
 		writeJSON(w, http.StatusOK, s.s3Payload(ctx, st))
 		return
 	case "start":
@@ -823,32 +1063,19 @@ func (s *Server) s3StorageAction(w http.ResponseWriter, r *http.Request, action 
 			_ = s.store.ObjectStorage.PatchS3StorageStatus(ctx, st.ID, db.StatusRunning)
 			st.Status = db.StatusRunning
 			log.add("Storage already running.")
+			s.s3SyncRoutesLogged(ctx, st, log)
 			log.save(ctx, s.store, st.ID)
+			s.audit(ctx, r, "s3.storage_"+action, "s3_storage", st.ID, nil)
 			writeJSON(w, http.StatusOK, s.s3Payload(ctx, st))
 			return
 		}
 		if container != nil {
-			// Refresh the generated config from DB state (revoked keys
-			// must not survive a restart) before starting.
-			if st.Engine == db.S3EngineSeaweedFS {
-				if err := s.applyEngineConfig(ctx, st); err != nil {
-					fail(err)
-					return
-				}
-				// applyEngineConfig may have started it already.
-				if fresh, err := client.ContainerByName(ctx, s3ContainerName(st)); err == nil && fresh != nil && fresh.State == "running" {
-					if err := s.ensureS3AdminRunning(ctx, st, client, log.add); err != nil {
-						fail(err)
-						return
-					}
-					_ = s.store.ObjectStorage.PatchS3StorageStatus(ctx, st.ID, db.StatusRunning)
-					st.Status = db.StatusRunning
-					log.add("Storage started.")
-					log.save(ctx, s.store, st.ID)
-					s.s3SyncRoutes(ctx, st)
-					writeJSON(w, http.StatusOK, s.s3Payload(ctx, st))
-					return
-				}
+			// Refresh the generated config from DB state for both engines
+			// before starting: applyEngineConfig only rewrites the file when
+			// the container is stopped (it does not start it).
+			if err := s.applyEngineConfig(ctx, st); err != nil {
+				fail(err)
+				return
 			}
 			log.add("Container " + s3ContainerName(st) + " starting")
 			if err := client.StartContainer(ctx, container.ID); err != nil {
@@ -878,8 +1105,8 @@ func (s *Server) s3StorageAction(w http.ResponseWriter, r *http.Request, action 
 	_ = s.store.ObjectStorage.PatchS3StorageStatus(ctx, st.ID, db.StatusRunning)
 	st.Status = db.StatusRunning
 	log.add("Storage running.")
+	s.s3SyncRoutesLogged(ctx, st, log)
 	log.save(ctx, s.store, st.ID)
-	s.s3SyncRoutes(ctx, st)
 	s.audit(ctx, r, "s3.storage_"+action, "s3_storage", st.ID, nil)
 	writeJSON(w, http.StatusOK, s.s3Payload(ctx, st))
 }
@@ -1030,7 +1257,7 @@ type s3BucketPayload struct {
 	KeyCount int    `json:"keyCount"`
 }
 
-func (s *Server) s3BucketPayload(ctx context.Context, st *db.S3Storage, bucket *db.S3Bucket) s3BucketPayload {
+func (s *Server) s3BucketPayloadWithRuntime(ctx context.Context, st *db.S3Storage, bucket *db.S3Bucket, client *docker.Client, containerID string) s3BucketPayload {
 	payload := s3BucketPayload{S3Bucket: bucket}
 	if keys, err := s.store.ObjectStorage.S3AccessKeysByBucket(ctx, bucket.ID); err == nil {
 		for _, key := range keys {
@@ -1039,13 +1266,23 @@ func (s *Server) s3BucketPayload(ctx context.Context, st *db.S3Storage, bucket *
 			}
 		}
 	}
-	if client, container, err := s.s3RunningContainer(ctx, st); err == nil && container != nil {
-		if bytesUsed, objects, known := s.s3BucketInfo(ctx, st, client, container.ID, bucket); known {
+	if client != nil && containerID != "" && st.Engine == db.S3EngineGarage {
+		if bytesUsed, objects, known := s.s3BucketInfo(ctx, st, client, containerID, bucket); known {
 			payload.Bytes = &bytesUsed
 			payload.Objects = &objects
 		}
 	}
 	return payload
+}
+
+func (s *Server) s3BucketPayload(ctx context.Context, st *db.S3Storage, bucket *db.S3Bucket) s3BucketPayload {
+	var client *docker.Client
+	var containerID string
+	if c, container, err := s.s3RunningContainer(ctx, st); err == nil && container != nil {
+		client = c
+		containerID = container.ID
+	}
+	return s.s3BucketPayloadWithRuntime(ctx, st, bucket, client, containerID)
 }
 
 func (s *Server) listS3Buckets(w http.ResponseWriter, r *http.Request) {
@@ -1059,9 +1296,17 @@ func (s *Server) listS3Buckets(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// Resolve the running container once instead of issuing a Docker inspect
+	// per bucket on every Buckets panel load.
+	var client *docker.Client
+	var containerID string
+	if c, container, cerr := s.s3RunningContainer(ctx, st); cerr == nil && container != nil {
+		client = c
+		containerID = container.ID
+	}
 	out := make([]s3BucketPayload, 0, len(buckets))
 	for _, bucket := range buckets {
-		out = append(out, s.s3BucketPayload(ctx, st, bucket))
+		out = append(out, s.s3BucketPayloadWithRuntime(ctx, st, bucket, client, containerID))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -1115,6 +1360,9 @@ func (s *Server) createS3Bucket(w http.ResponseWriter, r *http.Request) {
 		EngineBucketID: engineID,
 	}
 	if err := s.store.ObjectStorage.CreateS3Bucket(ctx, bucket); err != nil {
+		// Roll back the engine bucket so a failed DB insert does not leave an
+		// untracked bucket behind.
+		_ = s.s3DeleteBucket(ctx, st, client, container.ID, bucket, false)
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1135,29 +1383,35 @@ func (s *Server) deleteS3Bucket(w http.ResponseWriter, r *http.Request) {
 	}
 	force := r.URL.Query().Get("force") == "1"
 	client, container, rerr := s.s3RunningContainer(ctx, st)
-	running := rerr == nil && container != nil
-	if running {
-		empty, err := s.s3BucketIsEmpty(ctx, st, client, container.ID, bucket)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if !empty && !force {
-			writeError(w, http.StatusConflict, "bucket is not empty — delete its objects first, or confirm the forced delete")
-			return
-		}
-		if err := s.s3DeleteBucket(ctx, st, client, container.ID, bucket, force); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
+	if rerr != nil || container == nil {
+		// Deleting the panel row while the engine still holds the bucket (and
+		// its objects) would let a later create silently adopt old data.
+		writeError(w, http.StatusConflict, "start the storage before deleting a bucket")
+		return
+	}
+	empty, err := s.s3BucketIsEmpty(ctx, st, client, container.ID, bucket)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if !empty && !force {
+		writeError(w, http.StatusConflict, "bucket is not empty — delete its objects first, or confirm the forced delete")
+		return
+	}
+	if err := s.s3DeleteBucket(ctx, st, client, container.ID, bucket, force); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
 	}
 	if err := s.store.ObjectStorage.DeleteS3Bucket(ctx, bucket.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if running && st.Engine == db.S3EngineSeaweedFS {
+	if st.Engine == db.S3EngineSeaweedFS {
 		// Drop the bucket's identities from the generated config.
-		_ = s.applyEngineConfig(ctx, st)
+		if err := s.applyEngineConfig(ctx, st); err != nil {
+			writeError(w, http.StatusInternalServerError, "bucket deleted, but refreshing the engine configuration failed: "+err.Error())
+			return
+		}
 	}
 	s.audit(ctx, r, "s3.bucket_delete", "s3_bucket", bucket.ID, map[string]any{"bucket": bucket.Name, "force": force})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -1174,9 +1428,13 @@ type createS3KeyRequest struct {
 
 func (s *Server) listS3Keys(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	st, ok := s.s3StorageFromParam(w, r)
+	if !ok {
+		return
+	}
 	bucket, err := s.store.ObjectStorage.S3BucketByID(ctx, chi.URLParam(r, "bucketId"))
-	if err != nil {
-		mapError(w, err)
+	if err != nil || bucket.StorageID != st.ID {
+		writeError(w, http.StatusNotFound, "bucket not found")
 		return
 	}
 	keys, err := s.store.ObjectStorage.S3AccessKeysByBucket(ctx, bucket.ID)
@@ -1247,8 +1505,14 @@ func (s *Server) createS3Key(w http.ResponseWriter, r *http.Request) {
 		}
 		secret = pw
 	}
+	cleanupGarageKey := func() {
+		if st.Engine == db.S3EngineGarage {
+			_ = s.s3RevokeKey(ctx, st, client, container.ID, bucket, &db.S3AccessKey{AccessKeyID: accessKeyID})
+		}
+	}
 	sealed, err := s.auth.Seal(secret)
 	if err != nil {
+		cleanupGarageKey()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1263,12 +1527,16 @@ func (s *Server) createS3Key(w http.ResponseWriter, r *http.Request) {
 		CanWrite:      req.CanWrite,
 	}
 	if err := s.store.ObjectStorage.CreateS3AccessKey(ctx, key); err != nil {
+		cleanupGarageKey()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if st.Engine == db.S3EngineSeaweedFS {
 		if err := s.applyEngineConfig(ctx, st); err != nil {
 			_ = s.store.ObjectStorage.RevokeS3AccessKey(ctx, key.ID)
+			// Best effort: reapply after revocation so a partly-applied
+			// identity is removed from the running engine too.
+			_ = s.applyEngineConfig(ctx, st)
 			writeError(w, http.StatusInternalServerError, "key created in the panel but the engine failed to apply it: "+err.Error())
 			return
 		}
@@ -1279,18 +1547,30 @@ func (s *Server) createS3Key(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, createdS3Key{S3AccessKey: key, Secret: secret})
 }
 
-func (s *Server) s3KeyFromParam(w http.ResponseWriter, r *http.Request) (*db.S3AccessKey, bool) {
-	key, err := s.store.ObjectStorage.S3AccessKeyByID(r.Context(), chi.URLParam(r, "keyId"))
+// s3KeyFromParam resolves the key nested under the storage in the URL and
+// verifies the key actually belongs to that storage's bucket.
+func (s *Server) s3KeyFromParam(w http.ResponseWriter, r *http.Request) (*db.S3Storage, *db.S3Bucket, *db.S3AccessKey, bool) {
+	ctx := r.Context()
+	st, ok := s.s3StorageFromParam(w, r)
+	if !ok {
+		return nil, nil, nil, false
+	}
+	key, err := s.store.ObjectStorage.S3AccessKeyByID(ctx, chi.URLParam(r, "keyId"))
 	if err != nil {
 		mapError(w, err)
-		return nil, false
+		return nil, nil, nil, false
 	}
-	return key, true
+	bucket, err := s.store.ObjectStorage.S3BucketByID(ctx, key.BucketID)
+	if err != nil || bucket.StorageID != st.ID {
+		writeError(w, http.StatusNotFound, "access key not found")
+		return nil, nil, nil, false
+	}
+	return st, bucket, key, true
 }
 
 func (s *Server) revokeS3Key(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key, ok := s.s3KeyFromParam(w, r)
+	st, bucket, key, ok := s.s3KeyFromParam(w, r)
 	if !ok {
 		return
 	}
@@ -1298,22 +1578,15 @@ func (s *Server) revokeS3Key(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 		return
 	}
-	bucket, err := s.store.ObjectStorage.S3BucketByID(ctx, key.BucketID)
-	if err != nil {
-		mapError(w, err)
-		return
-	}
-	st, err := s.store.ObjectStorage.S3StorageByID(ctx, bucket.StorageID)
-	if err != nil {
-		mapError(w, err)
-		return
-	}
 	if st.Engine == db.S3EngineGarage {
-		if client, container, err := s.s3RunningContainer(ctx, st); err == nil && container != nil {
-			if err := s.s3RevokeKey(ctx, st, client, container.ID, bucket, key); err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
+		client, container, err := s.s3RunningContainer(ctx, st)
+		if err != nil || container == nil {
+			writeError(w, http.StatusConflict, "start the storage before revoking a Garage access key")
+			return
+		}
+		if err := s.s3RevokeKey(ctx, st, client, container.ID, bucket, key); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
 		if err := s.store.ObjectStorage.RevokeS3AccessKey(ctx, key.ID); err != nil {
 			mapError(w, err)
@@ -1324,7 +1597,11 @@ func (s *Server) revokeS3Key(w http.ResponseWriter, r *http.Request) {
 			mapError(w, err)
 			return
 		}
-		_ = s.applyEngineConfig(ctx, st)
+		if err := s.applyEngineConfig(ctx, st); err != nil {
+			_ = s.store.ObjectStorage.RestoreS3AccessKey(ctx, key.ID)
+			writeError(w, http.StatusInternalServerError, "could not apply the key revocation to the engine: "+err.Error())
+			return
+		}
 	}
 	s.audit(ctx, r, "s3.key_revoke", "s3_access_key", key.ID, map[string]any{"bucket": bucket.Name})
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -1332,7 +1609,7 @@ func (s *Server) revokeS3Key(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) revealS3Key(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key, ok := s.s3KeyFromParam(w, r)
+	_, _, key, ok := s.s3KeyFromParam(w, r)
 	if !ok {
 		return
 	}
@@ -1365,7 +1642,7 @@ func sameNodeID(a, b string) bool {
 
 func (s *Server) attachS3Key(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	key, ok := s.s3KeyFromParam(w, r)
+	st, bucket, key, ok := s.s3KeyFromParam(w, r)
 	if !ok {
 		return
 	}
@@ -1379,16 +1656,6 @@ func (s *Server) attachS3Key(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	app, err := s.store.Applications.ApplicationByID(ctx, req.ApplicationID)
-	if err != nil {
-		mapError(w, err)
-		return
-	}
-	bucket, err := s.store.ObjectStorage.S3BucketByID(ctx, key.BucketID)
-	if err != nil {
-		mapError(w, err)
-		return
-	}
-	st, err := s.store.ObjectStorage.S3StorageByID(ctx, bucket.StorageID)
 	if err != nil {
 		mapError(w, err)
 		return
@@ -1442,6 +1709,10 @@ func (s *Server) attachS3Key(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		names = append(names, v.key)
+	}
+	if err := s.store.ObjectStorage.SetS3AccessKeyApplication(ctx, key.ID, app.ID); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
 	}
 	s.audit(ctx, r, "s3.key_attach", "s3_access_key", key.ID, map[string]any{"applicationId": app.ID, "bucket": bucket.Name})
 	writeJSON(w, http.StatusOK, map[string]any{

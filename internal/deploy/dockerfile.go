@@ -859,12 +859,17 @@ func (p *Pipeline) release(ctx context.Context, sink io.Writer, app *db.Applicat
 	}
 
 	// The app's private network must exist before the container is created:
-	// the create call attaches it. Applications with domains also join the
-	// shared proxy network, where the reverse proxy routes to them.
+	// the create call attaches it. Every app also joins the shared panel
+	// network so panel-managed resources such as S3 storages are reachable by
+	// their stable container name even when the app has no public domain; the
+	// reverse proxy uses the same network for domain routing.
 	if _, err := p.client.EnsureNetwork(ctx, networkName(app), false); err != nil {
 		return fmt.Errorf("ensure network: %w", err)
 	}
-	networks := []string{networkName(app)}
+	if _, err := p.client.EnsureNetwork(ctx, proxyNetwork, false); err != nil {
+		return fmt.Errorf("ensure shared network: %w", err)
+	}
+	networks := []string{networkName(app), proxyNetwork}
 	if len(domains) > 0 && p.proxyImage != "" {
 		if err := p.ensureProxy(ctx, sink); err != nil {
 			sink.Write([]byte("[!] proxy unavailable, domain routing may not work: " + err.Error() + "\n"))
@@ -876,7 +881,6 @@ func (p *Pipeline) release(ctx context.Context, sink io.Writer, app *db.Applicat
 		if err := p.routeUpload(ctx, app, domains); err != nil {
 			sink.Write([]byte("[!] route upload failed: " + err.Error() + "\n"))
 		}
-		networks = append(networks, proxyNetwork)
 	}
 
 	// Find the live container once; the replacement is created under a

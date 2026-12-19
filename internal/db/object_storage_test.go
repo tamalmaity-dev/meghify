@@ -84,6 +84,18 @@ func TestS3StorageLocalNodeInsertAndConfigureRoundTrip(t *testing.T) {
 	if loaded.RevokedAt == nil {
 		t.Error("expected revoked_at to be set")
 	}
+	if err := store.ObjectStorage.RestoreS3AccessKey(ctx, key.ID); err != nil {
+		t.Fatalf("restore key: %v", err)
+	}
+	if restored, err := store.ObjectStorage.S3AccessKeyByID(ctx, key.ID); err != nil || restored.RevokedAt != nil {
+		t.Fatalf("restored key = %+v, %v; want revoked_at nil", restored, err)
+	}
+	if err := store.ObjectStorage.SetS3AccessKeyApplication(ctx, key.ID, "app-1"); err != nil {
+		t.Fatalf("link key app: %v", err)
+	}
+	if linked, err := store.ObjectStorage.S3AccessKeyByID(ctx, key.ID); err != nil || linked.ApplicationID != "app-1" {
+		t.Fatalf("linked key = %+v, %v; want application app-1", linked, err)
+	}
 
 	if err := store.ObjectStorage.DeleteS3Storage(ctx, st.ID); err != nil {
 		t.Fatalf("delete storage: %v", err)

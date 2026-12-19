@@ -316,6 +316,7 @@ export interface S3Storage {
   adminVolume?: string;
   adminEndpoint?: string;
   adminLoopbackPort?: number;
+  suggestedEndpointHost?: string;
   containers?: S3ContainerRow[];
   createdAt: string;
   updatedAt: string;

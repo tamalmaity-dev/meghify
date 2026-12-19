@@ -94,6 +94,10 @@ export function ContainerFiles({
       setDir(target);
       return;
     }
+    if (readOnly) {
+      toast.error("Reading file contents requires an administrator.");
+      return;
+    }
     try {
       const file = await api.get<ReadResponse>(
         `${basePath}/files/read?path=${encodeURIComponent(target)}`,
@@ -317,7 +321,7 @@ export function ContainerFiles({
               className="font-mono text-[12px] leading-relaxed"
               aria-label={`Edit ${editing.path}`}
             />
-            {readOnly && <p className="text-[11px] text-faint">Read-only — administrators can edit files.</p>}
+            {readOnly && <p className="text-[11px] text-faint">Read-only — administrators can read and edit files.</p>}
           </>
         ) : (
           <>
@@ -441,7 +445,7 @@ export function ContainerFiles({
                                   )}
                                   Open
                                 </button>
-                                {!entry.dir && (
+                                {!entry.dir && !readOnly && (
                                   <a
                                     href={`${API_BASE}${basePath}/files/download?path=${encodeURIComponent(target)}`}
                                     download={entry.name}

@@ -387,23 +387,67 @@ export function S3StorageDetailPage() {
                   <CardTitle>Endpoints</CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-2">
-                  {[
-                    { label: "Internal endpoint (same server)", value: storage.internalEndpoint ?? "" },
-                    { label: "Public endpoint", value: storage.publicEndpoint ?? "" },
-                    { label: "Container", value: storage.containerName ?? "" },
-                  ].map((row) => (
-                    <div key={row.label} className="flex items-center gap-2">
-                      <span className="w-52 shrink-0 text-[12px] text-muted">{row.label}</span>
-                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-ink" title={row.value}>
-                        {row.value || "—"}
-                      </span>
-                      {row.value && (
-                        <Button variant="ghost" size="icon" title={`Copy ${row.label}`} onClick={() => void copyText(row.label, row.value)}>
-                          <Copy className="h-3.5 w-3.5" />
-                        </Button>
-                      )}
-                    </div>
-                  ))}
+                  {(() => {
+                    const rows: { label: string; value: string; href?: string; note?: string }[] = [
+                      { label: "Internal endpoint (same server)", value: storage.internalEndpoint ?? "" },
+                      {
+                        label: "Public endpoint",
+                        value: storage.publicEndpoint ?? "",
+                        href: storage.publicEndpoint,
+                        note:
+                          !storage.publicEndpoint && storage.suggestedEndpointHost
+                            ? `Not configured yet — enable ${storage.suggestedEndpointHost} in Configure`
+                            : undefined,
+                      },
+                    ];
+                    if (storage.engine === "seaweedfs") {
+                      const adminValue =
+                        storage.adminEndpoint ||
+                        (storage.adminLoopbackPort
+                          ? `http://127.0.0.1:${storage.adminLoopbackPort}`
+                          : "");
+                      rows.push({
+                        label: "Admin UI (SeaweedFS)",
+                        value: adminValue,
+                        href: storage.adminEndpoint,
+                        note:
+                          !storage.adminEndpoint && storage.adminLoopbackPort
+                            ? "Loopback-only — set a public endpoint host to expose it externally"
+                            : undefined,
+                      });
+                    }
+                    rows.push({ label: "Container", value: storage.containerName ?? "" });
+                    return rows.map((row) => (
+                      <div key={row.label} className="flex items-center gap-2">
+                        <span className="w-52 shrink-0 text-[12px] text-muted">{row.label}</span>
+                        <span className="min-w-0 flex-1">
+                          {row.href ? (
+                            <a
+                              href={row.href}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="block truncate font-mono text-[12px] text-brand underline decoration-brand/35 underline-offset-2 hover:text-brand/80"
+                              title={row.value}
+                            >
+                              {row.value}
+                            </a>
+                          ) : (
+                            <span className="block truncate font-mono text-[12px] text-ink" title={row.value}>
+                              {row.value || "—"}
+                            </span>
+                          )}
+                          {row.note && (
+                            <span className="mt-0.5 block text-[11px] text-faint">{row.note}</span>
+                          )}
+                        </span>
+                        {row.value && (
+                          <Button variant="ghost" size="icon" title={`Copy ${row.label}`} onClick={() => void copyText(row.label, row.value)}>
+                            <Copy className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                      </div>
+                    ));
+                  })()}
                   <p className="pt-1 text-[11px] leading-relaxed text-faint">
                     Applications on this server should use the internal endpoint. Everything else
                     (external apps, aws CLI, backups) uses the public endpoint over HTTPS.
@@ -819,7 +863,7 @@ function ConfigurePanel({
                 value={endpointHost}
                 disabled={!isAdmin}
                 onChange={(event) => setEndpointHost(event.target.value)}
-                placeholder="s3-files.example.com"
+                placeholder={storage.suggestedEndpointHost || "s3-files.example.com"}
                 className="font-mono"
                 spellCheck={false}
               />
@@ -827,6 +871,21 @@ function ConfigurePanel({
                 Routed through the proxy with HTTPS. Needs a DNS record pointing at this server.
                 Empty = internal-only.
               </p>
+              {isAdmin && storage.suggestedEndpointHost && endpointHost.trim() === "" && (
+                <Button
+                  variant="neutral"
+                  size="sm"
+                  className="mt-2"
+                  onClick={() => setEndpointHost(storage.suggestedEndpointHost ?? "")}
+                >
+                  Use suggested host
+                </Button>
+              )}
+              {isAdmin && storage.suggestedEndpointHost && endpointHost.trim() === "" && (
+                <p className="mt-1 text-[11px] text-faint">
+                  Suggested: <span className="font-mono text-muted">{storage.suggestedEndpointHost}</span>
+                </p>
+              )}
             </div>
             <div>
               <Label htmlFor="cfg-region">Region</Label>
@@ -870,9 +929,22 @@ function ConfigurePanel({
               {storage.engine === "seaweedfs" && (
                 <p className="mt-1 text-[11px] text-faint">
                   Admin UI:{" "}
-                  <span className="font-mono text-muted">
-                    {storage.adminEndpoint || `http://127.0.0.1:${storage.adminLoopbackPort}`}
-                  </span>{" "}
+                  {storage.adminEndpoint ? (
+                    <a
+                      href={storage.adminEndpoint}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="font-mono text-brand underline decoration-brand/35 underline-offset-2 hover:text-brand/80"
+                    >
+                      {storage.adminEndpoint}
+                    </a>
+                  ) : (
+                    <span className="font-mono text-muted">
+                      {storage.adminLoopbackPort
+                        ? `http://127.0.0.1:${storage.adminLoopbackPort}`
+                        : "auto-generated when a public host is set"}
+                    </span>
+                  )}{" "}
                   (panel admin credentials below)
                 </p>
               )}

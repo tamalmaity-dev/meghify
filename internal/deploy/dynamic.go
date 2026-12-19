@@ -537,8 +537,12 @@ func S3DynamicConfigYAML(storageID, host, containerName string, port int, certRe
 // reported to the caller (handlers log them); the internal endpoint and
 // the engine itself keep working regardless.
 func (p *Pipeline) S3StorageRoutes(ctx context.Context, nodeID, storageID, host, containerName string, port int) error {
+	emptyHost := strings.TrimSpace(host) == ""
 	if p.proxyImage == "" {
-		return nil
+		if emptyHost {
+			return nil
+		}
+		return errors.New("reverse proxy is not configured on this panel (proxy image is empty); public S3 routing is unavailable")
 	}
 	target := p.forNode(ctx, nodeID)
 	if target.clientErr != nil {
@@ -546,6 +550,19 @@ func (p *Pipeline) S3StorageRoutes(ctx context.Context, nodeID, storageID, host,
 	}
 	if target.client == nil {
 		return errors.New("no docker engine is configured for the target node")
+	}
+	if emptyHost {
+		// Clearing routes must not provision a proxy just to remove a file
+		// that cannot exist when no proxy is running.
+		proxy, err := target.client.ContainerByName(ctx, "proxy")
+		if err != nil {
+			return err
+		}
+		if proxy == nil {
+			return nil
+		}
+		content := S3DynamicConfigYAML(storageID, "", containerName, port, p.ACMEEmail(ctx) != "")
+		return target.client.CopyToContainer(ctx, proxy.ID, proxyDynDir+"/", tarEntry("s3-"+storageID+".yml", 0o644, content))
 	}
 	if err := target.client.EnsureVolume(ctx, proxyCfgVolume); err != nil {
 		return err

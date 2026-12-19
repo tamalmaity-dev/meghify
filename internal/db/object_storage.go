@@ -389,3 +389,28 @@ func (r *ObjectStorageRepo) RevokeS3AccessKey(ctx context.Context, id string) er
 	}
 	return rowsAffected(res)
 }
+
+// RestoreS3AccessKey clears revoked_at when an engine-side revocation failed
+// after the panel row was marked revoked, keeping DB and engine consistent.
+func (r *ObjectStorageRepo) RestoreS3AccessKey(ctx context.Context, id string) error {
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE s3_access_keys SET revoked_at = NULL WHERE id = ?`, id)
+	if err != nil {
+		return fmt.Errorf("restore s3 access key: %w", err)
+	}
+	return rowsAffected(res)
+}
+
+// SetS3AccessKeyApplication updates the optional application link on a key.
+func (r *ObjectStorageRepo) SetS3AccessKeyApplication(ctx context.Context, id, applicationID string) error {
+	var appID any
+	if applicationID != "" {
+		appID = applicationID
+	}
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE s3_access_keys SET application_id = ? WHERE id = ?`, appID, id)
+	if err != nil {
+		return fmt.Errorf("link s3 access key application: %w", err)
+	}
+	return rowsAffected(res)
+}

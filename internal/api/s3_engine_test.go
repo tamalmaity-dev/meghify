@@ -99,6 +99,82 @@ func TestGarageConfigTOML(t *testing.T) {
 	if strings.Contains(withoutHost, "public_endpoint") {
 		t.Error("public_endpoint must be omitted without a host")
 	}
+	escaped := garageConfigTOML("rpc\"secret\n[evil]", "token\\", "us-east-1", "safe.example.com")
+	if !strings.Contains(escaped, `rpc_secret = "rpc\"secret\n[evil]"`) || !strings.Contains(escaped, `admin_token = "token\\"`) {
+		t.Errorf("garage.toml did not escape TOML strings:\n%s", escaped)
+	}
+}
+
+func TestS3DefaultEndpointHost(t *testing.T) {
+	server := &Server{cfg: &config.Config{PublicURL: "http://203.0.113.10:8080"}}
+	if got, want := server.s3DefaultEndpointHost(context.Background(), "Files", "abc12345-6789", ""), "s3-files-abc123.203.0.113.10.sslip.io"; got != want {
+		t.Errorf("IP panel fallback = %q, want %q", got, want)
+	}
+	server.cfg.PublicURL = "https://panel.example.com"
+	if got, want := server.s3DefaultEndpointHost(context.Background(), "Files", "abc12345-6789", ""), "s3-files-abc123.panel.example.com"; got != want {
+		t.Errorf("domain panel default = %q, want %q", got, want)
+	}
+	server.cfg.PublicURL = "http://localhost:8080"
+	if got := server.s3DefaultEndpointHost(context.Background(), "Files", "abc12345-6789", ""); got != "" {
+		t.Errorf("localhost panel with no public IP = %q, want empty", got)
+	}
+}
+
+func TestNormalizeS3EndpointHost(t *testing.T) {
+	good := map[string]string{
+		"s3-files.example.com":    "s3-files.example.com",
+		" S3.Files.Example.COM. ": "s3.files.example.com",
+		"":                        "",
+	}
+	for in, want := range good {
+		got, err := normalizeS3EndpointHost(in)
+		if err != nil || got != want {
+			t.Errorf("normalizeS3EndpointHost(%q) = %q, %v; want %q, nil", in, got, err, want)
+		}
+	}
+	for _, in := range []string{
+		"https://s3.example.com",
+		"bad host.example.com",
+		"example.com/path",
+		"example.com:443",
+		"example.com\"\n[evil]",
+		"s3.example.com`",
+		"203.0.113.10",
+		"localhost",
+		`evil.com\`,
+	} {
+		if got, err := normalizeS3EndpointHost(in); err == nil {
+			t.Errorf("normalizeS3EndpointHost(%q) = %q, want error", in, got)
+		}
+	}
+}
+
+func TestS3SignedCallEncodesObjectKeysAndQueries(t *testing.T) {
+	var gotPath, gotRawQuery, gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.EscapedPath()
+		gotRawQuery = r.URL.RawQuery
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	status, _, err := s3SignedCallWithKey(context.Background(), server.URL, "us-east-1", "AKID", "secret", http.MethodDelete, "my-bucket", "dir/my file+1.txt", map[string]string{"x": "a b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != http.StatusNoContent {
+		t.Fatalf("status = %d", status)
+	}
+	if gotPath != "/my-bucket/dir/my%20file%2B1.txt" {
+		t.Errorf("escaped path = %q", gotPath)
+	}
+	if gotRawQuery != "x=a%20b" {
+		t.Errorf("raw query = %q", gotRawQuery)
+	}
+	if !strings.Contains(gotAuth, "Signature=") {
+		t.Errorf("missing signature: %q", gotAuth)
+	}
 }
 
 // The generated compose view mirrors the two-service SeaweedFS layout
@@ -131,6 +207,7 @@ func TestS3ComposeYAMLRedactsSecrets(t *testing.T) {
 		Image: "chrislusf/seaweedfs:4.53", Status: db.StatusRunning, Region: "us-east-1",
 		AdminAccessKey: "meghify-admin-abc12345", AdminSecretEnc: sealed,
 		LoopbackPort: 18333, ForcePathStyle: true, Swappiness: -1,
+		ExtraEnv: []db.S3EnvVar{{Key: "API_KEY", Value: "super-secret-extra"}},
 	}
 	if err := store.ObjectStorage.CreateS3Storage(ctx, st); err != nil {
 		t.Fatal(err)
@@ -153,6 +230,12 @@ func TestS3ComposeYAMLRedactsSecrets(t *testing.T) {
 	}
 	if strings.Contains(compose, "topsecret-admin-password") {
 		t.Errorf("compose leaked the admin secret:\n%s", compose)
+	}
+	if strings.Contains(compose, "super-secret-extra") {
+		t.Errorf("compose leaked an extra env value:\n%s", compose)
+	}
+	if !strings.Contains(compose, "API_KEY=${API_KEY}") {
+		t.Errorf("compose should redact extra env values:\n%s", compose)
 	}
 }
 

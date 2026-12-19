@@ -435,9 +435,12 @@ export function ProjectDetailPage() {
     queryKey: ["s3-storages"],
     queryFn: () => api.get<S3Storage[]>("/s3-storages"),
   });
-  const [s3Form, setS3Form] = useState<{ engine: string; name: string; nodeId: string } | null>(
-    null,
-  );
+  const [s3Form, setS3Form] = useState<{
+    engine: string;
+    name: string;
+    nodeId: string;
+    endpointHost: string;
+  } | null>(null);
   const environments = useQuery({
     queryKey: ["environments", projectId],
     queryFn: () => api.get<{ id: string; name: string }[]>(`/projects/${projectId}/environments`),
@@ -577,8 +580,13 @@ export function ProjectDetailPage() {
   const navigate = useNavigate();
 
   const createS3Storage = useMutation({
-    mutationFn: (payload: { environmentId: string; name: string; engine: string; nodeId: string }) =>
-      api.post<S3Storage>(`/projects/${projectId}/s3-storages`, payload),
+    mutationFn: (payload: {
+      environmentId: string;
+      name: string;
+      engine: string;
+      nodeId: string;
+      endpointHost: string;
+    }) => api.post<S3Storage>(`/projects/${projectId}/s3-storages`, payload),
     onSuccess: async (created) => {
       await queryClient.invalidateQueries({ queryKey: ["s3-storages"] });
       setS3Form(null);
@@ -1893,7 +1901,12 @@ export function ProjectDetailPage() {
                           variant="primary"
                           size="sm"
                           onClick={() =>
-                            setS3Form({ engine: card.engine, name: `${card.engine}-storage`, nodeId: "" })
+                            setS3Form({
+                              engine: card.engine,
+                              name: `${card.engine}-storage`,
+                              nodeId: "",
+                              endpointHost: "",
+                            })
                           }
                           title={environmentId === "" ? "No environment available yet" : undefined}
                         >
@@ -1932,6 +1945,7 @@ export function ProjectDetailPage() {
                   name: s3Form.name.trim(),
                   engine: s3Form.engine,
                   nodeId: s3Form.nodeId,
+                  endpointHost: s3Form.endpointHost.trim(),
                 })
               }
             >
@@ -1950,6 +1964,21 @@ export function ProjectDetailPage() {
                 onChange={(event) => setS3Form({ ...s3Form, name: event.target.value })}
                 placeholder="uploads-storage"
               />
+            </div>
+            <div>
+              <Label htmlFor="s3-endpoint-host">Public endpoint host (optional)</Label>
+              <Input
+                id="s3-endpoint-host"
+                value={s3Form.endpointHost}
+                onChange={(event) => setS3Form({ ...s3Form, endpointHost: event.target.value })}
+                placeholder="auto-generated (panel domain or sslip.io)"
+                className="font-mono"
+                spellCheck={false}
+              />
+              <p className="mt-1 text-[11px] text-faint">
+                Leave empty to auto-generate a public hostname from the panel domain or the
+                server&apos;s public IP via sslip.io. You can edit it later on the Configure page.
+              </p>
             </div>
             <div>
               <Label htmlFor="s3-node">Server</Label>

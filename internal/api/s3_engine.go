@@ -248,6 +248,35 @@ func seaweedConfigJSON(adminAccess, adminSecret string, keys []db.S3AccessKey, b
 	return json.MarshalIndent(cfg, "", "  ")
 }
 
+// tomlQuote renders a TOML basic string, escaping backslashes, quotes and
+// control characters so interpolated values can never corrupt garage.toml.
+func tomlQuote(value string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range value {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 || r == 0x7f {
+				fmt.Fprintf(&b, `\u%04x`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
 // garageConfigTOML renders garage.toml for a single-node Garage. The
 // rpc secret persists across recreates (stored by the caller in the
 // storage row) because it anchors the node's identity in the metadata
@@ -260,16 +289,16 @@ func garageConfigTOML(rpcSecret, adminToken, region, endpointHost string) string
 	b.WriteString("replication_factor = 1\n")
 	b.WriteString("rpc_bind_addr = \"[::]:3901\"\n")
 	b.WriteString("rpc_public_addr = \"127.0.0.1:3901\"\n")
-	b.WriteString("rpc_secret = \"" + rpcSecret + "\"\n")
+	b.WriteString("rpc_secret = " + tomlQuote(rpcSecret) + "\n")
 	b.WriteString("\n[s3_api]\n")
-	b.WriteString("s3_region = \"" + region + "\"\n")
+	b.WriteString("s3_region = " + tomlQuote(region) + "\n")
 	b.WriteString("api_bind_addr = \"[::]:3900\"\n")
 	if endpointHost != "" {
-		b.WriteString("public_endpoint = \"https://" + endpointHost + "\"\n")
+		b.WriteString("public_endpoint = " + tomlQuote("https://"+endpointHost) + "\n")
 	}
 	b.WriteString("\n[admin]\n")
 	b.WriteString("api_bind_addr = \"[::]:3903\"\n")
-	b.WriteString("admin_token = \"" + adminToken + "\"\n")
+	b.WriteString("admin_token = " + tomlQuote(adminToken) + "\n")
 	return b.String()
 }
 
@@ -332,9 +361,10 @@ func (s *Server) s3EngineSpec(st *db.S3Storage, keys []db.S3AccessKey, bucketNam
 		for i := range keys {
 			if keys[i].SecretEnc != "" && keys[i].RevokedAt == nil {
 				plain, err := s.auth.Open(keys[i].SecretEnc)
-				if err == nil {
-					keys[i].SecretEnc = plain
+				if err != nil {
+					return spec, "", "", fmt.Errorf("open secret for S3 key %s: %w", keys[i].ID, err)
 				}
+				keys[i].SecretEnc = plain
 			}
 		}
 		content, err := seaweedConfigJSON(st.AdminAccessKey, adminSecret, keys, bucketNameByID)
@@ -379,22 +409,64 @@ func hmacSHA256(key []byte, data string) []byte {
 	return h.Sum(nil)
 }
 
-// s3SignedCall performs one SigV4-signed S3 request (path-style) and
-// returns the status code and body. Only the handful of calls the
-// panel needs (create/delete bucket, list-objects probe) go through
-// here — no SDK dependency.
-func s3SignedCall(ctx context.Context, endpoint, region, accessKey, secretKey, method, bucket string, query map[string]string) (int, []byte, error) {
+// awsURIEncode implements the RFC 3986 encoding AWS SigV4 expects: every byte
+// except unreserved characters is percent-encoded, with uppercase hex.
+func awsURIEncode(value string) string {
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') ||
+			c == '-' || c == '_' || c == '.' || c == '~' {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hexDigits[c>>4])
+		b.WriteByte(hexDigits[c&0x0f])
+	}
+	return b.String()
+}
+
+// s3CanonicalURI encodes the path-style bucket and object key while keeping
+// path separators intact.
+func s3CanonicalURI(bucket, key string) string {
+	uri := "/" + awsURIEncode(bucket)
+	if key == "" {
+		return uri
+	}
+	for _, segment := range strings.Split(key, "/") {
+		uri += "/" + awsURIEncode(segment)
+	}
+	return uri
+}
+
+// s3SignedCallWithKey performs one SigV4-signed S3 request (path-style) for a
+// bucket or object key and returns the status code and body. The empty-payload
+// hash is used for all panel calls (GET/DELETE/PUT without a body).
+func s3SignedCallWithKey(ctx context.Context, endpoint, region, accessKey, secretKey, method, bucket, key string, query map[string]string) (int, []byte, error) {
 	u, err := url.Parse(strings.TrimRight(endpoint, "/"))
 	if err != nil {
 		return 0, nil, err
 	}
-	canonicalURI := "/" + bucket
-	queryPairs := make([]string, 0, len(query))
+	canonicalURI := s3CanonicalURI(bucket, key)
+
+	type queryPair struct{ key, value string }
+	pairs := make([]queryPair, 0, len(query))
 	for k, v := range query {
-		queryPairs = append(queryPairs, k+"="+v)
+		pairs = append(pairs, queryPair{key: awsURIEncode(k), value: awsURIEncode(v)})
 	}
-	sort.Strings(queryPairs)
-	canonicalQuery := strings.Join(queryPairs, "&")
+	sort.Slice(pairs, func(i, j int) bool {
+		if pairs[i].key != pairs[j].key {
+			return pairs[i].key < pairs[j].key
+		}
+		return pairs[i].value < pairs[j].value
+	})
+	encodedPairs := make([]string, len(pairs))
+	for i, pair := range pairs {
+		encodedPairs[i] = pair.key + "=" + pair.value
+	}
+	canonicalQuery := strings.Join(encodedPairs, "&")
 
 	now := time.Now().UTC()
 	amzDate := now.Format("20060102T150405Z")
@@ -436,11 +508,56 @@ func s3SignedCall(ctx context.Context, endpoint, region, accessKey, secretKey, m
 	return resp.StatusCode, body, nil
 }
 
+func s3SignedCall(ctx context.Context, endpoint, region, accessKey, secretKey, method, bucket string, query map[string]string) (int, []byte, error) {
+	return s3SignedCallWithKey(ctx, endpoint, region, accessKey, secretKey, method, bucket, "", query)
+}
+
 type s3ListResult struct {
-	XMLName  xml.Name `xml:"ListBucketResult"`
-	Contents []struct {
+	XMLName               xml.Name `xml:"ListBucketResult"`
+	IsTruncated           bool     `xml:"IsTruncated"`
+	NextContinuationToken string   `xml:"NextContinuationToken"`
+	Contents              []struct {
 		Key string `xml:"Key"`
 	} `xml:"Contents"`
+}
+
+// s3ListAndDeleteObjects empties one bucket through the S3 API, following
+// continuation tokens so forced deletion also handles multi-page buckets.
+func s3ListAndDeleteObjects(ctx context.Context, endpoint, region, accessKey, secretKey, bucket string) error {
+	token := ""
+	for {
+		query := map[string]string{"list-type": "2", "max-keys": "1000"}
+		if token != "" {
+			query["continuation-token"] = token
+		}
+		status, body, err := s3SignedCallWithKey(ctx, endpoint, region, accessKey, secretKey, http.MethodGet, bucket, "", query)
+		if err != nil {
+			return err
+		}
+		if status != 200 {
+			return fmt.Errorf("list bucket objects failed (%d): %s", status, strings.TrimSpace(string(body)))
+		}
+		var list s3ListResult
+		if err := xml.Unmarshal(body, &list); err != nil {
+			return fmt.Errorf("parse bucket listing: %w", err)
+		}
+		for _, object := range list.Contents {
+			status, body, err := s3SignedCallWithKey(ctx, endpoint, region, accessKey, secretKey, http.MethodDelete, bucket, object.Key, nil)
+			if err != nil {
+				return err
+			}
+			if status != 204 && status != 200 && status != 404 {
+				return fmt.Errorf("delete object %q failed (%d): %s", object.Key, status, strings.TrimSpace(string(body)))
+			}
+		}
+		if !list.IsTruncated {
+			return nil
+		}
+		if list.NextContinuationToken == "" {
+			return errors.New("bucket listing was truncated without a continuation token")
+		}
+		token = list.NextContinuationToken
+	}
 }
 
 // --- Garage Admin API via in-container CLI ---
@@ -529,12 +646,14 @@ func (s *Server) s3AdminSpec(st *db.S3Storage) (dockerSpec, error) {
 	return spec, nil
 }
 
-func s3RedactEnvValue(key, value string) string {
-	upper := strings.ToUpper(key)
-	if strings.Contains(upper, "SECRET") || strings.Contains(upper, "PASSWORD") || strings.Contains(upper, "TOKEN") {
-		return "${" + key + "}"
+// s3RedactEnvValue hides operator-provided extra env values in the compose
+// preview: values are not guaranteed to be non-secret, so only the panel-set
+// Garage config path is shown verbatim. Keys are validated identifiers.
+func s3RedactEnvValue(key, _ string) string {
+	if key == "GARAGE_CONFIG_FILE" {
+		return s3ConfigDir + "/garage.toml"
 	}
-	return value
+	return "${" + key + "}"
 }
 
 // s3ComposeYAML renders the effective deployment as a Docker Compose
@@ -564,21 +683,21 @@ func (s *Server) s3ComposeYAML(ctx context.Context, st *db.S3Storage) (string, e
 	b.WriteString("# Secrets are redacted; edit settings on the Configure page instead.\n")
 	b.WriteString("services:\n")
 	b.WriteString("  " + masterService + ":\n")
-	b.WriteString("    image: '" + spec.Image + "'\n")
+	b.WriteString("    image: " + yamlSingleQuoted(spec.Image) + "\n")
 	if len(spec.Env) > 0 {
 		b.WriteString("    environment:\n")
 		for _, kv := range spec.Env {
 			key, value, _ := strings.Cut(kv, "=")
-			b.WriteString("      - '" + key + "=" + s3RedactEnvValue(key, value) + "'\n")
+			b.WriteString("      - " + yamlSingleQuoted(key+"="+s3RedactEnvValue(key, value)) + "\n")
 		}
 	}
 	b.WriteString("    command: [" + quoteJoin(spec.Cmd) + "]\n")
 	b.WriteString("    volumes:\n")
-	b.WriteString("      - '" + s3DataVolume(st) + ":/data'\n")
-	b.WriteString("      - '" + s3ConfigVolume(st) + ":" + s3ConfigDir + "'\n")
+	b.WriteString("      - " + yamlSingleQuoted(s3DataVolume(st)+":/data") + "\n")
+	b.WriteString("      - " + yamlSingleQuoted(s3ConfigVolume(st)+":"+s3ConfigDir) + "\n")
 	if st.LoopbackPort > 0 {
 		b.WriteString("    ports:\n")
-		b.WriteString("      - '127.0.0.1:" + fmt.Sprint(st.LoopbackPort) + ":" + fmt.Sprint(enginePort) + "'\n")
+		b.WriteString("      - " + yamlSingleQuoted("127.0.0.1:"+fmt.Sprint(st.LoopbackPort)+":"+fmt.Sprint(enginePort)) + "\n")
 	}
 	b.WriteString("    networks: [meghify]\n")
 	b.WriteString("    restart: unless-stopped\n")
@@ -602,13 +721,13 @@ func (s *Server) s3ComposeYAML(ctx context.Context, st *db.S3Storage) (string, e
 			redactedCmd[i] = arg
 		}
 		b.WriteString("  seaweedfs-admin:\n")
-		b.WriteString("    image: '" + adminSpec.Image + "'\n")
+		b.WriteString("    image: " + yamlSingleQuoted(adminSpec.Image) + "\n")
 		b.WriteString("    command: [" + quoteJoin(redactedCmd) + "]\n")
 		b.WriteString("    volumes:\n")
-		b.WriteString("      - '" + s3AdminVolume(st) + ":/admin-data'\n")
+		b.WriteString("      - " + yamlSingleQuoted(s3AdminVolume(st)+":/admin-data") + "\n")
 		if p := s3AdminLoopbackPort(st); p > 0 {
 			b.WriteString("    ports:\n")
-			b.WriteString("      - '127.0.0.1:" + fmt.Sprint(p) + ":23646'\n")
+			b.WriteString("      - " + yamlSingleQuoted("127.0.0.1:"+fmt.Sprint(p)+":23646") + "\n")
 		}
 		b.WriteString("    networks: [meghify]\n")
 		b.WriteString("    restart: unless-stopped\n")
@@ -631,9 +750,21 @@ func (s *Server) s3ComposeYAML(ctx context.Context, st *db.S3Storage) (string, e
 func quoteJoin(parts []string) string {
 	quoted := make([]string, len(parts))
 	for i, p := range parts {
-		quoted[i] = "\"" + strings.ReplaceAll(p, "\"", "\\\"") + "\""
+		p = strings.ReplaceAll(p, `\`, `\\`)
+		p = strings.ReplaceAll(p, `"`, `\"`)
+		p = strings.ReplaceAll(p, "\n", `\n`)
+		p = strings.ReplaceAll(p, "\r", `\r`)
+		quoted[i] = `"` + p + `"`
 	}
 	return strings.Join(quoted, ", ")
+}
+
+// yamlSingleQuoted renders a single-quoted YAML scalar, doubling embedded
+// single quotes so values cannot break out of their scalar.
+func yamlSingleQuoted(value string) string {
+	value = strings.ReplaceAll(value, "\r", "")
+	value = strings.ReplaceAll(value, "\n", " ")
+	return "'" + strings.ReplaceAll(value, "'", "''") + "'"
 }
 
 // --- adapter operations ---
@@ -662,13 +793,57 @@ func (s *Server) s3CreateBucket(ctx context.Context, st *db.S3Storage, client *d
 	if err != nil {
 		return "", err
 	}
-	if status != 200 && status != 409 {
+	if status == 409 {
+		return "", fmt.Errorf("bucket %q already exists in the S3 engine outside the panel's records", name)
+	}
+	if status != 200 && status != 204 {
 		return "", fmt.Errorf("create bucket failed (%d): %s", status, strings.TrimSpace(string(body)))
 	}
 	return name, nil
 }
 
+// s3EmptyBucket removes every object from a bucket. SeaweedFS uses the panel
+// admin identity; Garage uses a short-lived panel key scoped to the bucket
+// (Garage refuses DeleteBucket while the bucket still contains objects).
+func (s *Server) s3EmptyBucket(ctx context.Context, st *db.S3Storage, client *docker.Client, containerID string, bucket *db.S3Bucket) error {
+	endpoint, err := s.s3PanelEndpoint(st)
+	if err != nil {
+		return err
+	}
+	if st.Engine != db.S3EngineGarage {
+		secret, err := s.s3AdminSecret(ctx, st)
+		if err != nil {
+			return err
+		}
+		return s3ListAndDeleteObjects(ctx, endpoint, st.Region, st.AdminAccessKey, secret, bucket.Name)
+	}
+	raw, err := garageJSONAPI(ctx, client, containerID, "CreateKey", map[string]any{"name": "meghify-cleanup-" + strings.ToLower(s3RandomHex(4))})
+	if err != nil {
+		return err
+	}
+	var info garageKeyInfo
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return fmt.Errorf("parse garage cleanup key response: %w", err)
+	}
+	defer func() {
+		_, _ = garageJSONAPI(ctx, client, containerID, "DeleteKey", map[string]any{"id": info.AccessKeyID})
+	}()
+	if _, err := garageJSONAPI(ctx, client, containerID, "AllowBucketKey", map[string]any{
+		"bucketId":    bucket.EngineBucketID,
+		"accessKeyId": info.AccessKeyID,
+		"permissions": map[string]bool{"read": true, "write": true, "owner": false},
+	}); err != nil {
+		return err
+	}
+	return s3ListAndDeleteObjects(ctx, endpoint, st.Region, info.AccessKeyID, info.SecretAccessKey, bucket.Name)
+}
+
 func (s *Server) s3DeleteBucket(ctx context.Context, st *db.S3Storage, client *docker.Client, containerID string, bucket *db.S3Bucket, force bool) error {
+	if force {
+		if err := s.s3EmptyBucket(ctx, st, client, containerID, bucket); err != nil {
+			return fmt.Errorf("empty bucket: %w", err)
+		}
+	}
 	if st.Engine == db.S3EngineGarage {
 		raw, err := garageJSONAPI(ctx, client, containerID, "DeleteBucket", map[string]any{"id": bucket.EngineBucketID})
 		if err != nil {
@@ -689,7 +864,10 @@ func (s *Server) s3DeleteBucket(ctx context.Context, st *db.S3Storage, client *d
 	if err != nil {
 		return err
 	}
-	if status != 204 {
+	if status == 409 {
+		return fmt.Errorf("bucket is not empty: %s", strings.TrimSpace(string(body)))
+	}
+	if status != 204 && status != 200 && status != 404 {
 		return fmt.Errorf("delete bucket failed (%d): %s", status, strings.TrimSpace(string(body)))
 	}
 	return nil

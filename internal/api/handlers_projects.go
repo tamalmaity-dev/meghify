@@ -195,6 +195,15 @@ func (s *Server) teardownEnvironment(ctx context.Context, envID string) {
 	} else {
 		s.logger.Warn("could not list databases during environment teardown", "environment", envID, "error", err)
 	}
+
+	storages, err := s.store.ObjectStorage.S3StoragesByEnvironment(ctx, envID)
+	if err == nil {
+		for _, storage := range storages {
+			s.teardownS3Storage(ctx, storage)
+		}
+	} else {
+		s.logger.Warn("could not list S3 storages during environment teardown", "environment", envID, "error", err)
+	}
 }
 
 func (s *Server) listEnvironments(w http.ResponseWriter, r *http.Request) {
