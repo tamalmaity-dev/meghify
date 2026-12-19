@@ -200,7 +200,12 @@ function AccountPage() {
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/50 pt-3">
             <span className="text-[11.5px] text-faint">
-              Updating your password signs out all other active sessions.
+              Updating your password signs out all other active sessions. Forgot it? Use{" "}
+              <span className="font-medium text-muted">Forgot password?</span> on sign-in or{" "}
+              <code className="rounded bg-subtle px-1 py-0.5 text-[10.5px] text-ink">
+                meghify reset-password
+              </code>{" "}
+              over SSH.
             </span>
             <Button
               variant="primary"

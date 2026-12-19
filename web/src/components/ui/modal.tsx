@@ -1,5 +1,6 @@
 import * as React from "react";
-import { AlertTriangle, X } from "lucide-react";
+import { AlertTriangle, Eye, EyeOff, Lock, X } from "lucide-react";
+import { api } from "@/lib/api";
 import { Button } from "./button";
 import { Input, Label } from "./input";
 import { cn } from "@/lib/utils";
@@ -122,8 +123,9 @@ export function Modal({
 }
 
 /**
- * Reusable confirmation dialog replacing `window.confirm`. Optionally requires
- * typing `requireText` (e.g. a resource name) for destructive actions.
+ * Reusable confirmation dialog replacing `window.confirm`. Supports optional
+ * type-to-confirm (`requireText`) and password verification (`requirePassword`)
+ * for destructive delete actions.
  */
 export function ConfirmDialog({
   open,
@@ -136,6 +138,7 @@ export function ConfirmDialog({
   variant = "danger",
   requireText,
   requireLabel,
+  requirePassword = false,
   loading = false,
   confirmDisabled = false,
   children,
@@ -150,18 +153,50 @@ export function ConfirmDialog({
   variant?: "danger" | "primary";
   requireText?: string;
   requireLabel?: string;
+  requirePassword?: boolean;
   loading?: boolean;
   confirmDisabled?: boolean;
   children?: React.ReactNode;
 }) {
   const [typed, setTyped] = React.useState("");
+  const [password, setPassword] = React.useState("");
+  const [showPassword, setShowPassword] = React.useState(false);
+  const [verifying, setVerifying] = React.useState(false);
+  const [passwordError, setPasswordError] = React.useState("");
 
   React.useEffect(() => {
-    if (open) setTyped("");
+    if (open) {
+      setTyped("");
+      setPassword("");
+      setShowPassword(false);
+      setPasswordError("");
+      setVerifying(false);
+    }
   }, [open]);
 
+  const needsPassword = requirePassword && !confirmDisabled;
   const blocked =
-    loading || confirmDisabled || (requireText ? typed.trim() !== requireText : false);
+    loading ||
+    verifying ||
+    confirmDisabled ||
+    (requireText ? typed.trim() !== requireText : false) ||
+    (needsPassword ? password.length === 0 : false);
+
+  const handleConfirm = async () => {
+    if (needsPassword) {
+      setPasswordError("");
+      setVerifying(true);
+      try {
+        await api.post("/auth/verify-password", { password });
+      } catch (err) {
+        setPasswordError(err instanceof Error ? err.message : "Incorrect password");
+        return;
+      } finally {
+        setVerifying(false);
+      }
+    }
+    onConfirm();
+  };
 
   return (
     <Modal
@@ -174,18 +209,18 @@ export function ConfirmDialog({
       icon={variant === "danger" ? <AlertTriangle className="h-4 w-4" /> : undefined}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose} disabled={loading}>
+          <Button variant="ghost" onClick={onClose} disabled={loading || verifying}>
             {cancelLabel}
           </Button>
-          <Button variant={variant} disabled={blocked} onClick={onConfirm}>
-            {confirmLabel}
+          <Button variant={variant} disabled={blocked} onClick={() => void handleConfirm()}>
+            {verifying ? "Verifying…" : confirmLabel}
           </Button>
         </>
       }
     >
       <div className="space-y-3">
         {children}
-        {requireText && (
+        {requireText && !confirmDisabled && (
           <div>
             <Label htmlFor="confirm-dialog-input">
               {requireLabel ?? (
@@ -203,6 +238,45 @@ export function ConfirmDialog({
               spellCheck={false}
               autoFocus
             />
+          </div>
+        )}
+        {needsPassword && (
+          <div>
+            <Label htmlFor="confirm-dialog-password">
+              <span className="inline-flex items-center gap-1.5">
+                <Lock className="h-3 w-3 text-faint" />
+                Enter your password to confirm
+              </span>
+            </Label>
+            <div className="relative">
+              <Input
+                id="confirm-dialog-password"
+                type={showPassword ? "text" : "password"}
+                value={password}
+                onChange={(event) => {
+                  setPassword(event.target.value);
+                  if (passwordError) setPasswordError("");
+                }}
+                placeholder="Your account password"
+                autoComplete="current-password"
+                className="pr-9"
+                autoFocus={!requireText}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !blocked) void handleConfirm();
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword((prev) => !prev)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                className="absolute top-1/2 right-2 -translate-y-1/2 cursor-pointer rounded p-1 text-faint transition hover:bg-subtle hover:text-ink"
+              >
+                {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              </button>
+            </div>
+            {passwordError && (
+              <p className="mt-1 text-[11px] text-danger">{passwordError}</p>
+            )}
           </div>
         )}
       </div>

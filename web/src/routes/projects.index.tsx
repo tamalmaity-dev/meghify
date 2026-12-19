@@ -342,6 +342,7 @@ export function ProjectsPage() {
         description="Delete all applications, databases, S3 storages, and services inside this project before deleting the project itself."
         confirmLabel={remove.isPending ? "Deleting…" : "Delete project"}
         requireText={deleteTarget?.name ?? ""}
+        requirePassword
         loading={remove.isPending}
       />
     </>

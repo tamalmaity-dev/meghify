@@ -149,6 +149,8 @@ func (s *Server) Router() http.Handler {
 		r.Post("/bootstrap", s.bootstrap)
 		r.Post("/login", s.login)
 		r.Post("/logout", s.logout)
+		r.Post("/forgot-password", s.forgotPassword)
+		r.Post("/reset-password", s.resetPassword)
 		r.Get("/session", s.session)
 	})
 
@@ -159,6 +161,7 @@ func (s *Server) Router() http.Handler {
 		r.Get("/me", s.me)
 		r.Put("/me", s.updateProfile)
 		r.Put("/me/password", s.changePassword)
+		r.Post("/auth/verify-password", s.verifyPassword)
 		r.Get("/me/totp", s.totpEnroll)
 		r.Post("/me/totp", s.totpConfirm)
 		r.Delete("/me/totp", s.totpDisable)

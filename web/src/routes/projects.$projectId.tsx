@@ -2422,6 +2422,7 @@ export function ProjectDetailPage() {
         }
         confirmLabel={deleteProject.isPending ? "Deleting…" : "Delete project"}
         requireText={hasProjectResources ? undefined : (project.data?.name ?? "")}
+        requirePassword={!hasProjectResources}
         loading={deleteProject.isPending}
         confirmDisabled={hasProjectResources}
       >

@@ -1298,6 +1298,7 @@ export function ServiceDetailPage() {
         title="Delete managed service"
         description={`Delete "${service.name}" and all of its containers, data volumes and routing? This is permanent and cannot be undone.`}
         confirmLabel={remove.isPending ? "Deleting..." : "Delete service"}
+        requirePassword
         loading={remove.isPending}
       />
     </>

@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"net/http"
 	"strings"
@@ -10,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/tamalmaity-dev/meghify/internal/auth"
 	"github.com/tamalmaity-dev/meghify/internal/db"
+	"github.com/tamalmaity-dev/meghify/internal/notify"
 	"github.com/tamalmaity-dev/meghify/internal/version"
 )
 
@@ -244,6 +247,144 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// verifyPassword confirms the signed-in user's password before destructive
+// actions (deleting projects, applications, databases, services, backups).
+// Returns 400 on mismatch so the browser never redirects to /login.
+func (s *Server) verifyPassword(w http.ResponseWriter, r *http.Request) {
+	if !requireBrowserSession(w, r) {
+		return
+	}
+	user := auth.UserFrom(r.Context())
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Password == "" {
+		writeError(w, http.StatusBadRequest, "password is required")
+		return
+	}
+	if err := auth.VerifyPassword(req.Password, user.PasswordHash); err != nil {
+		writeError(w, http.StatusBadRequest, "incorrect password")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+type forgotPasswordRequest struct {
+	Email string `json:"email"`
+}
+
+func hashResetToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+// forgotPassword sends a single-use, 30-minute reset link when email is
+// configured and the account exists. It always returns 200 OK with the same
+// message so callers cannot enumerate registered email addresses.
+func (s *Server) forgotPassword(w http.ResponseWriter, r *http.Request) {
+	var req forgotPasswordRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	email := strings.TrimSpace(strings.ToLower(req.Email))
+	if email == "" || !strings.Contains(email, "@") {
+		writeError(w, http.StatusBadRequest, "enter a valid email address")
+		return
+	}
+
+	generic := map[string]string{
+		"status":  "ok",
+		"message": "If an account exists with that email and email delivery is enabled, a password reset link has been sent.",
+	}
+
+	user, err := s.store.Users.UserByEmail(r.Context(), email)
+	if err != nil {
+		writeJSON(w, http.StatusOK, generic)
+		return
+	}
+
+	rawToken, err := auth.RandomToken(32)
+	if err != nil {
+		writeJSON(w, http.StatusOK, generic)
+		return
+	}
+	_ = s.store.Users.InvalidateUserPasswordResets(r.Context(), user.ID)
+	expires := time.Now().UTC().Add(30 * time.Minute)
+	if err := s.store.Users.CreatePasswordReset(r.Context(), db.NewID(), user.ID, hashResetToken(rawToken), expires); err != nil {
+		s.logger.Warn("could not create password reset token", "user", user.ID, "error", err)
+		writeJSON(w, http.StatusOK, generic)
+		return
+	}
+
+	baseURL := strings.TrimRight(s.publicURL(r.Context()), "/")
+	if baseURL == "" {
+		scheme := "http"
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			scheme = "https"
+		}
+		baseURL = scheme + "://" + r.Host
+	}
+	resetURL := baseURL + "/login?reset_token=" + rawToken
+	msg := notify.Message{
+		Subject: "Reset your Meghify password",
+		Body: "Someone requested a password reset for your Meghify account.\n\n" +
+			"Reset link (expires in 30 minutes):\n" + resetURL + "\n\n" +
+			"If you did not request this, you can safely ignore this email.\n",
+	}
+	if err := s.emailService().SendTo(r.Context(), user.Email, msg); err != nil {
+		s.logger.Warn("could not send password reset email", "user", user.ID, "error", err)
+	} else {
+		s.audit(r.Context(), r, "auth.password_reset.request", "user", user.ID, nil)
+	}
+	writeJSON(w, http.StatusOK, generic)
+}
+
+type resetPasswordRequest struct {
+	Token       string `json:"token"`
+	NewPassword string `json:"newPassword"`
+}
+
+// resetPassword consumes a valid reset token, updates the password hash, and
+// revokes every active session for that account.
+func (s *Server) resetPassword(w http.ResponseWriter, r *http.Request) {
+	var req resetPasswordRequest
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	token := strings.TrimSpace(req.Token)
+	if token == "" {
+		writeError(w, http.StatusBadRequest, "reset token is required")
+		return
+	}
+	if len(req.NewPassword) < s.cfg.PasswordMinLen {
+		writeError(w, http.StatusBadRequest, "new password is too short")
+		return
+	}
+	userID, err := s.store.Users.ConsumePasswordReset(r.Context(), hashResetToken(token))
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "this reset link is invalid or has expired")
+		return
+	}
+	hash, err := auth.HashPassword(req.NewPassword)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := s.store.Users.UpdateUserPassword(r.Context(), userID, hash); err != nil {
+		mapError(w, err)
+		return
+	}
+	_ = s.store.Users.DeleteSessionsByUser(r.Context(), userID)
+	s.audit(r.Context(), r, "auth.password_reset.complete", "user", userID, nil)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 // rotateOtherSessions invalidates every session for the caller except the
 // browser session making the request. Password and 2FA changes use it so a
 // stolen session cannot survive a credential or factor change.
@@ -302,6 +443,33 @@ func (s *Server) totpConfirm(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+
+// verifyPassword confirms the signed-in user's password before destructive
+// actions (deleting projects, applications, databases, services, backups).
+// Returns 400 on mismatch so the browser never redirects to /login.
+func (s *Server) verifyPassword(w http.ResponseWriter, r *http.Request) {
+	if !requireBrowserSession(w, r) {
+		return
+	}
+	user := auth.UserFrom(r.Context())
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Password == "" {
+		writeError(w, http.StatusBadRequest, "password is required")
+		return
+	}
+	if err := auth.VerifyPassword(req.Password, user.PasswordHash); err != nil {
+		writeError(w, http.StatusBadRequest, "incorrect password")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 type totpDisableRequest struct {
 	Password string `json:"password"`
 }
@@ -324,6 +492,33 @@ func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request) {
 	// the factor was removed; require every other browser to sign in again.
 	s.rotateOtherSessions(r)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+
+// verifyPassword confirms the signed-in user's password before destructive
+// actions (deleting projects, applications, databases, services, backups).
+// Returns 400 on mismatch so the browser never redirects to /login.
+func (s *Server) verifyPassword(w http.ResponseWriter, r *http.Request) {
+	if !requireBrowserSession(w, r) {
+		return
+	}
+	user := auth.UserFrom(r.Context())
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := decode(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Password == "" {
+		writeError(w, http.StatusBadRequest, "password is required")
+		return
+	}
+	if err := auth.VerifyPassword(req.Password, user.PasswordHash); err != nil {
+		writeError(w, http.StatusBadRequest, "incorrect password")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {

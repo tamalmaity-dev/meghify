@@ -551,6 +551,7 @@ export function BackupsPage() {
             : undefined
         }
         confirmLabel={remove.isPending ? "Deleting…" : "Delete backup"}
+        requirePassword
         loading={remove.isPending}
       />
 
@@ -563,6 +564,7 @@ export function BackupsPage() {
           backups.length === 1 ? "" : "s"
         } from local storage. This cannot be undone.`}
         confirmLabel={removeAll.isPending ? "Deleting…" : "Delete all"}
+        requirePassword
         loading={removeAll.isPending}
       />
     </div>

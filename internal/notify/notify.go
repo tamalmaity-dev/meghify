@@ -343,3 +343,34 @@ func (s *Service) Test(ctx context.Context) error {
 	defer cancel()
 	return s.send(sendCtx, cfg, msg)
 }
+
+// SendTo delivers a message to a single explicit recipient using the stored
+// email configuration (SMTP or direct mode). Used for account flows such as
+// password reset links.
+func (s *Service) SendTo(ctx context.Context, to string, msg Message) error {
+	if s == nil || s.store == nil {
+		return fmt.Errorf("email service is not configured")
+	}
+	cfg, err := s.LoadConfig(ctx)
+	if err != nil {
+		return err
+	}
+	if !cfg.Enabled {
+		return fmt.Errorf("email notifications are disabled")
+	}
+	if cfg.Mode == ModeDirect {
+		if cfg.FromAddress == "" {
+			return fmt.Errorf("email sender address is not configured")
+		}
+		sendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return sendDirect(sendCtx, cfg, to, msg)
+	}
+	if cfg.Host == "" || cfg.FromAddress == "" {
+		return fmt.Errorf("SMTP server is not configured")
+	}
+	cfg.Recipients = []string{to}
+	sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	return s.send(sendCtx, cfg, msg)
+}

@@ -271,3 +271,59 @@ func (r *UserRepo) DeleteAPITokenForUser(ctx context.Context, id, userID string)
 	}
 	return rowsAffected(res)
 }
+
+// CreatePasswordReset stores a hashed single-use password reset token.
+func (r *UserRepo) CreatePasswordReset(ctx context.Context, id, userID, tokenHash string, expiresAt time.Time) error {
+	now := Text(time.Now().UTC())
+	_, err := r.db.ExecContext(ctx,
+		`INSERT INTO password_resets (id, user_id, token_hash, expires_at, created_at)
+		 VALUES (?, ?, ?, ?, ?)`,
+		id, userID, tokenHash, Text(expiresAt.UTC()), now)
+	return err
+}
+
+// ConsumePasswordReset atomically verifies an unused, non-expired token hash,
+// marks it used, and returns the associated user ID.
+func (r *UserRepo) ConsumePasswordReset(ctx context.Context, tokenHash string) (string, error) {
+	var id, userID, expiresAt string
+	err := r.db.QueryRowContext(ctx,
+		`SELECT id, user_id, expires_at FROM password_resets
+		 WHERE token_hash = ? AND used_at IS NULL`,
+		tokenHash).Scan(&id, &userID, &expiresAt)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return "", ErrNotFound
+	case err != nil:
+		return "", err
+	}
+	if time.Now().UTC().After(Parse(expiresAt)) {
+		return "", ErrNotFound
+	}
+	now := Text(time.Now().UTC())
+	res, err := r.db.ExecContext(ctx,
+		`UPDATE password_resets SET used_at = ? WHERE id = ? AND used_at IS NULL`,
+		now, id)
+	if err != nil {
+		return "", err
+	}
+	n, _ := res.RowsAffected()
+	if n == 0 {
+		return "", ErrNotFound
+	}
+	return userID, nil
+}
+
+// DeleteSessionsByUser revokes every session belonging to userID.
+func (r *UserRepo) DeleteSessionsByUser(ctx context.Context, userID string) error {
+	_, err := r.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID)
+	return err
+}
+
+// InvalidateUserPasswordResets marks any pending reset tokens for userID as used.
+func (r *UserRepo) InvalidateUserPasswordResets(ctx context.Context, userID string) error {
+	now := Text(time.Now().UTC())
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE password_resets SET used_at = ? WHERE user_id = ? AND used_at IS NULL`,
+		now, userID)
+	return err
+}

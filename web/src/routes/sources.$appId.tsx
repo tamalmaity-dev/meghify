@@ -560,6 +560,7 @@ export function SourceDetailPage() {
         title={`Remove "${source.name}"?`}
         description="Applications keep deploying, but automatic deploys on push will stop. The app on GitHub itself is not deleted."
         confirmLabel={remove.isPending ? "Removing…" : "Remove source"}
+        requirePassword
         loading={remove.isPending}
       />
 
