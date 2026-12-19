@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.48.3](0.48.3.md) | 2026-12-20 | Fix: copy-to-clipboard HTTP fallback (`copyToClipboard`) so copy buttons work on plain HTTP IP origins across Delete dialogs, Terminal, Updates, Services, Backups & GitHub sources |
 | [0.48.2](0.48.2.md) | 2026-12-19 | Fix: `POST /api/me/verify-password` route (was shadowed by `/api/auth`); reusable multi-step `DestructiveDeleteDialog` (Options → Warning + Copyable Name → Password Final Confirmation) wired into Managed services & Projects |
 | [0.48.1](0.48.1.md) | 2026-12-19 | Fix: remove duplicate `verifyPassword` declarations in `handlers_auth.go` that broke `v0.48.0` cross-compile release builds |
 | [0.48.0](0.48.0.md) | 2026-12-19 | Password recovery via CLI (`meghify reset-password`) and Email ("Forgot password?" with migration `028_password_resets`, SHA-256 single-use tokens, session revocation, no enumeration); password-verified destructive deletes (`POST /api/auth/verify-password` + `ConfirmDialog` `requirePassword`); full `docs/password-reset.md` guide; production-grade, SEO-friendly `README.md` |
