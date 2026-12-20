@@ -265,6 +265,11 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
+	// Truncate the updater transcript panel-side: the terminal must show
+	// THIS attempt, not the previous update's log. Older CLIs never
+	// truncate (and the append redirect in runSystemdUpdate preserves
+	// whatever is there), so clearing here is the reliable reset.
+	_ = os.WriteFile(filepath.Join(updateprogress.Dir(), "update.log"), nil, 0o644)
 	// Seed the progress file BEFORE starting the systemd unit so the CLI's
 	// real progress writes can never be overwritten back to 5%.
 	_ = updateprogress.Write(updateprogress.State{
