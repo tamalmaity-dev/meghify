@@ -113,9 +113,9 @@ func (s *Server) serviceCredentials(w http.ResponseWriter, r *http.Request) {
 		resp.Note = "Studio and the API gateway share this URL. Studio asks for the HTTP basic auth username and password above; use the anon key in client apps and keep the service role key on the server."
 	default:
 		// Registry-driven kinds (Directus, PocketBase, future additions):
-		// dashboard at the endpoint, generated login credentials, and the
-		// kind's note from its Definition.
-		resp.DashboardURL = base
+		// dashboard at the endpoint (+ kind dashboard path), generated
+		// login credentials, and the kind's note from its Definition.
+		resp.DashboardURL = base + services.DashboardPath(service.Kind)
 		resp.Username = secrets.Credentials.Username
 		resp.Password = secrets.Credentials.Password
 		resp.PostgresPassword = secrets.Credentials.PostgresPassword

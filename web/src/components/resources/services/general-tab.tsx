@@ -140,8 +140,8 @@ export function ServiceGeneralTab({
               ) : (
                 <EndpointRow
                   label="Dashboard & API URL"
-                  value={service.publicUrl ?? ""}
-                  href={service.publicUrl}
+                  value={service.consoleUrl ?? service.publicUrl ?? ""}
+                  href={service.consoleUrl ?? service.publicUrl}
                   note="Studio and the API gateway share this URL."
                 />
               )}

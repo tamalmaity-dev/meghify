@@ -65,7 +65,7 @@ func (s *Server) servicePayload(ctx context.Context, service *db.Service, withCo
 	if service.EndpointHost != "" {
 		base := "https://" + service.EndpointHost
 		payload.PublicURL = base
-		payload.ConsoleURL = base
+		payload.ConsoleURL = base + services.DashboardPath(service.Kind)
 		if service.Kind == services.KindAppwrite {
 			payload.APIURL = base + "/v1"
 		}

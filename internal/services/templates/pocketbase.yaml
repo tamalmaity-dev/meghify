@@ -8,9 +8,16 @@
 services:
   pocketbase:
     image: ghcr.io/coollabsio/pocketbase:0.42.2
+    # Create the superuser from the sealed admin credentials on first start
+    # only (before data.db exists), then serve. Without this the generated
+    # admin credentials shown in the panel would not exist in PocketBase,
+    # and gating on data.db keeps passwords changed in the UI intact.
+    entrypoint: ["/bin/sh", "-c", "if [ ! -f /app/pb_data/data.db ]; then /app/pocketbase superuser upsert $${ADMIN_EMAIL} $${ADMIN_PASSWORD} || true; fi; exec /app/pocketbase serve --http=0.0.0.0:8080"]
     environment:
       - SERVICE_URL_POCKETBASE_8080
       - TZ=${TZ:-UTC}
+      - ADMIN_EMAIL=$SERVICE_ADMIN_EMAIL
+      - ADMIN_PASSWORD=$SERVICE_PASSWORD_ADMIN
     volumes:
       - pocketbase-data:/app/pb_data
       - pocketbase-hooks:/app/pb_hooks

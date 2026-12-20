@@ -2,12 +2,15 @@ package services
 
 func pocketbaseDefinition() *Definition {
 	return &Definition{
-		Kind:         KindPocketBase,
-		Label:        "PocketBase",
-		ImageHint:    "ghcr.io/coollabsio/pocketbase:0.42.2",
-		Description:  "Open-source realtime backend in a single file — SQLite database, Auth, file storage, admin dashboard and REST/realtime APIs.",
-		Note:         "Open the admin dashboard and create the first superuser account, or use the PocketBase CLI inside the container (pocketbase superuser upsert) with the credentials above.",
-		TemplateFile: "pocketbase.yaml",
+		Kind:        KindPocketBase,
+		Label:       "PocketBase",
+		ImageHint:   "ghcr.io/coollabsio/pocketbase:0.42.2",
+		Description: "Open-source realtime backend in a single file — SQLite database, Auth, file storage, admin dashboard and REST/realtime APIs.",
+		Note:        "Sign in to the admin dashboard with the email and password above — the superuser is created automatically on first start. Change the password inside PocketBase after the first login.",
+		// PocketBase serves its admin UI at /_/; the root path is API-only
+		// and answers 404 "File not found" in a browser.
+		DashboardPath: "/_/",
+		TemplateFile:  "pocketbase.yaml",
 		ConfigFields: []ConfigField{
 			{
 				Key:         "SERVICE_ADMIN_EMAIL",

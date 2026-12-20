@@ -237,6 +237,10 @@ func TestGenerateSecretsAndRenderPocketBase(t *testing.T) {
 	for _, want := range []string{
 		"  pocketbase:",
 		"    container_name: meghify-svc-11111111-2222-3333-4444-555555555555-pocketbase",
+		"superuser upsert $${ADMIN_EMAIL} $${ADMIN_PASSWORD}",
+		"exec /app/pocketbase serve --http=0.0.0.0:8080",
+		"      - ADMIN_EMAIL=" + secrets.Values["SERVICE_ADMIN_EMAIL"],
+		"      - ADMIN_PASSWORD=" + secrets.Values["SERVICE_PASSWORD_ADMIN"],
 		"      - pocketbase-data:/app/pb_data",
 		"      - pocketbase-hooks:/app/pb_hooks",
 		"  pocketbase-data:",
