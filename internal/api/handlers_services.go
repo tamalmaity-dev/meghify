@@ -491,6 +491,7 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	configChanged := len(req.Config) > 0
+	composeChanged := false
 	if hostChanged || configChanged {
 		if strings.TrimSpace(existing.CredentialsEnc) == "" {
 			writeError(w, http.StatusInternalServerError, "service credentials are missing; recreate the service")
@@ -533,6 +534,13 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		// Compare the re-rendered stack against the stored one: kinds that
+		// never reference the hostname in their compose (e.g. PocketBase,
+		// whose host only lives in the proxy routes) leave the definition
+		// byte-identical, so the change is routing-only — re-push the routes
+		// and skip the stack redeploy entirely.
+		composeChanged = rendered.Compose != existing.Compose ||
+			string(bundleJSON) != existing.Assets
 		existing.EndpointHost = nextHost
 		existing.Compose = rendered.Compose
 		existing.Assets = string(bundleJSON)
@@ -560,14 +568,22 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hostChanged {
+		// Public routing always follows the hostname immediately.
 		warning := s.syncManagedRoutes(ctx, existing)
 		if warning != "" {
 			_ = s.store.Resources.PatchServiceOperation(ctx, existing.ID, warning)
 			existing.LastOperationLog = warning
 		}
-		if err := s.enqueueServiceDeploy(ctx, existing); err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
+		// Only restart the stack when its rendered definition changed (the
+		// host is baked into some kinds' env, e.g. Directus/Supabase) or the
+		// stack is not running. A running routing-only kind (PocketBase)
+		// reconnects on the new hostname without any redeploy.
+		routingOnly := existing.Status == db.StatusRunning || existing.Status == db.StatusDeploying
+		if !routingOnly || composeChanged || configChanged {
+			if err := s.enqueueServiceDeploy(ctx, existing); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
 		}
 	} else if routingChanged {
 		// Proxy-only options (gzip/indexing/www): re-push the route file,

@@ -157,6 +157,12 @@ func TestManagedServiceHostUpdateKeepsSecretsAndRerenders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Simulate the initial deploy having completed: the host is baked into
+	// Supabase's compose env, so the host change must queue a redeploy.
+	if err := server.store.Resources.PatchServiceStatus(context.Background(), created.ID, db.StatusRunning); err != nil {
+		t.Fatal(err)
+	}
+	drainPendingJobs(t, server)
 	updateRec := httptest.NewRecorder()
 	router.ServeHTTP(updateRec, httptest.NewRequest(http.MethodPut, "/services/"+created.ID,
 		strings.NewReader(`{"name":"backend-2","description":"new","endpointHost":"new.example.com"}`)))
@@ -179,6 +185,25 @@ func TestManagedServiceHostUpdateKeepsSecretsAndRerenders(t *testing.T) {
 	if after.Status != db.StatusDeploying {
 		t.Errorf("status after host change = %q, want deploying", after.Status)
 	}
+	if pending, err := server.store.Jobs.PendingCount(context.Background()); err != nil || pending == 0 {
+		t.Errorf("host change with changed compose did not queue a redeploy (pending=%d, err=%v)", pending, err)
+	}
+}
+
+func drainPendingJobs(t *testing.T, server *Server) {
+	t.Helper()
+	for {
+		job, err := server.store.Jobs.Claim(context.Background())
+		if err != nil {
+			t.Fatalf("claim job: %v", err)
+		}
+		if job == nil {
+			return
+		}
+		if err := server.store.Jobs.Complete(context.Background(), job.ID); err != nil {
+			t.Fatalf("complete job: %v", err)
+		}
+	}
 }
 
 func TestPocketBaseRegeneratedHostSavesAndStaysBare(t *testing.T) {
@@ -195,6 +220,18 @@ func TestPocketBaseRegeneratedHostSavesAndStaysBare(t *testing.T) {
 	}
 	var created servicePayload
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the initial deploy having completed and settled: PocketBase's
+	// compose does not reference the hostname, so regenerating + saving is
+	// routing-only — routes re-push immediately with no redeploy and the
+	// running status stays untouched.
+	if err := server.store.Resources.PatchServiceStatus(ctx, created.ID, db.StatusRunning); err != nil {
+		t.Fatal(err)
+	}
+	drainPendingJobs(t, server)
+	before, err := server.store.Resources.ServiceByID(ctx, created.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -231,8 +268,11 @@ func TestPocketBaseRegeneratedHostSavesAndStaysBare(t *testing.T) {
 	if strings.Contains(saved.ConsoleURL, "/_/") || strings.Contains(saved.PublicURL, "/_/") {
 		t.Fatalf("panel URLs must not expose PocketBase's /_/ dashboard subpath: %+v", saved)
 	}
-	if saved.Status != db.StatusDeploying {
-		t.Fatalf("status after host save = %q, want deploying", saved.Status)
+	if saved.Status != db.StatusRunning {
+		t.Fatalf("routing-only host change altered status to %q, want running (no redeploy)", saved.Status)
+	}
+	if pending, err := server.store.Jobs.PendingCount(ctx); err != nil || pending != 0 {
+		t.Fatalf("routing-only host change queued a redeploy (pending=%d, err=%v)", pending, err)
 	}
 	stored, err := server.store.Resources.ServiceByID(ctx, created.ID)
 	if err != nil {
@@ -240,6 +280,12 @@ func TestPocketBaseRegeneratedHostSavesAndStaysBare(t *testing.T) {
 	}
 	if stored.EndpointHost != regen.EndpointHost {
 		t.Fatalf("stored endpointHost = %q, want %q", stored.EndpointHost, regen.EndpointHost)
+	}
+	if stored.Compose != before.Compose || stored.Assets != before.Assets {
+		t.Fatal("routing-only host change rewrote the PocketBase compose/assets")
+	}
+	if saved.PendingRedeploy {
+		t.Fatal("routing-only host change must not flag a pending redeploy")
 	}
 
 	credsRec := httptest.NewRecorder()
