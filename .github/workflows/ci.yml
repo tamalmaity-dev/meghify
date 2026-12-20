@@ -19,11 +19,14 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Check formatting
+        run: test -z "$(gofmt -l ./cmd ./internal)" || (echo "Unformatted files:" && gofmt -l ./cmd ./internal && exit 1)
+
       - name: Vet
         run: go vet ./...
 
       - name: Test
-        run: go test ./...
+        run: go test -race ./...
 
   frontend:
     name: web typecheck + build

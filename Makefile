@@ -1,4 +1,4 @@
-.PHONY: help dev build run test vet tidy clean image compose dev-web
+.PHONY: help dev api web build build-all run test vet fmt-check tidy clean image compose measure smoke
 
 # Local development entry point. The web dev server runs on 5173 and proxies
 # /api and the SSE stream to the Go panel on 8080.
@@ -45,10 +45,12 @@ vet: ## Vet the Go code
 	go vet ./...
 	cd web && npm run typecheck
 
+fmt-check: ## Check Go formatting
+	@test -z "$$(gofmt -l ./cmd ./internal)" || (echo "Unformatted files:"; gofmt -l ./cmd ./internal; exit 1)
+
 tidy: ## Format and tidy
 	gofmt -w ./cmd ./internal
 	go mod tidy
-	cd web && npm run build
 
 image: ## Build the container image
 	docker build -t ghcr.io/tamalmaity-dev/meghify:dev --build-arg VERSION=dev .
