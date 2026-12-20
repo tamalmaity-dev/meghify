@@ -175,56 +175,6 @@ func (s *Server) teardownApplication(ctx context.Context, app *db.Application, o
 	return result
 }
 
-// teardownDatabase removes a database container from its target node and, when
-// requested, the named data volume behind it. Backup rows are removed when
-// removeBackups is set; no backup artifact is uploaded in this version, so
-// there is no file to unlink.
-func (s *Server) teardownDatabase(ctx context.Context, database *db.Database, removeData, removeBackups bool) {
-	if database == nil {
-		return
-	}
-	client, err := s.clientForNode(ctx, database.NodeID)
-	if err != nil {
-		s.logger.Warn("could not reach node while deleting database",
-			"database", database.ID, "node", database.NodeID, "error", err)
-	} else {
-		containers, listErr := client.ListContainers(ctx, "meghify.database", database.ID)
-		if listErr != nil {
-			s.logger.Warn("could not list database containers", "database", database.ID, "error", listErr)
-		}
-		for _, container := range containers {
-			_ = client.StopContainer(ctx, container.ID, 20)
-			_ = client.RemoveContainer(ctx, container.ID)
-		}
-		if removeData {
-			if err := client.RemoveVolume(ctx, databaseVolumeName(database)); err != nil {
-				s.logger.Warn("could not remove database volume", "database", database.ID, "error", err)
-			}
-		}
-	}
-	if removeBackups {
-		if backups, err := s.store.Resources.BackupsByTarget(ctx, db.TargetDatabase, database.ID); err == nil {
-			for _, backup := range backups {
-				_ = s.store.Resources.DeleteBackup(ctx, backup.ID)
-			}
-		}
-	}
-}
-
-// removeServiceFiles drops the panel-side compose file and stdout log after a
-// service row is gone. Both live under the services directory; neither belongs
-// to a node, so they are safe to remove even when the remote stack is gone.
-func (s *Server) removeServiceFiles(id string) {
-	root := filepath.Join(s.cfg.DataDir, "services")
-	if dir, err := deploy.JoinRelative(root, id); err == nil {
-		_ = os.RemoveAll(dir)
-	}
-	logPath := filepath.Join(root, id+".log")
-	if safePathUnder(root, logPath) {
-		_ = os.Remove(logPath)
-	}
-}
-
 // safePathUnder reports whether path is a direct descendant of root. Both are
 // cleaned first so a stored "../" cannot escape.
 func safePathUnder(root, path string) bool {

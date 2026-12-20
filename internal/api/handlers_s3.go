@@ -1184,14 +1184,6 @@ func (s *Server) s3StorageLogs(w http.ResponseWriter, r *http.Request) {
 	streamDockerLogs(w, reader)
 }
 
-func (s *Server) s3StorageMetrics(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.s3StorageFromParam(w, r)
-	if !ok {
-		return
-	}
-	s.workloadMetrics(w, r, db.GuardWorkloadS3Storage, st.ID, st.CPULimit, st.MemoryLimitBytes)
-}
-
 func (s *Server) s3StorageTerminal(w http.ResponseWriter, r *http.Request) {
 	st, ok := s.s3StorageFromParam(w, r)
 	if !ok {

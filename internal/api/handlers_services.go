@@ -777,3 +777,17 @@ func (s *Server) serviceLogs(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	streamDockerLogs(w, reader)
 }
+
+// removeServiceFiles drops the panel-side compose file and stdout log after a
+// service row is gone. Both live under the services directory; neither belongs
+// to a node, so they are safe to remove even when the remote stack is gone.
+func (s *Server) removeServiceFiles(id string) {
+	root := filepath.Join(s.cfg.DataDir, "services")
+	if dir, err := deploy.JoinRelative(root, id); err == nil {
+		_ = os.RemoveAll(dir)
+	}
+	logPath := filepath.Join(root, id+".log")
+	if safePathUnder(root, logPath) {
+		_ = os.Remove(logPath)
+	}
+}
