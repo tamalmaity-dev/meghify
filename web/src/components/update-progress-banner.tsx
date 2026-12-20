@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import {
   clearCompletedMarker,
   clearUpdateSession,
+  resetUpdateStatus,
   setCompletedMarker,
   UPDATE_STEPS,
   useUpdateState,
@@ -19,11 +20,11 @@ const FAILED_DISMISSED_KEY = "meghify.update-failed-dismissed";
  * is visible from every page and survives the panel's own restart.
  *
  * Completion is detected by the running version equalling the target —
- * the banner then switches to a dismissible success state with a manual
- * Refresh button. It never reloads the page itself: the previous
- * auto-reload on any version change looped forever while the CLI
- * progress file still reported an in-flight phase, because every reload
- * re-derived the session from that same progress snapshot.
+ * the banner then reloads into the new interface exactly once (guarded
+ * per version per tab, so a stale snapshot can never loop reloads; the
+ * old unconditional reload-on-version-change looped forever while the
+ * CLI progress file still reported an in-flight phase). A manual Refresh
+ * button stays as a fallback.
  */
 export function UpdateProgressBanner() {
   const { session, progress, unreachable, updatingTo, completedTo, failed, stalled, stepIndex, percent } =
@@ -38,12 +39,23 @@ export function UpdateProgressBanner() {
   });
 
   // Completion transition (once per target version): persist the marker so
-  // the success state survives a manual refresh, and drop the session.
+  // the success state survives a manual refresh, drop the session, then
+  // reload into the new interface automatically — once per version per tab
+  // (sessionStorage guard), so a stale snapshot can never loop reloads.
   useEffect(() => {
     if (!completedTo || settledFor.current === completedTo) return;
     settledFor.current = completedTo;
     setCompletedMarker(completedTo);
     clearUpdateSession();
+    const key = `meghify.update-autorefresh.${completedTo}`;
+    try {
+      if (window.sessionStorage.getItem(key)) return;
+      window.sessionStorage.setItem(key, "1");
+    } catch {
+      return;
+    }
+    const timer = window.setTimeout(() => window.location.reload(), 1500);
+    return () => window.clearTimeout(timer);
   }, [completedTo]);
 
   // Failure transition (once per failure snapshot): notify, drop session.
@@ -176,7 +188,7 @@ export function UpdateProgressBanner() {
           <Button
             variant="neutral"
             size="sm"
-            onClick={() => clearUpdateSession()}
+            onClick={() => void resetUpdateStatus()}
             className="h-6 px-2 text-[11px]"
           >
             Dismiss

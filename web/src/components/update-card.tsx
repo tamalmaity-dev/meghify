@@ -21,7 +21,7 @@ import { ConfirmDialog } from "@/components/ui/modal";
 import { cn, copyToClipboard } from "@/lib/utils";
 import {
   beginUpdateSession,
-  clearUpdateSession,
+  resetUpdateStatus,
   normVersion,
   refreshUpdateCheck,
   UPDATE_STEPS,
@@ -502,13 +502,18 @@ export function UpdateCard({
                     <p className="text-[11px] text-muted">
                       {stalled
                         ? "You can dismiss this status and retry, or run the CLI command below via SSH."
-                        : "When the update finishes, click Refresh page in the banner to load the new interface."}
+                        : "When the update finishes, the page reloads automatically into the new interface."}
                     </p>
                     {stalled && (
                       <Button
                         variant="neutral"
                         size="sm"
-                        onClick={() => clearUpdateSession()}
+                        onClick={() => {
+                          void (async () => {
+                            await resetUpdateStatus();
+                            await queryClient.invalidateQueries({ queryKey: ["update-status"] });
+                          })();
+                        }}
                       >
                         Reset status
                       </Button>

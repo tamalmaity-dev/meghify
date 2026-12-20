@@ -106,6 +106,21 @@ export function setCompletedMarker(version: string) {
   dispatchSessionChanged();
 }
 
+/**
+ * Resets a wedged update attempt end to end: the server snapshot, transcript
+ * and apply lockout (POST /update/reset), then the local session. Clearing
+ * only browser storage left the stale progress file re-deriving the stalled
+ * banner and retry hitting the lockout.
+ */
+export async function resetUpdateStatus() {
+  try {
+    await api.post("/update/reset");
+  } catch {
+    // Panel may be mid-restart; the local clear still applies.
+  }
+  clearUpdateSession();
+}
+
 export function clearCompletedMarker() {
   try {
     window.localStorage.removeItem(COMPLETED_KEY);

@@ -179,6 +179,7 @@ func (s *Server) Router() http.Handler {
 		r.Group(func(r chi.Router) {
 			r.Use(s.authMW.RequireAdmin)
 			r.Post("/update/apply", s.applyUpdate)
+			r.Post("/update/reset", s.resetUpdate)
 		})
 
 		// SSE lives behind the session gate: build output can quote source

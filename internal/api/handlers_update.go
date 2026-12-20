@@ -283,7 +283,7 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 	// (e.g. one predating progress reporting) would run this update blind.
 	// Reinstall it from the release being applied first; short timeout so a
 	// slow GitHub fetch never stalls the button.
-	refreshCtx, cancel := context.WithTimeout(r.Context(), 6*time.Second)
+	refreshCtx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	refreshCLI(refreshCtx, status.Latest)
 	cancel()
 	if err := startUpdateUnit(cli); err != nil {
@@ -309,6 +309,20 @@ func (s *Server) applyUpdate(w http.ResponseWriter, r *http.Request) {
 		"to":      status.Latest,
 		"message": "Updating to " + status.Latest + ". The panel restarts when the new binary is in place.",
 	})
+}
+
+// resetUpdate clears a wedged update attempt: the progress snapshot, the
+// transcript, and the in-memory apply lockout. Without the server-side
+// half, "Reset status" only cleared browser storage — the stale progress
+// file kept re-deriving the stalled banner and retry hit the lockout.
+func (s *Server) resetUpdate(w http.ResponseWriter, r *http.Request) {
+	_ = os.Remove(updateprogress.Path())
+	_ = os.WriteFile(filepath.Join(updateprogress.Dir(), "update.log"), nil, 0o644)
+	updateStartedMu.Lock()
+	updateStartedAt = time.Time{}
+	updateStartedMu.Unlock()
+	s.audit(r.Context(), r, "update.reset", "panel", "panel", nil)
+	writeJSON(w, http.StatusOK, map[string]any{"status": updateprogress.StatusIdle})
 }
 
 // --- latest release changelog (What's new) -----------------------------------

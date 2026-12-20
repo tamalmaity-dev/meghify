@@ -133,13 +133,14 @@ upd_status() { # <status> <percent> <message>
     && mv -f "$tmp" "${PANEL_DIR}/update-status.json" 2>/dev/null || true
 }
 fetch_progress() { # <url> <dest> — download while reporting progress (10–60%)
-  local url="$1" dest="$2" total="" pid="" size="" pct=10
+  local url="$1" dest="$2" total="" pid="" size="" pct=10 errfile=""
   if command -v curl >/dev/null 2>&1; then
     # A failed HEAD (proxy blocks it, rate limit) must not abort the updater
     # under `set -e`: it only means the size is unknown (indeterminate bar).
     total="$(curl -fsSLI --connect-timeout 15 --max-time 30 "$url" 2>/dev/null \
       | awk 'tolower($1)=="content-length:"{v=$2} END{print v+0}' || true)"
-    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 "$url" -o "$dest" &
+    errfile="$(mktemp /tmp/meghify-dl.XXXXXX)"
+    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 "$url" -o "$dest" 2>"$errfile" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
       if [[ -n "$total" && "$total" != "0" && -f "$dest" ]]; then
@@ -152,10 +153,17 @@ fetch_progress() { # <url> <dest> — download while reporting progress (10–60
       fi
       sleep 1
     done
-    wait "$pid" || return 1
+    if ! wait "$pid"; then
+      # Surface why (404, proxy, DNS) in the terminal instead of dying silent.
+      printf '!! download failed: %s\n' "$url"
+      sed 's/^/!! /' "$errfile" 2>/dev/null | head -n 5
+      rm -f "$errfile"
+      return 1
+    fi
+    rm -f "$errfile"
   else
     upd_status downloading -1 "Downloading Meghify ${UPD_TO}…"
-    wget --tries=3 --timeout=30 -qO "$dest" "$url"
+    wget --tries=3 --timeout=30 -qO "$dest" "$url" || { printf '!! download failed: %s\n' "$url"; return 1; }
   fi
 }
 
@@ -1074,7 +1082,7 @@ upd_status() { # <status> <percent> <message>
   fi
 }
 fetch_progress() { # <url> <dest> — download while reporting progress (10–60%)
-  local url="$1" dest="$2" total="" pid="" size="" pct=10
+  local url="$1" dest="$2" total="" pid="" size="" pct=10 errfile=""
   if command -v curl >/dev/null 2>&1; then
     # A failed HEAD (proxy blocks it, rate limit) must not abort the updater
     # under `set -e`: it only means the size is unknown (indeterminate bar).
@@ -1085,7 +1093,8 @@ fetch_progress() { # <url> <dest> — download while reporting progress (10–60
     else
       printf '==> %s\n' "${url##*/}"
     fi
-    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 "$url" -o "$dest" &
+    errfile="$(mktemp /tmp/meghify-dl.XXXXXX)"
+    curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 "$url" -o "$dest" 2>"$errfile" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
       if [[ -n "$total" && "$total" != "0" && -f "$dest" ]]; then
@@ -1098,10 +1107,17 @@ fetch_progress() { # <url> <dest> — download while reporting progress (10–60
       fi
       sleep 1
     done
-    wait "$pid" || { printf '!! download failed: %s\n' "$url"; return 1; }
+    if ! wait "$pid"; then
+      # Surface why (404, proxy, DNS) in the terminal instead of dying silent.
+      printf '!! download failed: %s\n' "$url"
+      sed 's/^/!! /' "$errfile" 2>/dev/null | head -n 5
+      rm -f "$errfile"
+      return 1
+    fi
+    rm -f "$errfile"
   else
     upd_status downloading -1 "Downloading Meghify ${UPD_TO}…"
-    wget --tries=3 --timeout=30 -qO "$dest" "$url"
+    wget --tries=3 --timeout=30 -qO "$dest" "$url" || { printf '!! download failed: %s\n' "$url"; return 1; }
   fi
 }
 refresh_cli() { # refresh_cli <tag> — reinstall this CLI from the release installer
