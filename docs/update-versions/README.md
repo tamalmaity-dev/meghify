@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.52.8](0.52.8.md) | 2026-12-21 | Fix: "Pending redeploy" badge no longer flashes while an automatic redeploy is already in flight (hostname changes on URL-embedding kinds / stopped stacks); PocketBase hostname saves stay routing-only with no badge; Domains copy clarified and long hostnames truncate with ellipsis + full-URL tooltip |
 | [0.52.7](0.52.7.md) | 2026-12-21 | Improvement: regenerating/customising a **PocketBase hostname is routing-only** — the proxy routes re-push immediately and the new domain reconnects with **no redeploy** (no `deploying` status, no job queued, no pending-redeploy badge); kinds whose compose embeds the hostname (Appwrite/Supabase/Directus) still redeploy automatically |
 | [0.52.6](0.52.6.md) | 2026-12-21 | Fix: panel URLs show/copy the clean bare `https://<host>` for PocketBase (no `/_/` suffix — the proxy root redirect still lands on the dashboard); domain dialog no longer resets a freshly regenerated hostname on background refetches (draft seeds only on open); hostname changes re-apply public routes after the stack redeploy completes so the new domain reliably reconnects |
 | [0.52.5](0.52.5.md) | 2026-12-21 | Fix: `Dropdown` DOM-measured positioning (no floating gap when opening above triggers inside modals), keyboard nav, capture-phase `Escape`, `z-[70]`, `popover-in` animation; shadcn-style polish on `Button`, `Input`, `Badge` (`variant`), `Tooltip`, and new `@/components/ui` barrel |
