@@ -60,7 +60,9 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 	}
 	// Per-route root redirects (e.g. PocketBase "/" -> "/_"): bare-root
 	// requests bounce to the dashboard path instead of the container's
-	// API-style 404.
+	// API-style 404. The regex anchors to the exact root (optional query
+	// only) — a loose "/(.*)" capture also matches the target "/_/…"
+	// path and loops forever appending the dashboard prefix.
 	rootRedirects := map[int]string{}
 	for i, route := range routes {
 		if route.RedirectTo == "" || route.ContainerName == "" || route.Port <= 0 {
@@ -69,7 +71,7 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 		name := fmt.Sprintf("%s-%d-root-redirect", slug, i)
 		rootRedirects[i] = name
 		middlewareDefs.WriteString("    " + name + ":\n      redirectRegex:\n" +
-			"        regex: " + yamlString("^https?://"+regexp.QuoteMeta(canonical)+"/(.*)$") + "\n" +
+			"        regex: " + yamlString("^https?://"+regexp.QuoteMeta(canonical)+"/?(\\?.*)?$") + "\n" +
 			"        replacement: " + yamlString("https://"+canonical+route.RedirectTo+"$1") + "\n" +
 			"        permanent: true\n")
 	}

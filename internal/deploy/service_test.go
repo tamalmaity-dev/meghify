@@ -58,10 +58,13 @@ func TestServiceDynamicConfigYAMLDomainOptions(t *testing.T) {
 		}
 	}
 	// PocketBase's bare root redirects to its dashboard path instead of
-	// answering the container's API-style 404.
+	// answering the container's API-style 404. The regex must anchor to
+	// the exact root — a loose "/(.*)" also matches the target "/_/"
+	// path and loops forever appending "_/".
 	if !strings.Contains(yaml, "svc-abc-123-0-root-redirect:") ||
-		!strings.Contains(yaml, "https://example.com/_/$1") {
-		t.Errorf("pocketbase root redirect missing:\n%s", yaml)
+		!strings.Contains(yaml, "https://example.com/_/$1") ||
+		strings.Contains(yaml, "/(.*)$") {
+		t.Errorf("pocketbase root redirect missing or unanchored:\n%s", yaml)
 	}
 	plain := ServiceDynamicConfigYAML("abc-123", "example.com", routes, true, ServiceRouteOptions{})
 	if strings.Contains(plain, "compress:") || strings.Contains(plain, "svc-abc-123-www:") {
