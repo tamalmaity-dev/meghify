@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.52.1](0.52.1.md) | 2026-12-21 | Fix: dropdown menus forced `min-w-52`, overflowing small triggers (Runtime logs line picker) — menu now sizes to content (min trigger width, viewport-capped). New reusable **`Link`** UI component; all 22 hand-rolled anchors across the panel converted to it |
 | [0.52.0](0.52.0.md) | 2026-12-21 | Services: **Gzip compression** toggle in the container settings dialog; Domains gain functional **search indexing** (robots header) and **www redirect** (Traefik middleware, migration 031), domain shown as a clickable link; domain fields/dialog are now one shared component (`resources/shared/domain-*`) adopted by the applications domain modal too |
 | [0.51.0](0.51.0.md) | 2026-12-21 | Services Domains tab: routed compose services listed with domain/path/port; clicking a row opens a Coolify-style **Domain settings** dialog — edit the custom hostname, or **Regenerate Hostname** (`POST /services/{id}/regenerate-host`, fresh random panel-domain/sslip host) then Save to re-render and redeploy; payload `exposedServices` now carries `{service, path, port}` |
 | [0.50.9](0.50.9.md) | 2026-12-21 | Services Resources tab is now a grouped **Compose resources** table (resource, image, status, gear action); clicking a row opens a Coolify-style settings dialog (shared `Modal`) with editable image + restart policy (rewritten into compose), public-access summary, and Terminal/Logs shortcuts; service payload gains `exposedServices` from the registry |
