@@ -15,6 +15,7 @@ export function DomainSettingsDialog({
   open,
   onClose,
   serviceLabel,
+  serviceLabelEditable = false,
   serviceHint,
   values,
   isAdmin,
@@ -28,6 +29,8 @@ export function DomainSettingsDialog({
   open: boolean;
   onClose: () => void;
   serviceLabel: string;
+  /** Lets the operator rename the application (compose service key). */
+  serviceLabelEditable?: boolean;
   serviceHint?: string;
   values: DomainFieldValues;
   isAdmin: boolean;
@@ -36,21 +39,30 @@ export function DomainSettingsDialog({
   protocolEditable?: boolean;
   portPlaceholder?: string;
   onRegenerate?: () => Promise<string | null>;
-  onSave: (values: DomainFieldValues) => Promise<boolean>;
+  onSave: (values: DomainFieldValues & { serviceLabel: string }) => Promise<boolean>;
 }) {
   const [draft, setDraft] = useState<DomainFieldValues>(values);
+  const [labelDraft, setLabelDraft] = useState(serviceLabel);
   const [saving, setSaving] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
 
   useEffect(() => {
-    if (open) setDraft(values);
-  }, [open, values]);
+    if (open) {
+      setDraft(values);
+      setLabelDraft(serviceLabel);
+    }
+  }, [open, values, serviceLabel]);
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(values);
+  const labelValid =
+    !serviceLabelEditable ||
+    (/^[A-Za-z0-9_-]+$/.test(labelDraft.trim()) && labelDraft.trim() !== "");
+  const dirty =
+    JSON.stringify(draft) !== JSON.stringify(values) ||
+    (serviceLabelEditable && labelDraft.trim() !== serviceLabel);
 
   const save = async () => {
     setSaving(true);
-    const ok = await onSave(draft);
+    const ok = await onSave({ ...draft, serviceLabel: labelDraft.trim() });
     setSaving(false);
     if (ok) onClose();
   };
@@ -91,7 +103,7 @@ export function DomainSettingsDialog({
           <Button
             variant="primary"
             loading={saving}
-            disabled={!isAdmin || !dirty || draft.domain.trim() === ""}
+            disabled={!isAdmin || !dirty || !labelValid || draft.domain.trim() === ""}
             onClick={() => void save()}
           >
             {saving ? "Saving…" : "Save"}
@@ -101,11 +113,25 @@ export function DomainSettingsDialog({
     >
       <div className="space-y-3">
         <div>
-          <Label>Service application</Label>
-          <Input value={serviceLabel} readOnly disabled />
+          <Label htmlFor="domain-service-label">Service application</Label>
+          <Input
+            id="domain-service-label"
+            value={labelDraft}
+            readOnly={!serviceLabelEditable}
+            disabled={!isAdmin || !serviceLabelEditable}
+            onChange={(event) => setLabelDraft(event.target.value)}
+            className={serviceLabelEditable ? "font-mono text-[12px]" : undefined}
+            spellCheck={false}
+          />
           <p className="mt-1 text-[10.5px] text-faint">
-            {serviceHint ?? "Domains stay on the service they were added to. Remove and re-add to move."}
+            {serviceHint ??
+              "Domains stay on the service they were added to. Remove and re-add to move."}
           </p>
+          {serviceLabelEditable && !labelValid && (
+            <p className="mt-1 text-[10.5px] text-danger">
+              Use letters, numbers, dashes or underscores only.
+            </p>
+          )}
         </div>
         <DomainFields
           value={draft}

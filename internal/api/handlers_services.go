@@ -53,6 +53,7 @@ type servicePayload struct {
 	GzipEnabled           bool                  `json:"gzipEnabled"`
 	SearchIndexing        bool                  `json:"searchIndexing"`
 	WWWRedirect           string                `json:"wwwRedirect"`
+	TlsEnabled            bool                  `json:"tlsEnabled"`
 	SuggestedEndpointHost string                `json:"suggestedEndpointHost,omitempty"`
 	Containers            []serviceContainerRow `json:"containers,omitempty"`
 	// ExposedServices lists the compose services published through the
@@ -77,6 +78,7 @@ func (s *Server) servicePayload(ctx context.Context, service *db.Service, withCo
 		GzipEnabled:      service.GzipEnabled,
 		SearchIndexing:   service.SearchIndexing,
 		WWWRedirect:      service.WWWRedirect,
+		TlsEnabled:       service.TlsEnabled,
 		CreatedAt:        service.CreatedAt,
 		UpdatedAt:        service.UpdatedAt,
 	}
@@ -303,6 +305,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		Description:    strings.TrimSpace(req.Description),
 		GzipEnabled:    true,
 		SearchIndexing: true,
+		TlsEnabled:     true,
 	}
 	if kind == services.KindCompose {
 		service.Compose = req.Compose
@@ -399,6 +402,7 @@ type updateServiceRequest struct {
 	GzipEnabled    *bool   `json:"gzipEnabled,omitempty"`
 	SearchIndexing *bool   `json:"searchIndexing,omitempty"`
 	WWWRedirect    *string `json:"wwwRedirect,omitempty"`
+	TlsEnabled     *bool   `json:"tlsEnabled,omitempty"`
 }
 
 func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
@@ -422,6 +426,10 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.SearchIndexing != nil && *req.SearchIndexing != existing.SearchIndexing {
 		existing.SearchIndexing = *req.SearchIndexing
+		routingChanged = true
+	}
+	if req.TlsEnabled != nil && *req.TlsEnabled != existing.TlsEnabled {
+		existing.TlsEnabled = *req.TlsEnabled
 		routingChanged = true
 	}
 	if req.WWWRedirect != nil {

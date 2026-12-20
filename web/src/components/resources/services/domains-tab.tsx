@@ -13,7 +13,7 @@ import { Table, Td, Th, Tr } from "@/components/ui/table";
 import type { Service } from "@/lib/types";
 import type { ServiceFormState } from "./helpers";
 import { EndpointRow } from "./shared-rows";
-import { humanizeServiceName } from "./compose";
+import { applyServiceRename, humanizeServiceName } from "./compose";
 import { DomainSettingsDialog } from "@/components/resources/shared/domain-settings-dialog";
 import type { ExposedRoute } from "@/lib/types";
 
@@ -85,14 +85,13 @@ export function ServiceDomainsTab({
                   <Td className="max-w-56 truncate font-mono text-[11.5px]">
                     {service.endpointHost ? (
                       <Link
-                        href={`https://${service.endpointHost}`}
-                        target="_blank"
-                        rel="noreferrer"
+                        href={service.consoleUrl ?? `https://${service.endpointHost}`}
+                        external
                         onClick={(event) => event.stopPropagation()}
-                        className="inline-flex items-center gap-1.5 font-medium text-brand hover:underline"
+                        className="inline-flex items-center gap-1.5 font-mono text-[11.5px]"
                       >
                         <Globe className="h-3 w-3 shrink-0" />
-                        https://{service.endpointHost}
+                        {service.consoleUrl ?? `https://${service.endpointHost}`}
                       </Link>
                     ) : (
                       <span className="text-faint">not set</span>
@@ -127,10 +126,11 @@ export function ServiceDomainsTab({
           <DomainSettingsDialog
             open={selectedRoute !== null}
             onClose={() => setSelectedRoute(null)}
-            serviceLabel={humanizeServiceName(selectedRoute.service)}
-            serviceHint="One hostname serves every route of this service — changing it here updates them all."
+            serviceLabel={selectedRoute.service}
+            serviceLabelEditable
+            serviceHint="Compose service key — renaming it rewrites the definition (depends_on references included) and applies on the next deploy. One hostname serves every route of this service."
             values={{
-              protocol: "https",
+              protocol: service.tlsEnabled === false ? "http" : "https",
               domain: service.endpointHost ?? "",
               port: String(selectedRoute.port),
               path: selectedRoute.path,
@@ -140,7 +140,6 @@ export function ServiceDomainsTab({
             isAdmin={isAdmin}
             portEditable={false}
             pathEditable={false}
-            protocolEditable={false}
             onRegenerate={async () => {
               try {
                 const data = await api.post<{ endpointHost: string }>(
@@ -154,17 +153,30 @@ export function ServiceDomainsTab({
             }}
             onSave={async (values) => {
               try {
+                const hostChanged = values.domain.trim() !== (service.endpointHost ?? "");
                 await servicesApi.update(service.id, {
                   endpointHost: values.domain.trim(),
                   searchIndexing: values.searchIndexing,
                   wwwRedirect: values.wwwRedirect,
+                  tlsEnabled: values.protocol === "https",
                 });
+                const newName = values.serviceLabel.trim();
+                if (newName && newName !== selectedRoute.service) {
+                  // After the settings PUT (which may re-render on host
+                  // change), rewrite the key on the fresh definition.
+                  const { compose: fresh } = await servicesApi.compose(service.id);
+                  const renamed = applyServiceRename(fresh, selectedRoute.service, newName);
+                  if (renamed !== fresh) {
+                    await servicesApi.update(service.id, { compose: renamed });
+                  }
+                }
                 toast.success(
-                  values.domain.trim() !== (service.endpointHost ?? "")
+                  hostChanged
                     ? "Domain saved — stack redeploying with the new hostname"
-                    : "Domain settings saved",
+                    : "Domain settings saved — redeploy to apply",
                 );
                 await queryClient.invalidateQueries({ queryKey: ["service", service.id] });
+                await queryClient.invalidateQueries({ queryKey: ["service-compose", service.id] });
                 await queryClient.invalidateQueries({ queryKey: ["services"] });
                 return true;
               } catch (error) {

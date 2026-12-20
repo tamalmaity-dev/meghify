@@ -13,11 +13,15 @@ import (
 )
 
 // ServiceRouteOptions carries the per-service proxy options from the
-// Domains settings (gzip compression, search indexing, www redirect).
+// Domains settings (gzip compression, search indexing, www redirect,
+// protocol/TLS).
 type ServiceRouteOptions struct {
 	Gzip           bool
 	SearchIndexing bool
 	WWWRedirect    string
+	// TLSEnabled publishes HTTPS routers (Let's Encrypt); false serves the
+	// plain-HTTP routers only (domain dialog protocol = http).
+	TLSEnabled bool
 }
 
 // ServiceDynamicConfigYAML renders Traefik file-provider routing for a
@@ -54,12 +58,31 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 			"        replacement: " + yamlString("https://"+canonical+"$1") + "\n" +
 			"        permanent: true\n")
 	}
-	writeMiddlewares := func() {
-		if len(middlewares) == 0 {
+	// Per-route root redirects (e.g. PocketBase "/" -> "/_"): bare-root
+	// requests bounce to the dashboard path instead of the container's
+	// API-style 404.
+	rootRedirects := map[int]string{}
+	for i, route := range routes {
+		if route.RedirectTo == "" || route.ContainerName == "" || route.Port <= 0 {
+			continue
+		}
+		name := fmt.Sprintf("%s-%d-root-redirect", slug, i)
+		rootRedirects[i] = name
+		middlewareDefs.WriteString("    " + name + ":\n      redirectRegex:\n" +
+			"        regex: " + yamlString("^https?://"+regexp.QuoteMeta(canonical)+"/(.*)$") + "\n" +
+			"        replacement: " + yamlString("https://"+canonical+route.RedirectTo+"$1") + "\n" +
+			"        permanent: true\n")
+	}
+	writeMiddlewares := func(routeIndex int) {
+		names := middlewares
+		if redirect, ok := rootRedirects[routeIndex]; ok {
+			names = append(append([]string{}, middlewares...), redirect)
+		}
+		if len(names) == 0 {
 			return
 		}
 		out.WriteString("      middlewares:\n")
-		for _, name := range middlewares {
+		for _, name := range names {
 			out.WriteString("        - " + name + "\n")
 		}
 	}
@@ -82,21 +105,23 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 			rule += " && PathPrefix(`" + prefix + "`)"
 		}
 		key := fmt.Sprintf("%s-%d", slug, i)
-		out.WriteString("    https-" + key + ":\n")
-		out.WriteString("      entryPoints:\n        - https\n")
-		out.WriteString("      rule: " + yamlString(rule) + "\n")
-		out.WriteString("      service: " + key + "\n")
-		writeMiddlewares()
-		if certResolver {
-			out.WriteString("      tls:\n        certResolver: letsencrypt\n")
-		} else {
-			out.WriteString("      tls: {}\n")
+		if opts.TLSEnabled {
+			out.WriteString("    https-" + key + ":\n")
+			out.WriteString("      entryPoints:\n        - https\n")
+			out.WriteString("      rule: " + yamlString(rule) + "\n")
+			out.WriteString("      service: " + key + "\n")
+			writeMiddlewares(i)
+			if certResolver {
+				out.WriteString("      tls:\n        certResolver: letsencrypt\n")
+			} else {
+				out.WriteString("      tls: {}\n")
+			}
 		}
 		out.WriteString("    http-" + key + ":\n")
 		out.WriteString("      entryPoints:\n        - http\n")
 		out.WriteString("      rule: " + yamlString(rule) + "\n")
 		out.WriteString("      service: " + key + "\n")
-		writeMiddlewares()
+		writeMiddlewares(i)
 	}
 	out.WriteString("  services:\n")
 	for i, route := range routes {
@@ -174,7 +199,7 @@ func (p *Pipeline) ClearServiceRoutes(ctx context.Context, nodeID, serviceID str
 // Defaults (gzip + indexing on) apply when the row cannot be read, matching
 // the column defaults for rows created before the options existed.
 func (p *Pipeline) serviceRouteOptions(ctx context.Context, serviceID string) ServiceRouteOptions {
-	opts := ServiceRouteOptions{Gzip: true, SearchIndexing: true}
+	opts := ServiceRouteOptions{Gzip: true, SearchIndexing: true, TLSEnabled: true}
 	if p.store == nil {
 		return opts
 	}
@@ -186,6 +211,7 @@ func (p *Pipeline) serviceRouteOptions(ctx context.Context, serviceID string) Se
 		Gzip:           service.GzipEnabled,
 		SearchIndexing: service.SearchIndexing,
 		WWWRedirect:    service.WWWRedirect,
+		TLSEnabled:     service.TlsEnabled,
 	}
 }
 

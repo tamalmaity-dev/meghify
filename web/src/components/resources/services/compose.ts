@@ -495,3 +495,80 @@ export function applyServiceSettings(
   }
   return lines.join("\n");
 }
+
+/**
+ * Renames one compose service: its header key plus `depends_on`/`links`
+ * references (list items and mapping keys). Returns the compose unchanged
+ * when the service is not found or the new name is invalid/duplicate.
+ */
+export function applyServiceRename(compose: string, oldName: string, newName: string): string {
+  const next = newName.trim();
+  if (!next || next === oldName || !/^[A-Za-z0-9_-]+$/.test(next)) return compose;
+  const lines = compose.split("\n");
+  const isBlankOrComment = (idx: number) => {
+    const t = lines[idx].trim();
+    return t === "" || t.startsWith("#");
+  };
+  const servicesIdx = lines.findIndex(
+    (line) => indentOf(line) === 0 && line.trim() === "services:",
+  );
+  if (servicesIdx === -1) return compose;
+  let servicesEnd = lines.length;
+  for (let i = servicesIdx + 1; i < lines.length; i++) {
+    if (!isBlankOrComment(i) && indentOf(lines[i]) === 0) {
+      servicesEnd = i;
+      break;
+    }
+  }
+  let serviceIndent = -1;
+  for (let i = servicesIdx + 1; i < servicesEnd; i++) {
+    if (!isBlankOrComment(i)) {
+      serviceIndent = indentOf(lines[i]);
+      break;
+    }
+  }
+  if (serviceIndent === -1) return compose;
+
+  // Reject duplicates against existing service names.
+  for (let i = servicesIdx + 1; i < servicesEnd; i++) {
+    if (isBlankOrComment(i) || indentOf(lines[i]) !== serviceIndent) continue;
+    const name = lines[i].trim().replace(/:\s*$/, "").replace(/^["']|["']$/g, "");
+    if (name === next) return compose;
+  }
+
+  let renamed = false;
+  let dependsIndent = -1;
+  for (let i = servicesIdx + 1; i < servicesEnd; i++) {
+    if (isBlankOrComment(i)) continue;
+    const line = lines[i];
+    const indent = indentOf(line);
+    const trimmed = line.trim();
+    if (indent === serviceIndent && trimmed.endsWith(":")) {
+      dependsIndent = -1;
+      const name = trimmed.slice(0, -1).replace(/^["']|["']$/g, "");
+      if (name === oldName) {
+        lines[i] = line.replace(name, next);
+        renamed = true;
+      }
+      continue;
+    }
+    if (trimmed === "depends_on:" || trimmed === "links:") {
+      dependsIndent = indent;
+      continue;
+    }
+    if (dependsIndent >= 0 && indent > dependsIndent) {
+      if (trimmed === "- " + oldName) {
+        lines[i] = line.replace("- " + oldName, "- " + next);
+      } else if (
+        indent === dependsIndent + 2 &&
+        trimmed.replace(/:\s*$/, "").replace(/^["']|["']$/g, "") === oldName &&
+        trimmed.endsWith(":")
+      ) {
+        lines[i] = line.replace(oldName, next);
+      }
+      continue;
+    }
+    if (indent <= dependsIndent) dependsIndent = -1;
+  }
+  return renamed ? lines.join("\n") : compose;
+}

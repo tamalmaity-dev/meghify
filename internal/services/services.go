@@ -71,6 +71,10 @@ type Route struct {
 	PathPrefix    string
 	ContainerName string
 	Port          int
+	// RedirectTo, when set, redirects bare-root requests on this route to
+	// the given path (PocketBase serves its dashboard at /_/ and answers
+	// API-style 404s at /).
+	RedirectTo string
 }
 
 // RouteSpec is one published endpoint of a stack: the compose service and the
@@ -203,11 +207,15 @@ func ExposedRoutes(kind, serviceID string) []Route {
 	}
 	routes := make([]Route, 0, len(def.Routes))
 	for _, spec := range def.Routes {
-		routes = append(routes, Route{
+		route := Route{
 			PathPrefix:    spec.PathPrefix,
 			ContainerName: ContainerName(serviceID, spec.Role),
 			Port:          spec.Port,
-		})
+		}
+		if spec.PathPrefix == "/" && def.DashboardPath != "" && def.DashboardPath != "/" {
+			route.RedirectTo = def.DashboardPath
+		}
+		routes = append(routes, route)
 	}
 	return routes
 }

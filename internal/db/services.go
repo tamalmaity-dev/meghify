@@ -29,11 +29,11 @@ func (r *ResourceRepo) CreateService(ctx context.Context, s *Service) error {
 	if _, err := r.db.ExecContext(ctx,
 		`INSERT INTO services (id, environment_id, node_id, name, kind, compose, status,
 		   description, endpoint_host, credentials_enc, assets, last_operation_log, deployed_compose_hash,
-		   gzip_enabled, search_indexing, www_redirect, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		   gzip_enabled, search_indexing, www_redirect, tls_enabled, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.ID, s.EnvironmentID, NullString(s.NodeID), s.Name, s.Kind, s.Compose, s.Status,
 		s.Description, s.EndpointHost, s.CredentialsEnc, s.Assets, s.LastOperationLog, s.DeployedComposeHash,
-		boolToInt(s.GzipEnabled), boolToInt(s.SearchIndexing), s.WWWRedirect, now, now); err != nil {
+		boolToInt(s.GzipEnabled), boolToInt(s.SearchIndexing), s.WWWRedirect, boolToInt(s.TlsEnabled), now, now); err != nil {
 		return fmt.Errorf("insert service: %w", err)
 	}
 	s.CreatedAt, s.UpdatedAt = Parse(now), Parse(now)
@@ -42,18 +42,19 @@ func (r *ResourceRepo) CreateService(ctx context.Context, s *Service) error {
 
 const serviceColumns = `id, environment_id, node_id, name, kind, compose, status,
 	description, endpoint_host, credentials_enc, assets, last_operation_log, deployed_compose_hash,
-	gzip_enabled, search_indexing, www_redirect, created_at, updated_at`
+	gzip_enabled, search_indexing, www_redirect, tls_enabled, created_at, updated_at`
 
 func scanService(scanner interface{ Scan(...any) error }) (*Service, error) {
 	var s Service
 	var nodeID, createdAt, updatedAt sql.NullString
-	var gzipEnabled, searchIndexing int64
+	var gzipEnabled, searchIndexing, tlsEnabled int64
 	err := scanner.Scan(&s.ID, &s.EnvironmentID, &nodeID, &s.Name, &s.Kind, &s.Compose, &s.Status,
 		&s.Description, &s.EndpointHost, &s.CredentialsEnc, &s.Assets, &s.LastOperationLog, &s.DeployedComposeHash,
-		&gzipEnabled, &searchIndexing, &s.WWWRedirect,
+		&gzipEnabled, &searchIndexing, &s.WWWRedirect, &tlsEnabled,
 		&createdAt, &updatedAt)
 	s.GzipEnabled = gzipEnabled != 0
 	s.SearchIndexing = searchIndexing != 0
+	s.TlsEnabled = tlsEnabled != 0
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, ErrNotFound
@@ -120,11 +121,11 @@ func (r *ResourceRepo) UpdateService(ctx context.Context, s *Service) error {
 	res, err := r.db.ExecContext(ctx,
 		`UPDATE services SET node_id = ?, name = ?, kind = ?, compose = ?, status = ?,
 		   description = ?, endpoint_host = ?, credentials_enc = ?, assets = ?, last_operation_log = ?,
-		   deployed_compose_hash = ?, gzip_enabled = ?, search_indexing = ?, www_redirect = ?,
+		   deployed_compose_hash = ?, gzip_enabled = ?, search_indexing = ?, www_redirect = ?, tls_enabled = ?,
 		   updated_at = ? WHERE id = ?`,
 		NullString(s.NodeID), s.Name, s.Kind, s.Compose, s.Status,
 		s.Description, s.EndpointHost, s.CredentialsEnc, s.Assets, s.LastOperationLog,
-		s.DeployedComposeHash, boolToInt(s.GzipEnabled), boolToInt(s.SearchIndexing), s.WWWRedirect,
+		s.DeployedComposeHash, boolToInt(s.GzipEnabled), boolToInt(s.SearchIndexing), s.WWWRedirect, boolToInt(s.TlsEnabled),
 		Text(time.Now().UTC()), s.ID)
 	if err != nil {
 		return err

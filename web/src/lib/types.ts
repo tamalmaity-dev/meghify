@@ -457,6 +457,7 @@ export interface Service {
   gzipEnabled?: boolean;
   searchIndexing?: boolean;
   wwwRedirect?: string;
+  tlsEnabled?: boolean;
   configFields?: ServiceConfigField[];
   configValues?: Record<string, string>;
   createdAt: string;
