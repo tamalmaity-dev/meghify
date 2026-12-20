@@ -446,8 +446,8 @@ export interface Service {
   apiUrl?: string;
   suggestedEndpointHost?: string;
   containers?: ServiceContainerRow[];
-  /** Compose service names published through the proxy. */
-  exposedServices?: string[];
+  /** Compose services published through the proxy, with route path/port. */
+  exposedServices?: { service: string; path: string; port: number }[];
   configFields?: ServiceConfigField[];
   configValues?: Record<string, string>;
   createdAt: string;

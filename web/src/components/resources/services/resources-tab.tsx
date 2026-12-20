@@ -105,7 +105,7 @@ export function ServiceResourcesTab({
   }, [containers, definitions]);
 
   const selectedGroup = groups.find((g) => g.service === selected) ?? null;
-  const exposed = new Set(service.exposedServices ?? []);
+  const exposed = new Set((service.exposedServices ?? []).map((route) => route.service));
 
   return (
     <div className="space-y-4">

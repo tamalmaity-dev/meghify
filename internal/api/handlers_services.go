@@ -21,6 +21,14 @@ type serviceContainerRow struct {
 	State   string `json:"state"`
 }
 
+// exposedServiceRow is one proxy-published compose service: the path prefix
+// Traefik routes to it and the container port behind the prefix.
+type exposedServiceRow struct {
+	Service string `json:"service"`
+	Path    string `json:"path"`
+	Port    int    `json:"port"`
+}
+
 type servicePayload struct {
 	ID               string    `json:"id"`
 	EnvironmentID    string    `json:"environmentId"`
@@ -44,9 +52,10 @@ type servicePayload struct {
 	PendingRedeploy       bool                  `json:"pendingRedeploy,omitempty"`
 	SuggestedEndpointHost string                `json:"suggestedEndpointHost,omitempty"`
 	Containers            []serviceContainerRow `json:"containers,omitempty"`
-	// ExposedServices lists compose service names published through the
-	// proxy (defaults to the kind's routed services for managed kinds).
-	ExposedServices []string               `json:"exposedServices,omitempty"`
+	// ExposedServices lists the compose services published through the
+	// proxy with their path prefix and container port (the kind's routes
+	// for managed kinds; empty for raw compose services).
+	ExposedServices []exposedServiceRow    `json:"exposedServices,omitempty"`
 	ConfigFields    []services.ConfigField `json:"configFields,omitempty"`
 	ConfigValues    map[string]string      `json:"configValues,omitempty"`
 }
@@ -90,7 +99,9 @@ func (s *Server) servicePayload(ctx context.Context, service *db.Service, withCo
 		for _, route := range def.Routes {
 			if !seen[route.Service] {
 				seen[route.Service] = true
-				payload.ExposedServices = append(payload.ExposedServices, route.Service)
+				payload.ExposedServices = append(payload.ExposedServices, exposedServiceRow{
+					Service: route.Service, Path: route.PathPrefix, Port: route.Port,
+				})
 			}
 		}
 	}
