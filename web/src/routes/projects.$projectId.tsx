@@ -35,11 +35,15 @@ import { ProjectResources } from "@/components/resources/projects/resource-list"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
-import { DestructiveDeleteDialog, Modal } from "@/components/ui/modal";
+import { CreateServiceModal, type ServiceFormDraft } from "@/components/resources/services";
+import {
+  DeleteProjectModal,
+  EditProjectModal,
+} from "@/components/resources/projects/project-modals";
+import { Modal } from "@/components/ui/modal";
 import { Dropdown } from "@/components/ui/dropdown";
 import {
   getProjectColorKey,
-  ProjectColorPicker,
   setProjectColor,
 } from "@/lib/project-colors";
 import type {
@@ -483,13 +487,7 @@ export function ProjectDetailPage() {
     nodeId: string;
     endpointHost: string;
   } | null>(null);
-  const [serviceForm, setServiceForm] = useState<{
-    kind: string;
-    name: string;
-    nodeId: string;
-    endpointHost: string;
-    description: string;
-  } | null>(null);
+  const [serviceForm, setServiceForm] = useState<ServiceFormDraft | null>(null);
   const environments = useQuery({
     queryKey: ["environments", projectId],
     queryFn: () => api.get<{ id: string; name: string }[]>(`/projects/${projectId}/environments`),
@@ -655,24 +653,6 @@ export function ProjectDetailPage() {
     onError: (error) => toast.error(errorText(error)),
   });
 
-  const createManagedService = useMutation({
-    mutationFn: (payload: {
-      environmentId: string;
-      kind: string;
-      name: string;
-      nodeId: string;
-      endpointHost: string;
-      description: string;
-    }) => api.post<Service>("/services", payload),
-    onSuccess: async (created) => {
-      await queryClient.invalidateQueries({ queryKey: ["services"] });
-      setServiceForm(null);
-      toast.success(`${created.name} is deploying`);
-      void navigate({ to: "/services/$serviceId", params: { serviceId: created.id } });
-    },
-    onError: (error) => toast.error(errorText(error)),
-  });
-
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [editName, setEditName] = useState("");
@@ -718,8 +698,6 @@ export function ProjectDetailPage() {
     projectEnvIds.has(s.environmentId),
   ).length;
   const projectServiceCount = serviceList.length;
-  const hasProjectResources =
-    projectAppCount + projectDbCount + projectS3Count + projectServiceCount > 0;
 
   const closeCredentials = () => {
     setCredentials(null);
@@ -1954,109 +1932,15 @@ export function ProjectDetailPage() {
         </>
       )}
 
-      <Modal
-        open={serviceForm !== null}
+      <CreateServiceModal
+        value={serviceForm}
+        title={SERVICE_CARDS.find((card) => card.kind === serviceForm?.kind)?.title ?? "service"}
+        environmentId={environmentId}
+        nodes={nodes.data ?? []}
+        onChange={setServiceForm}
         onClose={() => setServiceForm(null)}
-        title={`Configure ${SERVICE_CARDS.find((card) => card.kind === serviceForm?.kind)?.title ?? "service"}`}
-        description="Meghify generates the stack definition, config files and credentials, then deploys it in the background. The public URL and credentials appear on the service page."
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setServiceForm(null)} disabled={createManagedService.isPending}>
-              Cancel
-            </Button>
-            <Button loading={createManagedService.isPending}
-              variant="primary"
-              disabled={
-                !serviceForm ||
-                serviceForm.name.trim() === "" ||
-                environmentId === "" ||
-                createManagedService.isPending
-              }
-              onClick={() =>
-                serviceForm &&
-                createManagedService.mutate({
-                  environmentId,
-                  kind: serviceForm.kind,
-                  name: serviceForm.name.trim(),
-                  nodeId: serviceForm.nodeId,
-                  endpointHost: serviceForm.endpointHost.trim(),
-                  description: serviceForm.description.trim(),
-                })
-              }
-            >
-              {createManagedService.isPending ? "Deploying?" : "Deploy service"}
-            </Button>
-          </>
-        }
-      >
-        {serviceForm && (
-          <div className="space-y-3">
-            <div>
-              <Label htmlFor="service-name">Name</Label>
-              <Input
-                id="service-name"
-                value={serviceForm.name}
-                onChange={(event) => setServiceForm({ ...serviceForm, name: event.target.value })}
-                placeholder={serviceForm.kind}
-                autoFocus
-              />
-            </div>
-            <div>
-              <Label htmlFor="service-description">Description</Label>
-              <Input
-                id="service-description"
-                value={serviceForm.description}
-                onChange={(event) =>
-                  setServiceForm({ ...serviceForm, description: event.target.value })
-                }
-                placeholder="Optional"
-              />
-            </div>
-            <div>
-              <Label htmlFor="service-endpoint-host">Public hostname (optional)</Label>
-              <Input
-                id="service-endpoint-host"
-                value={serviceForm.endpointHost}
-                onChange={(event) =>
-                  setServiceForm({ ...serviceForm, endpointHost: event.target.value })
-                }
-                placeholder="auto-generated (panel domain or sslip.io)"
-                className="font-mono"
-                spellCheck={false}
-              />
-              <p className="mt-1 text-[11px] text-faint">
-                Leave empty to auto-generate a hostname from the panel domain or the server&apos;s
-                public IP via sslip.io. You can edit it later on the service page.
-              </p>
-            </div>
-            <div>
-              <Label htmlFor="service-node">Server</Label>
-              <Select
-                id="service-node"
-                value={serviceForm.nodeId}
-                onChange={(event) => setServiceForm({ ...serviceForm, nodeId: event.target.value })}
-              >
-                <option value="">This server</option>
-                {(nodes.data ?? [])
-                  .filter((node) => node.id !== "local")
-                  .map((node) => (
-                    <option key={node.id} value={node.id}>
-                      {node.name}
-                      {node.address ? ` (${node.address})` : ""}
-                    </option>
-                  ))}
-              </Select>
-              <p className="mt-1 text-[10.5px] text-faint">
-                The server cannot be changed after deployment. Managed services run several
-                containers and may require Docker socket access for their bundled components.
-              </p>
-            </div>
-            {createManagedService.isError && (
-              <p className="text-[11px] text-danger">{errorText(createManagedService.error)}</p>
-            )}
-          </div>
-        )}
-      </Modal>
+        onCreated={() => setView("resources")}
+      />
 
       <Modal
         open={s3Form !== null}
@@ -2379,85 +2263,29 @@ export function ProjectDetailPage() {
         )}
       </Modal>
 
-      <Modal
+      <EditProjectModal
         open={editOpen}
         onClose={() => setEditOpen(false)}
-        title="Edit project"
-        description="Update the project name and description."
-        icon={<Pencil className="h-4 w-4" />}
-        footer={
-          <>
-            <Button variant="ghost" onClick={() => setEditOpen(false)} disabled={updateProject.isPending}>
-              Cancel
-            </Button>
-            <Button loading={updateProject.isPending}
-              variant="primary"
-              disabled={!editName.trim() || updateProject.isPending}
-              onClick={() => updateProject.mutate()}
-            >
-              {updateProject.isPending ? "Saving…" : "Save changes"}
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-3">
-          <div>
-            <Label htmlFor="detail-edit-name">Name</Label>
-            <Input
-              id="detail-edit-name"
-              value={editName}
-              onChange={(event) => setEditName(event.target.value)}
-              placeholder="Project name"
-              autoFocus
-            />
-          </div>
-          <div>
-            <Label htmlFor="detail-edit-description">Description</Label>
-            <Textarea
-              id="detail-edit-description"
-              rows={3}
-              value={editDescription}
-              onChange={(event) => setEditDescription(event.target.value)}
-              placeholder="What lives inside this project?"
-              className="font-sans text-[13px]"
-            />
-          </div>
-          <div>
-            <Label>Card color</Label>
-            <ProjectColorPicker value={editColor} onChange={setEditColor} />
-          </div>
-        </div>
-      </Modal>
+        name={editName}
+        description={editDescription}
+        color={editColor}
+        onNameChange={setEditName}
+        onDescriptionChange={setEditDescription}
+        onColorChange={setEditColor}
+        saving={updateProject.isPending}
+        onSave={() => updateProject.mutate()}
+      />
 
-      <DestructiveDeleteDialog
+      <DeleteProjectModal
         open={deleteOpen}
         onClose={() => setDeleteOpen(false)}
         onConfirm={() => deleteProject.mutate()}
-        title="Confirm Project Deletion?"
-        resourceName={project.data?.name ?? ""}
-        resourceLabel="Project Name"
-        baseAction="This will permanently delete the selected project and its environments."
+        projectName={project.data?.name ?? ""}
         loading={deleteProject.isPending}
-        confirmDisabled={hasProjectResources}
-        blockedContent={
-          <div className="rounded-xl border border-warn/30 bg-warn/10 px-3.5 py-2.5 text-[12px] leading-relaxed text-warn">
-            <p className="font-medium">Remove these resources first:</p>
-            <ul className="mt-1 list-inside list-disc space-y-0.5 text-[11.5px]">
-              {projectAppCount > 0 && (
-                <li>{projectAppCount} application{projectAppCount === 1 ? "" : "s"}</li>
-              )}
-              {projectDbCount > 0 && (
-                <li>{projectDbCount} database{projectDbCount === 1 ? "" : "s"}</li>
-              )}
-              {projectS3Count > 0 && (
-                <li>{projectS3Count} S3 storage{projectS3Count === 1 ? "" : "s"}</li>
-              )}
-              {projectServiceCount > 0 && (
-                <li>{projectServiceCount} managed service{projectServiceCount === 1 ? "" : "s"}</li>
-              )}
-            </ul>
-          </div>
-        }
+        appCount={projectAppCount}
+        dbCount={projectDbCount}
+        s3Count={projectS3Count}
+        serviceCount={projectServiceCount}
       />
 
       <GitHubAppDialog open={newAppOpen} onClose={() => setNewAppOpen(false)} />

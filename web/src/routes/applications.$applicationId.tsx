@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
+import { useParams } from "@tanstack/react-router";
 import {
   Activity,
   Box,
@@ -40,14 +40,31 @@ import { useSession } from "@/lib/session";
 import { PageHeader } from "@/components/app-shell";
 import { XTerminal } from "@/components/terminal";
 import { ApplicationResourceGuardCard } from "@/components/resources/shared/resource-guard";
-import { EnvPanel } from "@/components/resources/applications/env-panel";
+import {
+  DangerCard,
+  EnvPanel,
+  NetworkingCard,
+  RuntimeCard,
+  applicationPayload,
+  containerName,
+  errorText,
+  networkName,
+} from "@/components/resources/applications";
+import {
+  LogLine,
+  RuntimeLogs,
+  TimestampsToggle,
+  initialShowTimestamps,
+  splitLogTimestamp,
+  visibleLogLine,
+} from "@/components/resources/shared/runtime-logs";
 import { ContainerMetrics } from "@/components/resources/shared/container-metrics";
 import { ResourceLimitsEditor, type ResourceLimitValues } from "@/components/resources/shared/resource-limits";
 import { ContainerFiles } from "@/components/resources/shared/container-files";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
-import { DestructiveDeleteDialog, Modal, resourceCleanupOptions } from "@/components/ui/modal";
+import { Modal } from "@/components/ui/modal";
 import { StatusBadge } from "@/components/ui/badge";
 import { Table, TableToolbar, Td, Th, Tr } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
@@ -81,23 +98,6 @@ const SECTIONS = [
 ] as const;
 
 type Section = (typeof SECTIONS)[number]["key"];
-
-const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
-/** Mirrors the deploy pipeline's container and network slugifier. */
-function sanitizeName(name: string): string {
-  let out = "";
-  for (const char of name.trim().toLowerCase()) {
-    out += /[a-z0-9_-]/.test(char) ? char : "-";
-  }
-  out = out.replace(/^-+|-+$/g, "");
-  return out || "app";
-}
-
-// Engine names are built from the immutable application id on the backend, so
-// renames never orphan a container and equal display names cannot collide.
-const containerName = (app: Application) => `meghify-app-${sanitizeName(app.id)}`;
-const networkName = (app: Application) => `meghify-net-${sanitizeName(app.id)}`;
 
 export function ApplicationDetailPage() {
   const { applicationId } = useParams({ from: "/applications/$applicationId" });
@@ -293,7 +293,7 @@ export function ApplicationDetailPage() {
             onManage={isAdmin ? () => setSection("domains") : undefined}
           />
         )}
-        {active && <span className="text-[11px] font-medium text-warn">{active.status}…</span>}
+        {active && <span className="text-[11px] font-medium text-warn">{active.status}â€¦</span>}
       </div>
 
       {guardStopRecent && guardStop && (
@@ -361,7 +361,7 @@ export function ApplicationDetailPage() {
             ) : (
               <Card>
                 <CardContent className="py-8 text-center text-[12px] text-muted">
-                  Loading application…
+                  Loading applicationâ€¦
                 </CardContent>
               </Card>
             ))}
@@ -391,7 +391,7 @@ export function ApplicationDetailPage() {
                   </div>
                 ) : (
                   <p className="px-4 py-10 text-center text-[12px] text-muted">
-                    The container is not running — deploy the application to open a shell.
+                    The container is not running â€” deploy the application to open a shell.
                   </p>
                 )}
               </CardContent>
@@ -434,7 +434,7 @@ export function ApplicationDetailPage() {
                       swappiness: values.swappiness,
                     }),
                   );
-                  toast.success("Resource limits saved — applied from the next deploy");
+                  toast.success("Resource limits saved â€” applied from the next deploy");
                   await queryClient.invalidateQueries({
                     queryKey: ["applications", applicationId],
                   });
@@ -471,8 +471,10 @@ export function ApplicationDetailPage() {
 
           {section === "runtimeLogs" && (
             <RuntimeLogs
-              applicationId={applicationId}
+              logsPath={`/api/applications/${applicationId}/logs`}
               running={application?.status === "running"}
+              downloadName={`application-${applicationId.slice(0, 8)}-runtime.log`}
+              notRunningLabel="container is not running - showing its last output"
             />
           )}
 
@@ -708,7 +710,7 @@ function AccessCard({
                     ? `${domains.length} domains attached`
                     : primary
                       ? primary.tlsEnabled
-                        ? `TLS · ${primary.certStatus || "pending"}`
+                        ? `TLS Â· ${primary.certStatus || "pending"}`
                         : "TLS disabled"
                       : "domain managed elsewhere"}
                 </div>
@@ -839,7 +841,7 @@ function BuildDeployCard({
       );
     },
     onSuccess: async () => {
-      toast.success("Build strategy saved — redeploy to apply");
+      toast.success("Build strategy saved â€” redeploy to apply");
       await queryClient.invalidateQueries({ queryKey: ["applications", applicationId] });
     },
     onError: (error) => toast.error(errorText(error)),
@@ -928,7 +930,7 @@ function BuildDeployCard({
         )}
         {pack === "nixpacks" && (
           <p className="text-[11.5px] leading-relaxed text-faint">
-            Nixpacks detects the stack via Nix. Prefer Railpack for new apps — Nixpacks remains
+            Nixpacks detects the stack via Nix. Prefer Railpack for new apps â€” Nixpacks remains
             available for projects that need build-time <span className="font-mono">--add-host</span> entries.
           </p>
         )}
@@ -1005,7 +1007,7 @@ function BuildDeployCard({
           <div className="flex items-center justify-end gap-2 border-t border-line/60 pt-3">
             {dirty && <span className="text-[11px] font-medium text-warn">Unsaved changes</span>}
             <Button loading={save.isPending} variant="primary" size="sm" disabled={!canSave} onClick={() => save.mutate()}>
-              {save.isPending ? "Saving…" : "Save build settings"}
+              {save.isPending ? "Savingâ€¦" : "Save build settings"}
             </Button>
           </div>
         )}
@@ -1136,7 +1138,7 @@ function DomainsCard({
     onSuccess: async () => {
       setDialogOpen(false);
       toast.success(
-        editing ? "Domain updated — applied to the proxy immediately" : "Domain added — already routed",
+        editing ? "Domain updated â€” applied to the proxy immediately" : "Domain added â€” already routed",
       );
       await invalidate();
     },
@@ -1166,7 +1168,7 @@ function DomainsCard({
     mutationFn: (enabled: boolean) =>
       api.put<Application>(`/applications/${applicationId}`, applicationPayload(app, { redirectHttps: enabled })),
     onSuccess: async () => {
-      toast.success("Redirect setting saved — applied to the proxy immediately");
+      toast.success("Redirect setting saved â€” applied to the proxy immediately");
       await invalidate();
     },
     onError: (error) => toast.error(errorText(error)),
@@ -1205,7 +1207,7 @@ function DomainsCard({
   const remove = useMutation({
     mutationFn: (domainId: string) => api.delete(`/applications/domains/${domainId}`),
     onSuccess: async () => {
-      toast.success("Domain removed — redeploy to detach it");
+      toast.success("Domain removed â€” redeploy to detach it");
       await invalidate();
     },
     onError: (error) => toast.error(errorText(error)),
@@ -1282,7 +1284,7 @@ function DomainsCard({
 
           {domains.length === 0 ? (
             <p className="px-4 py-6 text-center text-[12px] text-muted">
-              No domains yet — add one, or redeploy to get an automatic sslip.io address.
+              No domains yet â€” add one, or redeploy to get an automatic sslip.io address.
             </p>
           ) : list.length === 0 ? (
             <p className="px-4 py-6 text-center text-[12px] text-muted">
@@ -1321,7 +1323,7 @@ function DomainsCard({
                   <Td>
                     {domain.tlsEnabled ? (
                       domain.redirectHttps ? (
-                        <span className="text-[11.5px] font-medium text-ok">HTTP → HTTPS</span>
+                        <span className="text-[11.5px] font-medium text-ok">HTTP â†’ HTTPS</span>
                       ) : (
                         <span className="text-[11.5px] text-muted">Disabled</span>
                       )
@@ -1331,9 +1333,9 @@ function DomainsCard({
                   </Td>
                   <Td className="text-[11.5px] text-muted">
                     {domain.wwwRedirect === "www"
-                      ? "→ www"
+                      ? "â†’ www"
                       : domain.wwwRedirect === "non-www"
-                        ? "→ non-www"
+                        ? "â†’ non-www"
                         : "Disabled"}
                   </Td>
                   <Td className="font-mono text-[12px] text-ink">{domain.port || app.port}</Td>
@@ -1516,7 +1518,7 @@ function DomainsCard({
               </p>
             </div>
             <div>
-              <Label htmlFor="domain-https">HTTP → HTTPS</Label>
+              <Label htmlFor="domain-https">HTTP â†’ HTTPS</Label>
               <Select
                 id="domain-https"
                 value={form.redirectHttps ? "enabled" : "disabled"}
@@ -1691,7 +1693,7 @@ function DeploymentHistory({
                 <Td>
                   <span className="flex min-w-0 items-center gap-2">
                     <span className="shrink-0 font-mono text-[11.5px] text-ink">
-                      {deployment.commitSha ? deployment.commitSha.slice(0, 7) : "—"}
+                      {deployment.commitSha ? deployment.commitSha.slice(0, 7) : "â€”"}
                     </span>
                     <span className="truncate text-[11.5px] text-muted">
                       {deployment.commitMessage || ""}
@@ -1746,7 +1748,7 @@ function isDeploymentInFlight(status: string): boolean {
 
 /** "1 week ago"-style timestamps for the history table. */
 function relativeTime(value?: string): string {
-  if (!value) return "—";
+  if (!value) return "â€”";
   const seconds = Math.max(0, (Date.now() - Date.parse(value)) / 1000);
   if (seconds < 60) return "just now";
   const minutes = seconds / 60;
@@ -1761,7 +1763,7 @@ function relativeTime(value?: string): string {
 /** Build duration, live while the deployment is still running. */
 function deploymentDuration(deployment: Deployment): string {
   const start = deployment.startedAt ?? deployment.queuedAt;
-  if (!start) return "—";
+  if (!start) return "â€”";
   const end = deployment.finishedAt ? Date.parse(deployment.finishedAt) : Date.now();
   const seconds = Math.max(0, Math.round((end - Date.parse(start)) / 1000));
   const minutes = Math.floor(seconds / 60);
@@ -1850,7 +1852,7 @@ function PersistentStorageSection({
     onSuccess: async () => {
       setFormOpen(false);
       await invalidate();
-      toast.success("Mount saved — redeploy to apply it");
+      toast.success("Mount saved â€” redeploy to apply it");
     },
     onError: (error) => toast.error(errorText(error)),
   });
@@ -1908,7 +1910,7 @@ function PersistentStorageSection({
         ? "The named volume and ALL data in it will be permanently deleted."
         : k === "file"
           ? "The stored file content will be permanently deleted."
-          : "Only the mount record is removed — the host path itself is untouched.";
+          : "Only the mount record is removed â€” the host path itself is untouched.";
     if (window.confirm(`Remove mount "${volume.name}"?\n\n${consequences}`)) {
       remove.mutate(volume);
     }
@@ -2056,7 +2058,7 @@ function PersistentStorageSection({
               Cancel
             </Button>
             <Button loading={save.isPending} variant="primary" disabled={!canSave} onClick={() => save.mutate()}>
-              {save.isPending ? "Saving…" : editing ? "Save changes" : "Add mount"}
+              {save.isPending ? "Savingâ€¦" : editing ? "Save changes" : "Add mount"}
             </Button>
           </>
         }
@@ -2113,7 +2115,7 @@ function PersistentStorageSection({
               <Label htmlFor="mount-content">File content</Label>
               <Textarea
                 id="mount-content"
-                value={contentLoading ? "Loading…" : content}
+                value={contentLoading ? "Loadingâ€¦" : content}
                 disabled={contentLoading}
                 placeholder={"{\n  \"key\": \"value\"\n}"}
                 className="min-h-40 font-mono text-[12px]"
@@ -2176,7 +2178,7 @@ function DeploymentLogs({
   const cancel = useMutation({
     mutationFn: () => api.delete(`/deployments/${deploymentId}`),
     onSuccess: async () => {
-      toast.success("Deployment canceled — the build was stopped");
+      toast.success("Deployment canceled â€” the build was stopped");
       await queryClient.invalidateQueries({ queryKey: ["deployments"] });
     },
     onError: (error) => toast.error(errorText(error)),
@@ -2249,7 +2251,7 @@ function DeploymentLogs({
         <CardTitle>Build output</CardTitle>
         <div className="flex flex-wrap items-center gap-3">
           <span className="hidden font-mono text-[11px] text-faint sm:block">
-            {deployment.commitSha ? deployment.commitSha.slice(0, 7) : deployment.id.slice(0, 8)} ·{" "}
+            {deployment.commitSha ? deployment.commitSha.slice(0, 7) : deployment.id.slice(0, 8)} Â·{" "}
             {serverName}
           </span>
           <DeploymentStatus status={deployment.status} />
@@ -2325,113 +2327,6 @@ function DeploymentLogs({
     </Card>
   );
 }
-
-const LOG_TIMESTAMP_PREFIX =
-  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+/;
-
-/** Splits a leading RFC3339 timestamp (Docker log timestamps / stored build-log prefix) from the message. */
-function splitLogTimestamp(line: string): { ts: string | null; rest: string } {
-  const match = LOG_TIMESTAMP_PREFIX.exec(line);
-  return match ? { ts: match[1], rest: line.slice(match[0].length) } : { ts: null, rest: line };
-}
-
-const LOG_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
-/** Human-readable log timestamp: 2026-Dec-08 18:46:57 (browser-local time). */
-function formatLogTimestamp(ts: string): string {
-  const date = new Date(ts);
-  if (Number.isNaN(date.getTime())) return ts;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${LOG_MONTHS[date.getMonth()]}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-/** The line as shown in the viewer/download for the current toggle state. */
-function visibleLogLine(line: string, showTimestamps: boolean): string {
-  const { ts, rest } = splitLogTimestamp(line);
-  if (!ts) return line;
-  return showTimestamps ? `${formatLogTimestamp(ts)} ${rest}` : rest;
-}
-
-function initialShowTimestamps(): boolean {
-  try {
-    return window.localStorage.getItem("meghify.log-timestamps") === "1";
-  } catch {
-    return false;
-  }
-}
-
-function TimestampsToggle({
-  checked,
-  onChange,
-}: {
-  checked: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  return (
-    <label className="flex items-center gap-1.5 text-[11px] text-muted" title="Show or hide the timestamp at the start of each line">
-      <input
-        type="checkbox"
-        checked={checked}
-        onChange={(event) => onChange(event.target.checked)}
-      />
-      Timestamps
-    </label>
-  );
-}
-
-/** One log line with Coolify-style tones and search highlighting. */
-function LogLine({
-  line,
-  needle,
-  showTimestamps,
-}: {
-  line: string;
-  needle: string;
-  showTimestamps: boolean;
-}) {
-  const { ts, rest } = splitLogTimestamp(line);
-  const match = needle !== "" && rest.toLowerCase().includes(needle);
-  const parts = match ? highlight(rest, needle) : [rest];
-  return (
-    <div className={cn(logTone(rest), needle !== "" && !match && "opacity-40")}>
-      {showTimestamps && ts && <span className="text-zinc-500">{formatLogTimestamp(ts)} </span>}
-      {parts.map((part, index) =>
-        index % 2 === 1 ? (
-          <mark key={index} className="rounded-sm bg-amber-400/35 px-0.5 text-white">
-            {part}
-          </mark>
-        ) : (
-          <span key={index}>{part}</span>
-        ),
-      )}
-    </div>
-  );
-}
-
-const logTone = (line: string): string => {
-  if (line.startsWith("[x]")) return "text-rose-400";
-  if (line.startsWith("[ok]")) return "text-emerald-400";
-  if (line.startsWith("[!]")) return "text-amber-300";
-  if (line.startsWith("[*]")) return "text-violet-400";
-  return "text-zinc-200";
-};
-
-/** Splits a line so every occurrence of the needle can be highlighted. */
-function highlight(line: string, needle: string): string[] {
-  const lower = line.toLowerCase();
-  const parts: string[] = [];
-  let index = 0;
-  for (;;) {
-    const found = lower.indexOf(needle, index);
-    if (found < 0) {
-      parts.push(line.slice(index));
-      return parts;
-    }
-    parts.push(line.slice(index, found), line.slice(found, found + needle.length));
-    index = found + needle.length;
-  }
-}
-
 /**
  * The application header keeps one primary domain visible. When a second
  * domain is attached, the primary becomes a dropdown so every domain stays one
@@ -2613,584 +2508,6 @@ function ActionsMenu({
   );
 }
 
-/**
- * Container stdout/stderr. The endpoint streams plain text as the process
- * writes, so "Stream live" follows the application in real time — the
- * counterpart to Coolify's Runtime Logs view.
- */
-function RuntimeLogs({ applicationId, running }: { applicationId: string; running: boolean }) {
-  const [lines, setLines] = useState<string[]>([]);
-  const [tail, setTail] = useState("500");
-  const [follow, setFollow] = useState(true);
-  const [showTimestamps, setShowTimestampsState] = useState(initialShowTimestamps);
-  const setShowTimestamps = (value: boolean) => {
-    setShowTimestampsState(value);
-    try {
-      window.localStorage.setItem("meghify.log-timestamps", value ? "1" : "0");
-    } catch {
-      // ignore
-    }
-  };
-  const [query, setQuery] = useState("");
-  const [reload, setReload] = useState(0);
-  const [error, setError] = useState("");
-  const bottom = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setLines([]);
-    setError("");
-    const controller = new AbortController();
-    (async () => {
-      try {
-        const response = await fetch(
-          `/api/applications/${applicationId}/logs?timestamps=1&tail=${encodeURIComponent(tail)}${
-            follow ? "&follow=1" : ""
-          }`,
-          { credentials: "same-origin", signal: controller.signal },
-        );
-        if (!response.ok) {
-          setError(`request failed with ${response.status}`);
-          return;
-        }
-        if (!response.body) return;
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const parts = buffer.split("\n");
-          buffer = parts.pop() ?? "";
-          if (parts.length > 0) setLines((current) => [...current, ...parts]);
-        }
-        if (buffer !== "") setLines((current) => [...current, buffer]);
-      } catch {
-        // Aborted on unmount or by a control change; the next effect retries.
-      }
-    })();
-    return () => controller.abort();
-  }, [applicationId, tail, follow, reload]);
-
-  const needle = query.trim().toLowerCase();
-  const matches = needle
-    ? lines.filter((line) => splitLogTimestamp(line).rest.toLowerCase().includes(needle)).length
-    : 0;
-
-  useEffect(() => {
-    if (!needle) bottom.current?.scrollIntoView({ block: "end" });
-  }, [lines, needle]);
-
-  const download = () => {
-    const visible = lines.map((line) => visibleLogLine(line, showTimestamps));
-    const blob = new Blob([visible.join("\n")], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "runtime.log";
-    anchor.click();
-    URL.revokeObjectURL(url);
-  };
-
-  return (
-    <Card className="overflow-hidden">
-      <CardHeader>
-        <CardTitle>Runtime logs</CardTitle>
-        {!running && <span className="text-[11px] font-medium text-warn">container is not running</span>}
-      </CardHeader>
-      <CardContent className="p-0">
-        <TableToolbar
-          left={
-            <div className="relative max-w-sm">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-faint" />
-              <Input
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="Find in logs"
-                className="pl-8"
-              />
-            </div>
-          }
-          right={
-            <>
-              {needle && (
-                <span className="text-[11px] text-muted">
-                  {matches === 1 ? "1 match" : `${matches} matches`}
-                </span>
-              )}
-              <label className="flex items-center gap-1.5 text-[11px] text-muted">
-                <input
-                  type="checkbox"
-                  checked={follow}
-                  onChange={(event) => setFollow(event.target.checked)}
-                />
-                Stream live
-              </label>
-              <TimestampsToggle checked={showTimestamps} onChange={setShowTimestamps} />
-              <Select
-                value={tail}
-                onChange={(event) => setTail(event.target.value)}
-                className="w-28"
-              >
-                <option value="100">100 lines</option>
-                <option value="500">500 lines</option>
-                <option value="2000">2000 lines</option>
-                <option value="all">All</option>
-              </Select>
-              <Button
-                variant="ghost"
-                size="icon"
-                title="Reload the log"
-                onClick={() => setReload((value) => value + 1)}
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                title="Download the log"
-                onClick={download}
-                disabled={lines.length === 0}
-              >
-                <Download className="h-3.5 w-3.5" />
-              </Button>
-            </>
-          }
-        />
-        <pre className="max-h-[26rem] overflow-auto rounded-b-xl bg-[#0f1117] p-3.5 font-mono text-[11px] leading-relaxed text-zinc-200">
-          {error !== "" && <div className="text-rose-400">{error}</div>}
-          {lines.length === 0 && error === "" && (
-            <div className="text-zinc-400">
-              {running
-                ? follow
-                  ? "Streaming — output appears as the application writes it."
-                  : "No output in the selected window."
-                : "Start the application to see runtime logs."}
-            </div>
-          )}
-          {lines.map((line, index) => (
-            <LogLine key={index} line={line} needle={needle} showTimestamps={showTimestamps} />
-          ))}
-          <div ref={bottom} />
-        </pre>
-      </CardContent>
-    </Card>
-  );
-}
-
-/**
- * The full update payload for an application. PUT replaces every field, so the
- * stored record supplies the defaults and the card supplies its overrides.
- */
-function applicationPayload(app: Application, overrides: Record<string, unknown>) {
-  return {
-    name: app.name,
-    description: app.description,
-    gitRepository: app.gitRepository,
-    gitBranch: app.gitBranch,
-    buildPack: app.buildPack,
-    dockerfile: app.dockerfile,
-    baseDirectory: app.baseDirectory,
-    port: app.port,
-    healthCheck: app.healthCheck,
-    nodeId: app.nodeId,
-    autoDeploy: app.autoDeploy,
-    portMappings: app.portMappings,
-    redirectHttps: app.redirectHttps,
-    cpuLimit: app.cpuLimit,
-    memoryLimit: app.memoryLimit,
-    cpuShares: app.cpuShares,
-    cpusetCpus: app.cpusetCpus,
-    memoryReservationBytes: app.memoryReservationBytes,
-    memorySwapBytes: app.memorySwapBytes,
-    swappiness: app.swappiness,
-    resourceGuardEnabled: app.resourceGuardEnabled,
-    resourceGuardCpuAction: app.resourceGuardCpuAction,
-    resourceGuardMemoryAction: app.resourceGuardMemoryAction,
-    resourceGuardCpuPercent: app.resourceGuardCpuPercent,
-    resourceGuardMemoryPercent: app.resourceGuardMemoryPercent,
-    preDeployCommand: app.preDeployCommand,
-    postDeployCommand: app.postDeployCommand,
-    installCommand: app.installCommand,
-    buildCommand: app.buildCommand,
-    startCommand: app.startCommand,
-    ...overrides,
-  };
-}
-
-/** "512m" / "2g" / plain bytes → bytes; junk means "leave the engine default". */
-function parseMemoryLimit(value: string): number {
-  const raw = value.trim().toLowerCase();
-  if (raw === "") return 0;
-  let multiplier = 1;
-  let number = raw;
-  const suffix = raw.slice(-1);
-  if (suffix === "k") {
-    multiplier = 1024;
-    number = raw.slice(0, -1);
-  } else if (suffix === "m") {
-    multiplier = 1024 * 1024;
-    number = raw.slice(0, -1);
-  } else if (suffix === "g") {
-    multiplier = 1024 * 1024 * 1024;
-    number = raw.slice(0, -1);
-  }
-  const parsed = Number(number.trim());
-  if (!Number.isFinite(parsed) || parsed < 0) return 0;
-  return Math.round(parsed * multiplier);
-}
-
-/** Coolify-style Networking card: the port the app listens on and what is published. */
-function NetworkingCard({ app, applicationId }: { app: Application; applicationId: string }) {
-  const queryClient = useQueryClient();
-  const [port, setPort] = useState(String(app.port));
-  const [mappings, setMappings] = useState(app.portMappings);
-
-  useEffect(() => {
-    setPort(String(app.port));
-    setMappings(app.portMappings);
-  }, [app.id, app.port, app.portMappings]);
-
-  const labels = useQuery({
-    queryKey: ["application-labels", applicationId],
-    queryFn: () => api.get<string[]>(`/applications/${applicationId}/labels`),
-  });
-
-  const save = useMutation({
-    mutationFn: () =>
-      api.put<Application>(
-        `/applications/${applicationId}`,
-        applicationPayload(app, { port: Number(port) || 0, portMappings: mappings.trim() }),
-      ),
-    onSuccess: async () => {
-      toast.success("Networking saved — redeploy to apply");
-      await queryClient.invalidateQueries({ queryKey: ["applications", applicationId] });
-      await queryClient.invalidateQueries({ queryKey: ["application-labels", applicationId] });
-    },
-    onError: (error) => toast.error(errorText(error)),
-  });
-
-  return (
-    <div className="space-y-3">
-      <Card>
-        <CardHeader>
-          <CardTitle>Networking</CardTitle>
-          <Link
-            to="/help"
-            className="text-[11px] font-medium text-brand hover:underline"
-          >
-            Port binding help
-          </Link>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="net-port">Container port</Label>
-              <Input
-                id="net-port"
-                type="number"
-                value={port}
-                onChange={(event) => setPort(event.target.value)}
-              />
-              <p className="mt-1 text-[10.5px] text-faint">
-                The port the application listens on inside the container; the proxy routes to it.
-                Meghify passes this as <code className="font-mono text-ink">PORT</code> unless the app already defines it.
-                Containers have isolated networks, so different apps can both use 3000.
-              </p>
-            </div>
-            <div>
-              <Label htmlFor="net-mappings">Port mappings</Label>
-              <Input
-                id="net-mappings"
-                value={mappings}
-                onChange={(event) => setMappings(event.target.value)}
-                placeholder="8085:3000"
-              />
-              <p className="mt-1 text-[10.5px] text-faint">
-                Publish container ports on the host: hostPort:containerPort, comma separated.
-              </p>
-            </div>
-          </div>
-          <div className="space-y-1.5">
-            <Row label="Container name" value={containerName(app)} />
-            <Row label="Docker network" value={networkName(app)} />
-            <Row label="Network alias" value={containerName(app)} />
-          </div>
-          <div className="flex justify-end border-t border-line/50 pt-3">
-            <Button variant="primary" size="sm" disabled={save.isPending} onClick={() => save.mutate()}>
-              Save changes
-            </Button>
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Proxy routing</CardTitle>
-          <span className="text-[11px] text-faint">
-            the config Traefik serves now — domain edits apply instantly
-          </span>
-        </CardHeader>
-        <CardContent>
-          {labels.isLoading ? (
-            <p className="text-[12px] text-muted">Loading routing…</p>
-          ) : (
-            <pre className="max-h-72 overflow-auto rounded-lg border border-line/70 bg-[#0f1117] p-3.5 font-mono text-[11px] leading-relaxed text-zinc-200">
-              {(labels.data ?? []).join("\n") || "no routing"}
-            </pre>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-/** Coolify-style Runtime card: container limits and deployment lifecycle hooks. */
-function RuntimeCard({ app, applicationId }: { app: Application; applicationId: string }) {
-  const queryClient = useQueryClient();
-  const [cpu, setCpu] = useState(app.cpuLimit ? String(app.cpuLimit) : "");
-  const [memory, setMemory] = useState(app.memoryLimit ? String(app.memoryLimit) : "");
-  const [pre, setPre] = useState(app.preDeployCommand);
-  const [post, setPost] = useState(app.postDeployCommand);
-
-  useEffect(() => {
-    setCpu(app.cpuLimit ? String(app.cpuLimit) : "");
-    setMemory(app.memoryLimit ? String(app.memoryLimit) : "");
-    setPre(app.preDeployCommand);
-    setPost(app.postDeployCommand);
-  }, [app.id, app.cpuLimit, app.memoryLimit, app.preDeployCommand, app.postDeployCommand]);
-
-  const save = useMutation({
-    mutationFn: () =>
-      api.put<Application>(
-        `/applications/${applicationId}`,
-        applicationPayload(app, {
-          cpuLimit: Number(cpu) || 0,
-          memoryLimit: parseMemoryLimit(memory),
-          preDeployCommand: pre.trim(),
-          postDeployCommand: post.trim(),
-        }),
-      ),
-    onSuccess: async () => {
-      toast.success("Runtime saved — live limits updated where the container is running");
-      await queryClient.invalidateQueries({ queryKey: ["applications", applicationId] });
-    },
-    onError: (error) => toast.error(error.message),
-  });
-
-  const apply = useMutation({
-    mutationFn: () => api.post<Application>(`/applications/${applicationId}/apply-limits`),
-    onSuccess: () => toast.success("Saved CPU and memory limits applied to the running container"),
-    onError: (error) => toast.error(error.message),
-  });
-
-  return (
-    <div className="space-y-3">
-      <Card>
-        <CardHeader>
-          <CardTitle>Runtime</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="rt-cpu">CPU limit</Label>
-              <Input
-                id="rt-cpu"
-                value={cpu}
-                onChange={(event) => setCpu(event.target.value)}
-                placeholder="unlimited"
-              />
-              <p className="mt-1 text-[10.5px] text-faint">
-                Fraction of one core, e.g. 1.5. Empty keeps the engine default.
-              </p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {["0.5", "1", "2"].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setCpu(preset)}
-                    className="rounded-full border border-line/70 bg-recessed/70 px-2.5 py-0.5 text-[10.5px] font-medium text-muted transition-colors hover:bg-subtle hover:text-ink"
-                  >
-                    {preset} core{preset === "1" ? "" : "s"}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <Label htmlFor="rt-memory">Memory limit</Label>
-              <Input
-                id="rt-memory"
-                value={memory}
-                onChange={(event) => setMemory(event.target.value)}
-                placeholder="512m · 2g · bytes"
-              />
-              <p className="mt-1 text-[10.5px] text-faint">
-                Accepts 512m, 2g or a plain byte count. Empty keeps the engine default.
-              </p>
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {["256m", "512m", "1g", "2g"].map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setMemory(preset)}
-                    className="rounded-full border border-line/70 bg-recessed/70 px-2.5 py-0.5 text-[10.5px] font-medium text-muted transition-colors hover:bg-subtle hover:text-ink"
-                  >
-                    {preset}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <p className="rounded-lg border border-line/60 bg-recessed/55 px-3 py-2 text-[11px] leading-relaxed text-muted">
-            Saved limits are pushed to the running container immediately when the engine is reachable. They also apply to every future deployment.
-          </p>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="rt-pre">Pre-deployment command</Label>
-              <Textarea
-                id="rt-pre"
-                rows={2}
-                value={pre}
-                onChange={(event) => setPre(event.target.value)}
-                placeholder="php artisan down"
-              />
-              <p className="mt-1 text-[10.5px] text-faint">
-                Runs in the previous container before the swap; a failure aborts the deployment.
-              </p>
-            </div>
-            <div>
-              <Label htmlFor="rt-post">Post-deployment command</Label>
-              <Textarea
-                id="rt-post"
-                rows={2}
-                value={post}
-                onChange={(event) => setPost(event.target.value)}
-                placeholder="php artisan migrate --force"
-              />
-              <p className="mt-1 text-[10.5px] text-faint">
-                Runs in the new container once it is live; a failure marks the deployment failed.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line/50 pt-3">
-            <p className="text-[10.5px] text-faint">
-              Applying limits also clears a temporary resource-guard CPU throttle.
-            </p>
-            <div className="flex items-center gap-2">
-              <Button loading={apply.isPending}
-                variant="neutral"
-                size="sm"
-                disabled={apply.isPending}
-                onClick={() => apply.mutate()}
-              >
-                {apply.isPending ? "Applying…" : "Apply limits now"}
-              </Button>
-              <Button variant="primary" size="sm" disabled={save.isPending} onClick={() => save.mutate()}>
-                Save changes
-              </Button>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
-
-/** Coolify-style Danger zone: a two-step delete with cleanup options. */
-function DangerCard({ app, applicationId }: { app: Application; applicationId: string }) {
-  const [deleteOpen, setDeleteOpen] = useState(false);
-
-  return (
-    <Card className="border-danger/25">
-      <CardHeader>
-        <CardTitle>Danger zone</CardTitle>
-      </CardHeader>
-      <CardContent>
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-danger/25 bg-danger/5 p-3">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2 text-[12.5px] font-medium">
-              Delete application
-              <span className="rounded-full bg-danger/15 px-1.5 py-0.5 text-[10px] font-medium text-danger">
-                Permanent
-              </span>
-            </div>
-            <p className="mt-1 max-w-xl text-[11px] leading-relaxed text-muted">
-              Permanently delete {app.name}, stop its containers, and remove the selected Docker
-              resources and configuration. Active deployments stop, and the application cannot be
-              restored.
-            </p>
-          </div>
-          <Button variant="danger" onClick={() => setDeleteOpen(true)}>
-            <Trash2 className="h-4 w-4" />
-            Delete application
-          </Button>
-        </div>
-      </CardContent>
-
-      <DeleteApplicationDialog
-        app={app}
-        applicationId={applicationId}
-        open={deleteOpen}
-        onClose={() => setDeleteOpen(false)}
-      />
-    </Card>
-  );
-}
-
-/**
- * The two-step delete: pick the cleanup options first, then type the resource
- * name to confirm — the same guard rails Coolify uses.
- */
-function DeleteApplicationDialog({
-  app,
-  applicationId,
-  open,
-  onClose,
-}: {
-  app: Application;
-  applicationId: string;
-  open: boolean;
-  onClose: () => void;
-}) {
-  const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const remove = useMutation({
-    mutationFn: (options: Record<string, boolean>) =>
-      api.delete<{
-        volumesRemoved: number;
-        networkRemoved: boolean;
-        configRemoved: boolean;
-        spaceReclaimed: number;
-      }>(
-        `/applications/${applicationId}?volumes=${options.volumes ? 1 : 0}&networks=${
-          options.networks ? 1 : 0
-        }&config=${options.config ? 1 : 0}&cleanup=${options.cleanup ? 1 : 0}`,
-      ),
-    onSuccess: async () => {
-      toast.success(`${app.name} deleted`);
-      await queryClient.invalidateQueries({ queryKey: ["applications"] });
-      navigate({ to: "/projects" });
-    },
-    onError: (error) => toast.error(errorText(error)),
-  });
-
-  return (
-    <DestructiveDeleteDialog
-      open={open}
-      onClose={onClose}
-      onConfirm={(selected) => remove.mutate(selected)}
-      title="Delete application?"
-      resourceName={app.name}
-      resourceLabel="Application name"
-      baseAction="Permanently delete this application container and its configuration."
-      loading={remove.isPending}
-      options={resourceCleanupOptions()}
-    />
-  );
-}
 
 export const Route = createFileRoute("/applications/$applicationId")({
   component: ApplicationDetailPage,

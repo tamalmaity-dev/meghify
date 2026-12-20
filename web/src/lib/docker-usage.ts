@@ -12,11 +12,12 @@ export const DOCKER_USAGE_QUERY_KEY = ["docker-df"] as const;
 
 const DOCKER_USAGE_POLL_MS = 15 * 60_000;
 
-export function useDockerDiskUsage() {
+export function useDockerDiskUsage(enabled = true) {
   return useQuery({
     queryKey: DOCKER_USAGE_QUERY_KEY,
     queryFn: () => api.get<DockerDiskUsage>("/docker/df"),
-    refetchInterval: DOCKER_USAGE_POLL_MS,
+    enabled,
+    refetchInterval: enabled ? DOCKER_USAGE_POLL_MS : false,
   });
 }
 

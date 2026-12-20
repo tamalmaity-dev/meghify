@@ -4,14 +4,16 @@ import { Clock3 } from "lucide-react";
 import { useSession } from "@/lib/session";
 import { METRICS_RANGES, type MetricsRangeValue } from "@/lib/metrics";
 import { PageHeader } from "@/components/app-shell";
-import { SystemMetrics } from "@/components/resources/nodes/system-metrics";
-import { DockerDiskUsage } from "@/components/resources/docker/disk-card";
+import {
+  ContainerUsageTable,
+  DiskHistoryChart,
+  DockerDiskUsage,
+  OptimizationPanel,
+  S3ObjectStorageCard,
+  SystemMetrics,
+} from "@/components/resources";
 import { Card, CardContent } from "@/components/ui/card";
 import { Dropdown } from "@/components/ui/dropdown";
-import { S3ObjectStorageCard } from "@/components/resources/s3-storage-card";
-import { DiskHistoryChart } from "@/components/resources/disk-history-chart";
-import { ContainerUsageTable } from "@/components/resources/container-usage-table";
-import { OptimizationPanel } from "@/components/resources/optimization-panel";
 import { cn } from "@/lib/utils";
 
 const RANGE_OPTIONS = METRICS_RANGES.map((range) => ({
