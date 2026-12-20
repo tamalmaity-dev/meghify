@@ -41,9 +41,11 @@ type servicePayload struct {
 	APIURL           string    `json:"apiUrl,omitempty"`
 	// PendingRedeploy is true when the saved compose differs from the
 	// definition the last successful deploy applied.
-	PendingRedeploy       bool                  `json:"pendingRedeploy,omitempty"`
-	SuggestedEndpointHost string                `json:"suggestedEndpointHost,omitempty"`
-	Containers            []serviceContainerRow `json:"containers,omitempty"`
+	PendingRedeploy       bool                   `json:"pendingRedeploy,omitempty"`
+	SuggestedEndpointHost string                 `json:"suggestedEndpointHost,omitempty"`
+	Containers            []serviceContainerRow  `json:"containers,omitempty"`
+	ConfigFields          []services.ConfigField `json:"configFields,omitempty"`
+	ConfigValues          map[string]string      `json:"configValues,omitempty"`
 }
 
 func (s *Server) servicePayload(ctx context.Context, service *db.Service, withContainers bool) servicePayload {
@@ -79,6 +81,29 @@ func (s *Server) servicePayload(ctx context.Context, service *db.Service, withCo
 	}
 	if withContainers {
 		payload.Containers = s.serviceContainerRows(ctx, service)
+	}
+	if def, ok := services.DefinitionFor(service.Kind); ok && len(def.ConfigFields) > 0 {
+		payload.ConfigFields = append([]services.ConfigField(nil), def.ConfigFields...)
+		if strings.TrimSpace(service.CredentialsEnc) != "" && s.auth != nil {
+			if plain, err := s.auth.Open(service.CredentialsEnc); err == nil {
+				var secrets services.Secrets
+				if err := json.Unmarshal([]byte(plain), &secrets); err == nil {
+					vals := map[string]string{}
+					for _, field := range def.ConfigFields {
+						// Never leak sealed password fields in the general service payload.
+						if field.Type == "password" {
+							continue
+						}
+						if v := strings.TrimSpace(secrets.Values[field.Key]); v != "" {
+							vals[field.Key] = v
+						}
+					}
+					if len(vals) > 0 {
+						payload.ConfigValues = vals
+					}
+				}
+			}
+		}
 	}
 	payload.PendingRedeploy = service.DeployedComposeHash != "" &&
 		db.ServiceComposeHash(service.Compose) != service.DeployedComposeHash
@@ -333,10 +358,11 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 }
 
 type updateServiceRequest struct {
-	Name         string  `json:"name"`
-	Compose      string  `json:"compose"`
-	Description  *string `json:"description"`
-	EndpointHost *string `json:"endpointHost"`
+	Name         string            `json:"name"`
+	Compose      string            `json:"compose"`
+	Description  *string           `json:"description"`
+	EndpointHost *string           `json:"endpointHost"`
+	Config       map[string]string `json:"config,omitempty"`
 }
 
 func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
@@ -374,12 +400,12 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	hostChanged := false
+	nextHost := existing.EndpointHost
 	if req.EndpointHost != nil {
 		raw := strings.TrimSpace(*req.EndpointHost)
-		host := ""
 		if raw == "" {
-			host = s.defaultEndpointHost(ctx, existing.Kind, existing.Name, existing.ID, existing.NodeID)
-			if host == "" {
+			nextHost = s.defaultEndpointHost(ctx, existing.Kind, existing.Name, existing.ID, existing.NodeID)
+			if nextHost == "" {
 				writeError(w, http.StatusBadRequest, "could not derive a public endpoint host; enter one manually")
 				return
 			}
@@ -389,45 +415,64 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, err.Error())
 				return
 			}
-			host = normalized
+			nextHost = normalized
 		}
-		if host != existing.EndpointHost {
-			if strings.TrimSpace(existing.CredentialsEnc) == "" {
-				writeError(w, http.StatusInternalServerError, "service credentials are missing; recreate the service")
-				return
-			}
-			plain, err := s.auth.Open(existing.CredentialsEnc)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			var secrets services.Secrets
-			if err := json.Unmarshal([]byte(plain), &secrets); err != nil {
-				writeError(w, http.StatusInternalServerError, "stored service credentials are invalid: "+err.Error())
-				return
-			}
-			rendered, err := services.Render(existing.Kind, existing.ID, host, secrets.Values)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			bundleJSON, err := json.Marshal(rendered.Bundle)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, err.Error())
-				return
-			}
-			existing.EndpointHost = host
-			existing.Compose = rendered.Compose
-			existing.Assets = string(bundleJSON)
-			hostChanged = true
+		hostChanged = nextHost != existing.EndpointHost
+	}
+
+	configChanged := len(req.Config) > 0
+	if hostChanged || configChanged {
+		if strings.TrimSpace(existing.CredentialsEnc) == "" {
+			writeError(w, http.StatusInternalServerError, "service credentials are missing; recreate the service")
+			return
 		}
+		plain, err := s.auth.Open(existing.CredentialsEnc)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		var secrets services.Secrets
+		if err := json.Unmarshal([]byte(plain), &secrets); err != nil {
+			writeError(w, http.StatusInternalServerError, "stored service credentials are invalid: "+err.Error())
+			return
+		}
+		if configChanged {
+			if err := services.ApplyConfig(existing.Kind, &secrets, req.Config); err != nil {
+				writeError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			sealedJSON, err := json.Marshal(secrets)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			sealed, err := s.auth.Seal(string(sealedJSON))
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+			existing.CredentialsEnc = sealed
+		}
+		rendered, err := services.Render(existing.Kind, existing.ID, nextHost, secrets.Values)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		bundleJSON, err := json.Marshal(rendered.Bundle)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		existing.EndpointHost = nextHost
+		existing.Compose = rendered.Compose
+		existing.Assets = string(bundleJSON)
 	}
 	// Edited compose (Compose editor / env Developer View) is saved as-is
 	// for managed services too: the stored definition is what the next
 	// deploy applies, and the hash comparison flags it pending-redeploy
-	// until then. A simultaneous host change re-renders from the template
-	// and wins, so the editor text is not applied on top of it.
-	if strings.TrimSpace(req.Compose) != "" && !hostChanged {
+	// until then. A simultaneous host/config change re-renders from the
+	// template and wins, so the editor text is not applied on top of it.
+	if strings.TrimSpace(req.Compose) != "" && !hostChanged && !configChanged {
 		if err := validateServiceCompose(req.Compose); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
