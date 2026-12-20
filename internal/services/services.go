@@ -1,15 +1,19 @@
-// Package services renders the built-in one-click managed services (Appwrite
-// and Supabase) as Docker Compose stacks. The reference templates are the
-// Coolify compose templates with every template-time magic variable resolved
-// by this package; generated credentials are persisted sealed by the caller
-// and passed back in on every re-render.
+// Package services renders the built-in one-click managed services as Docker
+// Compose stacks. Each kind is one Definition in catalog.go (template file,
+// exposed routes, secret generation, credentials, display metadata): adding
+// a service means registering a Definition and dropping a template into
+// templates/ — rendering, routing and credential handling are shared.
+//
+// The reference templates are the Coolify compose templates with every
+// template-time magic variable resolved by this package; generated
+// credentials are persisted sealed by the caller and passed back in on every
+// re-render.
 package services
 
 import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
-	"embed"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -23,29 +27,25 @@ import (
 )
 
 const (
-	KindCompose  = "compose"
-	KindAppwrite = "appwrite"
-	KindSupabase = "supabase"
+	KindCompose    = "compose"
+	KindAppwrite   = "appwrite"
+	KindSupabase   = "supabase"
+	KindDirectus   = "directus"
+	KindPocketBase = "pocketbase"
 )
-
-//go:embed templates/appwrite.yaml templates/supabase.yaml
-var templateFS embed.FS
 
 // IsManaged reports whether kind is one of the built-in one-click stacks.
 func IsManaged(kind string) bool {
-	return kind == KindAppwrite || kind == KindSupabase
+	_, ok := DefinitionFor(kind)
+	return ok
 }
 
 // Label returns the human-readable product name of a managed service kind.
 func Label(kind string) string {
-	switch kind {
-	case KindAppwrite:
-		return "Appwrite"
-	case KindSupabase:
-		return "Supabase"
-	default:
-		return "Compose"
+	if def, ok := DefinitionFor(kind); ok {
+		return def.Label
 	}
+	return "Compose"
 }
 
 // Credentials is the subset of generated secrets that is safe and useful to
@@ -71,6 +71,45 @@ type Route struct {
 	PathPrefix    string
 	ContainerName string
 	Port          int
+}
+
+// RouteSpec is one published endpoint of a stack: the compose service and the
+// container role (container_name suffix) Traefik routes the path to.
+type RouteSpec struct {
+	PathPrefix string
+	Service    string
+	Role       string
+	Port       int
+}
+
+// Definition is one managed service kind: everything the shared render,
+// credential and routing machinery needs to know about it. Templates declare
+// their exposed services by compose service name; the renderer attaches the
+// unique container_name and shared network automatically.
+type Definition struct {
+	Kind        string
+	Label       string
+	ImageHint   string
+	Description string
+	// Note is shown in the credentials payload for the kind.
+	Note string
+	// TemplateFile is the embedded compose template (templates/<file>).
+	TemplateFile string
+	// Routes are the Traefik-published endpoints, in publish order.
+	Routes []RouteSpec
+	// DefaultRole names the container role (log/terminal default target).
+	DefaultRole string
+	// Generate creates the sealed secret set once at create time.
+	Generate func() (*Secrets, error)
+	// Credentials extracts the operator-facing subset of generated values;
+	// nil means the kind has no login credentials to show.
+	Credentials func(values map[string]string) Credentials
+	// HostVars provides the SERVICE_FQDN_*/SERVICE_URL_* magic variables
+	// for the public host; nil means the template needs none.
+	HostVars func(host string) map[string]string
+	// RewriteLine adjusts one template line before interpolation
+	// (kind-specific container names and bind-mount rewrites); nil = identity.
+	RewriteLine func(line, serviceID string) string
 }
 
 // AssetRootToken is the placeholder substituted with a host-visible directory
@@ -129,32 +168,37 @@ func SupabaseRealtimeContainerName(serviceID string) string {
 // service. The shared hidden network holds only the exposed containers; all
 // other containers stay on the stack's private default network.
 func ExposedRoutes(kind, serviceID string) []Route {
-	switch kind {
-	case KindAppwrite:
-		return []Route{
-			{PathPrefix: "/v1/realtime", ContainerName: ContainerName(serviceID, "realtime"), Port: 80},
-			{PathPrefix: "/v1", ContainerName: ContainerName(serviceID, "api"), Port: 80},
-			{PathPrefix: "/", ContainerName: ContainerName(serviceID, "console"), Port: 3000},
-		}
-	case KindSupabase:
-		return []Route{
-			{PathPrefix: "/", ContainerName: ContainerName(serviceID, "envoy"), Port: 8000},
-		}
-	default:
+	def, ok := DefinitionFor(kind)
+	if !ok {
 		return nil
 	}
+	routes := make([]Route, 0, len(def.Routes))
+	for _, spec := range def.Routes {
+		routes = append(routes, Route{
+			PathPrefix:    spec.PathPrefix,
+			ContainerName: ContainerName(serviceID, spec.Role),
+			Port:          spec.Port,
+		})
+	}
+	return routes
 }
 
 // ServiceImageHint returns the primary image shown in the UI card.
 func ServiceImageHint(kind string) string {
-	switch kind {
-	case KindAppwrite:
-		return "appwrite/appwrite:2.7.2"
-	case KindSupabase:
-		return "supabase/postgres + Envoy gateway"
-	default:
-		return ""
+	if def, ok := DefinitionFor(kind); ok {
+		return def.ImageHint
 	}
+	return ""
+}
+
+// Kinds returns every managed kind in registry order (deterministic: the
+// registry is built sorted by kind).
+func Kinds() []string {
+	out := make([]string, 0, len(catalog))
+	for _, def := range catalog {
+		out = append(out, def.Kind)
+	}
+	return out
 }
 
 func randomAlnum(n int) (string, error) {
@@ -178,101 +222,69 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
+// namedSecret is one generated value: name and length in characters.
+type namedSecret struct {
+	name string
+	n    int
+}
+
+// secretSpec drives the common secret generation: fixed users, alphanumeric
+// passwords and hex tokens, then an optional kind-specific finisher (JWT
+// signing, credential extraction).
+type secretSpec struct {
+	users  map[string]string
+	alnum  []namedSecret
+	hex    []namedSecret
+	finish func(values map[string]string) (Credentials, error)
+}
+
+// generateFromSpec builds the sealed secret set for a spec-driven kind.
+func generateFromSpec(spec secretSpec) (*Secrets, error) {
+	values := map[string]string{}
+	for k, v := range spec.users {
+		values[k] = v
+	}
+	for _, p := range spec.alnum {
+		value, err := randomAlnum(p.n)
+		if err != nil {
+			return nil, fmt.Errorf("generate %s: %w", p.name, err)
+		}
+		values[p.name] = value
+	}
+	for _, p := range spec.hex {
+		value, err := randomHex(p.n)
+		if err != nil {
+			return nil, fmt.Errorf("generate %s: %w", p.name, err)
+		}
+		values[p.name] = value
+	}
+	var creds Credentials
+	if spec.finish != nil {
+		var err error
+		creds, err = spec.finish(values)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &Secrets{Values: values, Credentials: creds}, nil
+}
+
 // GenerateSecrets creates the credential set for a managed service kind.
 // Values are generated once at create time and reused on every re-render so
 // updating the public host never rotates database passwords or JWT keys.
 func GenerateSecrets(kind string) (*Secrets, error) {
-	values := map[string]string{}
-	switch kind {
-	case KindAppwrite:
-		users := map[string]string{
-			"SERVICE_USER_POSTGRES": "postgres",
-		}
-		for k, v := range users {
-			values[k] = v
-		}
-		passwords := []struct {
-			name string
-			n    int
-		}{
-			{"SERVICE_PASSWORD_CLICKHOUSE", 32},
-			{"SERVICE_PASSWORD_POSTGRES", 32},
-			{"SERVICE_PASSWORD_64_APPWRITE", 64},
-			{"SERVICE_PASSWORD_64_NOTIFICATIONS", 64},
-			{"SERVICE_PASSWORD_64_EXECUTOR", 64},
-			{"SERVICE_PASSWORD_64_JOBS", 64},
-			{"SERVICE_PASSWORD_64_GEO", 64},
-		}
-		for _, p := range passwords {
-			value, err := randomAlnum(p.n)
-			if err != nil {
-				return nil, fmt.Errorf("generate %s: %w", p.name, err)
-			}
-			values[p.name] = value
-		}
-		return &Secrets{Values: values, Credentials: Credentials{}}, nil
-
-	case KindSupabase:
-		values["SERVICE_USER_ADMIN"] = "admin"
-		values["SERVICE_USER_MINIO"] = "supabase"
-		passwords := []struct {
-			name string
-			n    int
-		}{
-			{"SERVICE_PASSWORD_JWT", 48},
-			{"SERVICE_PASSWORD_POSTGRES", 32},
-			{"SERVICE_PASSWORD_LOGFLARE", 32},
-			{"SERVICE_PASSWORD_LOGFLAREPRIVATE", 32},
-			{"SERVICE_PASSWORD_PGMETACRYPTO", 32},
-			{"SERVICE_PASSWORD_MINIO", 32},
-			{"SERVICE_PASSWORD_ADMIN", 24},
-			{"SERVICE_PASSWORD_SUPAVISORSECRET", 64},
-			{"SERVICE_PASSWORD_VAULTENC", 32},
-			{"SERVICE_PASSWORD_64_REALTIME", 64},
-		}
-		for _, p := range passwords {
-			value, err := randomAlnum(p.n)
-			if err != nil {
-				return nil, fmt.Errorf("generate %s: %w", p.name, err)
-			}
-			values[p.name] = value
-		}
-		idHex, err := randomHex(16)
-		if err != nil {
-			return nil, fmt.Errorf("generate s3 protocol id: %w", err)
-		}
-		secretHex, err := randomHex(32)
-		if err != nil {
-			return nil, fmt.Errorf("generate s3 protocol secret: %w", err)
-		}
-		values["SERVICE_HEX_32_S3PROTOCOLID"] = idHex
-		values["SERVICE_HEX_64_S3PROTOCOLSECRET"] = secretHex
-
-		anonKey, err := signJWT(values["SERVICE_PASSWORD_JWT"], "anon")
-		if err != nil {
-			return nil, err
-		}
-		serviceKey, err := signJWT(values["SERVICE_PASSWORD_JWT"], "service_role")
-		if err != nil {
-			return nil, err
-		}
-		values["SERVICE_SUPABASEANON_KEY"] = anonKey
-		values["SERVICE_SUPABASESERVICE_KEY"] = serviceKey
-
-		return &Secrets{
-			Values: values,
-			Credentials: Credentials{
-				Username:         values["SERVICE_USER_ADMIN"],
-				Password:         values["SERVICE_PASSWORD_ADMIN"],
-				AnonKey:          anonKey,
-				ServiceRoleKey:   serviceKey,
-				JWTSecret:        values["SERVICE_PASSWORD_JWT"],
-				PostgresPassword: values["SERVICE_PASSWORD_POSTGRES"],
-			},
-		}, nil
-	default:
+	def, ok := DefinitionFor(kind)
+	if !ok || def.Generate == nil {
 		return nil, fmt.Errorf("unsupported managed service kind %q", kind)
 	}
+	secrets, err := def.Generate()
+	if err != nil {
+		return nil, err
+	}
+	if def.Credentials != nil {
+		secrets.Credentials = def.Credentials(secrets.Values)
+	}
+	return secrets, nil
 }
 
 // signJWT creates the legacy HS256 Supabase API keys expected by the upstream
@@ -319,7 +331,8 @@ var (
 // the sealed Values map produced by GenerateSecrets (or replayed after a host
 // edit). host is the public hostname without scheme.
 func Render(kind, serviceID, host string, values map[string]string) (*Rendered, error) {
-	if !IsManaged(kind) {
+	def, ok := DefinitionFor(kind)
+	if !ok {
 		return nil, fmt.Errorf("unsupported managed service kind %q", kind)
 	}
 	if strings.TrimSpace(serviceID) == "" {
@@ -329,7 +342,11 @@ func Render(kind, serviceID, host string, values map[string]string) (*Rendered, 
 	if host == "" {
 		return nil, errors.New("public endpoint host is required")
 	}
-	rawBytes, err := templateFS.ReadFile("templates/" + kind + ".yaml")
+	templateFile := def.TemplateFile
+	if templateFile == "" {
+		templateFile = kind + ".yaml"
+	}
+	rawBytes, err := templateFS.ReadFile("templates/" + templateFile)
 	if err != nil {
 		return nil, fmt.Errorf("load %s template: %w", kind, err)
 	}
@@ -342,14 +359,13 @@ func Render(kind, serviceID, host string, values map[string]string) (*Rendered, 
 	project := ProjectName(serviceID)
 	magic["COMPOSE_PROJECT_NAME"] = project
 	magic["COOLIFY_RESOURCE_UUID"] = project
-	if kind == KindAppwrite {
-		magic["SERVICE_FQDN_APPWRITE"] = host
-		magic["SERVICE_URL_APPWRITE"] = "https://" + host
-	} else {
-		magic["SERVICE_FQDN_SUPABASEENVOY"] = host
-		magic["SERVICE_URL_SUPABASEENVOY"] = "https://" + host
+	if def.HostVars != nil {
+		for k, v := range def.HostVars(host) {
+			magic[k] = v
+		}
 	}
 
+	exposed := def.exposedHeaders(serviceID)
 	lines := strings.Split(raw, "\n")
 	prepared := make([]string, 0, len(lines)+32)
 	for _, line := range lines {
@@ -359,23 +375,12 @@ func Render(kind, serviceID, host string, values map[string]string) (*Rendered, 
 		if strings.TrimSpace(line) == "exclude_from_hc: true" {
 			continue
 		}
-		if kind == KindSupabase {
-			line = strings.ReplaceAll(line, "realtime-dev.supabase-realtime", SupabaseRealtimeContainerName(serviceID))
-			line = strings.ReplaceAll(line, "./volumes/snippets:/app/snippets", "supabase-studio-snippets:/app/snippets")
-			line = strings.ReplaceAll(line, "./volumes/functions:/app/edge-functions", AssetRootToken+"/functions:/app/edge-functions")
-			line = strings.ReplaceAll(line, "./volumes/functions:/home/deno/functions", AssetRootToken+"/functions:/home/deno/functions")
-			line = strings.ReplaceAll(line, "./volumes/storage:/var/lib/storage", "supabase-storage:/var/lib/storage")
+		if def.RewriteLine != nil {
+			line = def.RewriteLine(line, serviceID)
 		}
 		prepared = append(prepared, line)
-		switch {
-		case kind == KindAppwrite && line == "  appwrite:":
-			prepared = appendExposedService(prepared, ContainerName(serviceID, "api"))
-		case kind == KindAppwrite && line == "  appwrite-realtime:":
-			prepared = appendExposedService(prepared, ContainerName(serviceID, "realtime"))
-		case kind == KindAppwrite && line == "  appwrite-console:":
-			prepared = appendExposedService(prepared, ContainerName(serviceID, "console"))
-		case kind == KindSupabase && line == "  supabase-envoy:":
-			prepared = appendExposedService(prepared, ContainerName(serviceID, "envoy"))
+		if containerName, isExposed := exposed[line]; isExposed {
+			prepared = appendExposedService(prepared, containerName)
 		}
 	}
 

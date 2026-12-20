@@ -221,7 +221,8 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		kind = services.KindCompose
 	}
 	if kind != services.KindCompose && !services.IsManaged(kind) {
-		writeError(w, http.StatusBadRequest, "service kind must be compose, appwrite or supabase")
+		writeError(w, http.StatusBadRequest, "service kind must be one of: "+
+			strings.Join(append([]string{services.KindCompose}, services.Kinds()...), ", "))
 		return
 	}
 	if kind == services.KindCompose && strings.TrimSpace(req.Compose) == "" {
@@ -621,6 +622,17 @@ func (s *Server) serviceCredentials(w http.ResponseWriter, r *http.Request) {
 			"SUPABASE_ANON_KEY=" + secrets.Credentials.AnonKey + "\n" +
 			"SUPABASE_SERVICE_ROLE_KEY=" + secrets.Credentials.ServiceRoleKey
 		resp.Note = "Studio and the API gateway share this URL. Studio asks for the HTTP basic auth username and password above; use the anon key in client apps and keep the service role key on the server."
+	default:
+		// Registry-driven kinds (Directus, PocketBase, future additions):
+		// dashboard at the endpoint, generated login credentials, and the
+		// kind's note from its Definition.
+		resp.DashboardURL = base
+		resp.Username = secrets.Credentials.Username
+		resp.Password = secrets.Credentials.Password
+		resp.PostgresPassword = secrets.Credentials.PostgresPassword
+		if def, ok := services.DefinitionFor(service.Kind); ok {
+			resp.Note = def.Note
+		}
 	}
 	s.audit(r.Context(), r, "service.credentials_reveal", "service", service.ID, nil)
 	writeJSON(w, http.StatusOK, resp)
@@ -688,14 +700,10 @@ func (s *Server) serviceDeployLog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) serviceDefaultContainer(service *db.Service) string {
-	switch service.Kind {
-	case services.KindAppwrite:
-		return services.ContainerName(service.ID, "api")
-	case services.KindSupabase:
-		return services.ContainerName(service.ID, "envoy")
-	default:
-		return ""
+	if def, ok := services.DefinitionFor(service.Kind); ok && def.DefaultRole != "" {
+		return services.ContainerName(service.ID, def.DefaultRole)
 	}
+	return ""
 }
 
 func (s *Server) serviceResolveContainer(ctx context.Context, service *db.Service, requested string) (*docker.Client, string, error) {

@@ -58,7 +58,7 @@ func newManagedServiceTestServer(t *testing.T) (*Server, http.Handler, string) {
 }
 
 func TestCreateManagedServiceGeneratesStackAndCredentials(t *testing.T) {
-	for _, kind := range []string{services.KindAppwrite, services.KindSupabase} {
+	for _, kind := range []string{services.KindAppwrite, services.KindSupabase, services.KindDirectus, services.KindPocketBase} {
 		t.Run(kind, func(t *testing.T) {
 			server, router, envID := newManagedServiceTestServer(t)
 			body := `{"environmentId":"` + envID + `","kind":"` + kind +
@@ -97,6 +97,12 @@ func TestCreateManagedServiceGeneratesStackAndCredentials(t *testing.T) {
 			}
 			if kind == services.KindAppwrite && !strings.Contains(stored.Compose, "container_name: meghify-svc-"+payload.ID+"-api") {
 				t.Error("appwrite compose missing api container_name")
+			}
+			if kind == services.KindDirectus && !strings.Contains(stored.Compose, "container_name: meghify-svc-"+payload.ID+"-directus") {
+				t.Error("directus compose missing directus container_name")
+			}
+			if kind == services.KindPocketBase && !strings.Contains(stored.Compose, "container_name: meghify-svc-"+payload.ID+"-pocketbase") {
+				t.Error("pocketbase compose missing pocketbase container_name")
 			}
 			if !strings.Contains(stored.Compose, services.AssetRootToken) && kind == services.KindSupabase {
 				t.Error("expected asset root token in stored compose")

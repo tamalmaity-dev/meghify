@@ -163,6 +163,133 @@ func TestExposedRoutes(t *testing.T) {
 	}
 }
 
+func TestGenerateSecretsAndRenderDirectus(t *testing.T) {
+	secrets, err := GenerateSecrets(KindDirectus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"SERVICE_USER_ADMIN", "SERVICE_USER_POSTGRESQL",
+		"SERVICE_PASSWORD_ADMIN", "SERVICE_PASSWORD_POSTGRESQL",
+		"SERVICE_HEX_128_KEY", "SERVICE_HEX_128_SECRET",
+	} {
+		if secrets.Values[name] == "" {
+			t.Fatalf("missing generated %s", name)
+		}
+	}
+	if secrets.Credentials.Username != "admin@meghify.local" || secrets.Credentials.Password == "" ||
+		secrets.Credentials.PostgresPassword == "" {
+		t.Fatalf("directus credentials = %+v", secrets.Credentials)
+	}
+	rendered, err := Render(KindDirectus, "11111111-2222-3333-4444-555555555555", "cms.example.com", secrets.Values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := rendered.Compose
+	for _, want := range []string{
+		"  directus:",
+		"    container_name: meghify-svc-11111111-2222-3333-4444-555555555555-directus",
+		"      - PUBLIC_URL=https://cms.example.com",
+		"      - ADMIN_EMAIL=admin@meghify.local",
+		"      - ADMIN_PASSWORD=" + secrets.Values["SERVICE_PASSWORD_ADMIN"],
+		"      - SECRET=" + secrets.Values["SERVICE_HEX_128_SECRET"],
+		"      - DB_HOST=postgresql",
+		"      - directus-uploads:/directus/uploads",
+		"  postgresql:",
+		"      - POSTGRES_PASSWORD=" + secrets.Values["SERVICE_PASSWORD_POSTGRESQL"],
+		"  redis:",
+		"    name: meghify-svc-11111111-2222-3333-4444-555555555555_directus-postgresql-data",
+		"networks:",
+		"  meghify:",
+	} {
+		if !strings.Contains(compose, want) {
+			t.Errorf("directus compose missing %q", want)
+		}
+	}
+	if strings.Contains(compose, "SERVICE_URL_DIRECTUS_8055") {
+		t.Error("Coolify routing directive leaked into directus compose")
+	}
+	assertNoBareMagic(t, compose)
+	assertNoSingleDollar(t, compose)
+
+	routes := ExposedRoutes(KindDirectus, "svc1")
+	if len(routes) != 1 || routes[0].ContainerName != "meghify-svc-svc1-directus" || routes[0].Port != 8055 {
+		t.Fatalf("directus routes = %+v", routes)
+	}
+}
+
+func TestGenerateSecretsAndRenderPocketBase(t *testing.T) {
+	secrets, err := GenerateSecrets(KindPocketBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if secrets.Values["SERVICE_PASSWORD_ADMIN"] == "" {
+		t.Fatal("missing generated admin password")
+	}
+	if secrets.Credentials.Username != "admin@meghify.local" || secrets.Credentials.Password == "" {
+		t.Fatalf("pocketbase credentials = %+v", secrets.Credentials)
+	}
+	rendered, err := Render(KindPocketBase, "11111111-2222-3333-4444-555555555555", "pb.example.com", secrets.Values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compose := rendered.Compose
+	for _, want := range []string{
+		"  pocketbase:",
+		"    container_name: meghify-svc-11111111-2222-3333-4444-555555555555-pocketbase",
+		"      - pocketbase-data:/app/pb_data",
+		"      - pocketbase-hooks:/app/pb_hooks",
+		"  pocketbase-data:",
+		"    name: meghify-svc-11111111-2222-3333-4444-555555555555_pocketbase-data",
+	} {
+		if !strings.Contains(compose, want) {
+			t.Errorf("pocketbase compose missing %q", want)
+		}
+	}
+	assertNoBareMagic(t, compose)
+	assertNoSingleDollar(t, compose)
+
+	routes := ExposedRoutes(KindPocketBase, "svc1")
+	if len(routes) != 1 || routes[0].ContainerName != "meghify-svc-svc1-pocketbase" || routes[0].Port != 8080 {
+		t.Fatalf("pocketbase routes = %+v", routes)
+	}
+}
+
+// Every registered kind must be renderable end to end: the registry is the
+// single source the API/UI read, so a half-wired definition fails here.
+func TestCatalogEveryKindRenders(t *testing.T) {
+	for _, kind := range Kinds() {
+		def, ok := DefinitionFor(kind)
+		if !ok {
+			t.Fatalf("kind %q listed but not registered", kind)
+		}
+		if def.Label == "" || def.ImageHint == "" || def.TemplateFile == "" || len(def.Routes) == 0 || def.DefaultRole == "" {
+			t.Fatalf("kind %q definition incomplete: %+v", kind, def)
+		}
+		if !IsManaged(kind) || Label(kind) != def.Label {
+			t.Fatalf("kind %q helpers disagree with registry", kind)
+		}
+		secrets, err := GenerateSecrets(kind)
+		if err != nil {
+			t.Fatalf("%s GenerateSecrets: %v", kind, err)
+		}
+		rendered, err := Render(kind, "22222222-3333-4444-5555-666666666666", "demo.example.com", secrets.Values)
+		if err != nil {
+			t.Fatalf("%s Render: %v", kind, err)
+		}
+		compose := rendered.Compose
+		if !strings.Contains(compose, "container_name: meghify-svc-22222222-3333-4444-5555-666666666666-"+def.DefaultRole) &&
+			kind != KindSupabase {
+			t.Errorf("%s compose missing default container_name", kind)
+		}
+		assertNoBareMagic(t, compose)
+		assertNoSingleDollar(t, compose)
+	}
+	if IsManaged(KindCompose) || IsManaged("nope") {
+		t.Fatal("compose/unknown kinds must not read as managed")
+	}
+}
+
 func assertNoBareMagic(t *testing.T, compose string) {
 	t.Helper()
 	for _, marker := range []string{"$SERVICE_", "${SERVICE_", "${COOLIFY_RESOURCE_UUID", "${COMPOSE_PROJECT_NAME"} {
