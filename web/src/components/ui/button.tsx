@@ -10,8 +10,9 @@ import { cn } from "@/lib/utils";
  */
 const buttonVariants = cva(
   cn(
-    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-[13px] font-medium cursor-pointer",
+    "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg text-[13px] font-medium cursor-pointer select-none",
     "transition-[transform,box-shadow,background-color,border-color,color,filter] duration-120 ease-out",
+    "outline-none focus-visible:ring-2 focus-visible:ring-brand/35 focus-visible:ring-offset-1 focus-visible:ring-offset-base",
     "disabled:pointer-events-none disabled:opacity-45",
     "active:translate-y-px",
   ),
@@ -26,6 +27,10 @@ const buttonVariants = cva(
           "bg-base text-ink border border-line/90 shadow-xs",
           "hover:bg-recessed hover:border-line",
         ),
+        outline: cn(
+          "bg-transparent text-ink border border-line/85",
+          "hover:bg-subtle/60 hover:border-line",
+        ),
         danger: cn(
           "bg-danger/10 text-danger border border-danger/25",
           "hover:bg-danger/18 hover:border-danger/40",
@@ -33,6 +38,10 @@ const buttonVariants = cva(
         ghost: cn(
           "bg-transparent text-muted border border-transparent",
           "hover:bg-subtle/70 hover:text-ink",
+        ),
+        link: cn(
+          "bg-transparent text-brand border border-transparent p-0 h-auto shadow-none",
+          "hover:underline underline-offset-4",
         ),
       },
       size: {

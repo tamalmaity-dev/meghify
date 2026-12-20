@@ -44,17 +44,30 @@ export function StatusBadge({
   );
 }
 
+export type BadgeVariant = "default" | "ok" | "warn" | "danger" | "brand";
+
+const badgeVariants: Record<BadgeVariant, string> = {
+  default: "border-line/60 bg-subtle/70 text-muted",
+  ok: "border-ok/25 bg-ok/12 text-ok",
+  warn: "border-warn/25 bg-warn/12 text-warn",
+  danger: "border-danger/25 bg-danger/12 text-danger",
+  brand: "border-brand/25 bg-brand/12 text-brand",
+};
+
 export function Badge({
   children,
+  variant = "default",
   className,
 }: {
   children: React.ReactNode;
+  variant?: BadgeVariant;
   className?: string;
 }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center rounded-full border border-line/60 bg-subtle/70 px-2 py-0.5 text-[11px] font-medium text-muted",
+        "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap transition-colors",
+        badgeVariants[variant],
         className,
       )}
     >
