@@ -7,7 +7,6 @@ import {
   clearCompletedMarker,
   clearUpdateSession,
   resetUpdateStatus,
-  setCompletedMarker,
   UPDATE_STEPS,
   useUpdateState,
 } from "@/lib/update";
@@ -38,14 +37,15 @@ export function UpdateProgressBanner() {
     }
   });
 
-  // Completion transition (once per target version): persist the marker so
-  // the success state survives a manual refresh, drop the session, then
+  // Completion transition (once per target version): drop the session, then
   // reload into the new interface automatically — once per version per tab
-  // (sessionStorage guard), so a stale snapshot can never loop reloads.
+  // (sessionStorage guard, checked in useUpdateState so the banner is
+  // suppressed after that reload instead of re-deriving forever). No
+  // cleanup on the timer: the completion state flips to suppressed after
+  // the flag is set, which must not cancel the pending reload.
   useEffect(() => {
     if (!completedTo || settledFor.current === completedTo) return;
     settledFor.current = completedTo;
-    setCompletedMarker(completedTo);
     clearUpdateSession();
     const key = `meghify.update-autorefresh.${completedTo}`;
     try {
@@ -54,8 +54,7 @@ export function UpdateProgressBanner() {
     } catch {
       return;
     }
-    const timer = window.setTimeout(() => window.location.reload(), 1500);
-    return () => window.clearTimeout(timer);
+    window.setTimeout(() => window.location.reload(), 1500);
   }, [completedTo]);
 
   // Failure transition (once per failure snapshot): notify, drop session.

@@ -270,12 +270,26 @@ export function useUpdateState(): UpdateState {
   });
   const polledVersion = versionQuery.data?.version ?? null;
 
-  const completedTo =
+  const completedRaw =
     candidateTo && polledVersion && normVersion(polledVersion) === normVersion(candidateTo)
       ? candidateTo
       : marker && (!polledVersion || normVersion(polledVersion) === normVersion(marker))
         ? marker
         : null;
+  // Once this tab already auto-reloaded into the new version, the completion
+  // banner must not re-derive from the surviving completion marker — that
+  // pinned it forever (Refresh only cleared the marker, the effect re-set
+  // it from the still-matching version poll on reload).
+  let completedTo = completedRaw;
+  if (completedRaw) {
+    try {
+      if (window.sessionStorage.getItem(`meghify.update-autorefresh.${completedRaw}`)) {
+        completedTo = null;
+      }
+    } catch {
+      // ignore
+    }
+  }
 
   const failed = progress?.status === "failed" ? progress : null;
   const updatingTo = completedTo || failed ? null : candidateTo;

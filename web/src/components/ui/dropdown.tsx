@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -34,8 +35,9 @@ export interface DropdownProps<T extends string = string> {
 
 /**
  * The panel's reusable custom dropdown: compact trigger with optional status
- * dots, live search filter, and checkmarked option list. Closes on outside
- * click and Escape.
+ * dots, live search filter, and checkmarked option list. The menu renders
+ * in a portal with trigger-anchored fixed positioning, so cards/modals with
+ * overflow clipping can never cut it off. Closes on outside click and Escape.
  */
 export function Dropdown<T extends string = string>({
   value,
@@ -55,26 +57,57 @@ export function Dropdown<T extends string = string>({
 }: DropdownProps<T>) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number; width: number } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const updatePosition = useCallback(() => {
+    const trigger = buttonRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const width = Math.min(Math.max(rect.width, 208), window.innerWidth - 16);
+    const estimatedHeight = 320;
+    const rawLeft = align === "right" ? rect.right - width : rect.left;
+    const left = Math.min(Math.max(rawLeft, 8), Math.max(8, window.innerWidth - width - 8));
+    const top =
+      rect.bottom + 6 + estimatedHeight > window.innerHeight
+        ? Math.max(8, rect.top - 6 - estimatedHeight)
+        : rect.bottom + 6;
+    setMenuPos({ top, left, width });
+  }, [align]);
+
+  useLayoutEffect(() => {
+    if (open) updatePosition();
+  }, [open, updatePosition]);
 
   useEffect(() => {
     if (!open) {
       setQuery("");
+      setMenuPos(null);
       return;
     }
     const onPointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+      const target = event.target as Node;
+      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) {
+        setOpen(false);
+      }
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") setOpen(false);
     };
+    const onViewportChange = () => updatePosition();
     document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onViewportChange);
+    window.addEventListener("scroll", onViewportChange, true);
     return () => {
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onViewportChange);
+      window.removeEventListener("scroll", onViewportChange, true);
     };
-  }, [open]);
+  }, [open, updatePosition]);
 
   const active = options.find((option) => option.value === value);
   const filtered = useMemo(() => {
@@ -92,6 +125,7 @@ export function Dropdown<T extends string = string>({
   return (
     <div ref={rootRef} className={cn("relative inline-block", className)}>
       <button
+        ref={buttonRef}
         type="button"
         id={id}
         disabled={disabled}
@@ -125,19 +159,16 @@ export function Dropdown<T extends string = string>({
           )}
         />
       </button>
-      {open && (
-        <div
-          role="listbox"
-          aria-label={ariaLabel}
-          className={cn(
-            // Width follows content (at least the trigger's), capped to the
-            // viewport — a fixed min-width made small triggers (line-count
-            // pickers, icon-adjacent selects) overflow their containers.
-            "absolute z-40 mt-1.5 w-auto min-w-full max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-line/80",
-            "bg-base shadow-[var(--shadow-dropdown)]",
-            align === "right" ? "right-0" : "left-0",
-          )}
-        >
+      {open &&
+        menuPos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="listbox"
+            aria-label={ariaLabel}
+            style={{ top: menuPos.top, left: menuPos.left, width: menuPos.width }}
+            className="fixed z-50 overflow-hidden rounded-xl border border-line/80 bg-base shadow-[var(--shadow-dropdown)]"
+          >
           {searchable && (
             <div className="border-b border-line/50 p-1.5">
               <div className="relative">
@@ -198,8 +229,9 @@ export function Dropdown<T extends string = string>({
               })
             )}
           </div>
-        </div>
-      )}
+          </div>,
+          document.body,
+        )}
     </div>
   );
 }
