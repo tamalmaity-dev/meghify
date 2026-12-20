@@ -284,6 +284,21 @@ func TestCatalogEveryKindRenders(t *testing.T) {
 		}
 		assertNoBareMagic(t, compose)
 		assertNoSingleDollar(t, compose)
+
+		// A freshly created stack is fully configured by the panel: the
+		// configuration panel must not ask the operator for optional
+		// template settings (SMTP, Docker Hub, extra Redis auth, …).
+		generated := map[string]bool{}
+		for _, v := range secrets.Values {
+			if v != "" {
+				generated[v] = true
+			}
+		}
+		for _, field := range ConfigurationFields(compose, def, generated, secrets.Values) {
+			if field.Status == "required" {
+				t.Errorf("%s: field %s unexpectedly required at create time", kind, field.Key)
+			}
+		}
 	}
 	if IsManaged(KindCompose) || IsManaged("nope") {
 		t.Fatal("compose/unknown kinds must not read as managed")

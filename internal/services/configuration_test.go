@@ -71,6 +71,12 @@ services:
       - ADMIN_EMAIL=
       - _APP_DB_PASS=generated-pass
       - _APP_OPENSSL_KEY_V1=generated-key
+      - _APP_REDIS_USER=
+      - _APP_REDIS_PASS=
+      - _APP_SMTP_PASSWORD=
+      - _APP_DOCKER_HUB_PASSWORD=
+      - _APP_CONSOLE_WHITELIST_EMAILS=
+      - _APP_USAGE_PASS=generated-pass
   worker:
     image: example/worker:1
     environment:
@@ -116,5 +122,24 @@ services:
 	}
 	if !strings.Contains(key.Label, "OpenSSL") {
 		t.Fatalf("openssl label = %q", key.Label)
+	}
+
+	// Optional integrations stay out of the panel entirely: empty optional
+	// credentials are Environment-section material, not "needs setup", and
+	// the generic usage password duplicates the Database password row.
+	for _, excluded := range []string{
+		"_APP_REDIS_USER", "_APP_REDIS_PASS", "_APP_SMTP_PASSWORD",
+		"_APP_DOCKER_HUB_PASSWORD", "_APP_CONSOLE_WHITELIST_EMAILS", "_APP_USAGE_PASS",
+	} {
+		for _, f := range fields {
+			if f.Key == excluded {
+				t.Fatalf("optional key %s leaked into configuration fields", excluded)
+			}
+		}
+	}
+	for _, f := range fields {
+		if f.Status == "required" && f.Key != "DB_PASSWORD" && f.Key != "ADMIN_EMAIL" {
+			t.Fatalf("non-essential field %s marked required", f.Key)
+		}
 	}
 }

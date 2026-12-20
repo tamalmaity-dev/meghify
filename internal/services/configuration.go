@@ -132,9 +132,14 @@ var credentialPatterns = []credentialPattern{
 		return "Database — User"
 	}},
 	{regexp.MustCompile(`SECRET|JWT|TOKEN|PRIVATE_KEY|(^|_)KEY(_|$)`), "Application secrets", true, func(key string) string { return humanizeKey(key) }},
-	{regexp.MustCompile(`_PASSWORD$|_PASS$`), "Database", true, func(key string) string { return humanizeKey(key) }},
-	{regexp.MustCompile(`_USER$`), "Database", false, func(key string) string { return humanizeKey(key) }},
 }
+
+// essentialEmptyRe matches credential keys that must be filled before the
+// service can run: the admin account and the primary database credentials.
+// Every other empty env var is an optional integration setting (SMTP,
+// Docker Hub, extra Redis auth, …) and belongs to the Environment variables
+// section, not the configuration panel.
+var essentialEmptyRe = regexp.MustCompile(`^(ADMIN_EMAIL|ADMIN_PASSWORD|(POSTGRES|POSTGRESQL|MYSQL|MARIADB|CLICKHOUSE|DB)_(USER|PASSWORD|ROOT_PASSWORD)|CLICKHOUSE_PASSWORD|_APP_DB_(USER|PASS|ROOT_PASS))$`)
 
 var excludedKeyPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(_HOST|_HOSTNAME|_HOSTNAMES|_PORT)$`),
@@ -171,9 +176,11 @@ func humanizeKey(key string) string {
 // ConfigurationFields derives the structured configuration panel entries for
 // one rendered compose definition. generated maps sealed secret values to
 // true, schemaValues carries the sealed Definition.ConfigFields values so
-// env vars fed by a schema field link back to its key. Entries that are
-// neither credentials, schema-linked, nor empty email fields are
-// plumbing/settings and belong to the Environment variables section.
+// env vars fed by a schema field link back to its key. Only essential
+// fields appear: configured credentials/secrets, schema-linked fields, and
+// empty admin/primary-database credentials ("required"). Optional empty
+// settings, plumbing keys and generic tunables belong to the Environment
+// variables section and are excluded here.
 func ConfigurationFields(compose string, def *Definition, generated map[string]bool, schemaValues map[string]string) []ConfigurationField {
 	valueToSchemaKey := map[string]string{}
 	if def != nil {
@@ -206,10 +213,14 @@ func ConfigurationFields(compose string, def *Definition, generated map[string]b
 				break
 			}
 		}
-		isEmptyEmail := entry.Value == "" && strings.Contains(key, "EMAIL")
 		configKey := valueToSchemaKey[entry.Value]
-		if pattern == nil && configKey == "" && !isEmptyEmail {
-			continue
+		essentialEmpty := entry.Value == "" && essentialEmptyRe.MatchString(key)
+		if configKey == "" {
+			// Configured credentials/secrets always show; empty ones only
+			// when essential (admin account, primary database).
+			if pattern == nil || (entry.Value == "" && !essentialEmpty) {
+				continue
+			}
 		}
 
 		field := ConfigurationField{
@@ -223,9 +234,6 @@ func ConfigurationFields(compose string, def *Definition, generated map[string]b
 			field.Category = pattern.category
 			field.Label = pattern.label(key)
 			field.Secret = pattern.secret || isSecretKey(key)
-		case isEmptyEmail && strings.Contains(key, "ADMIN"):
-			field.Category = "Admin account"
-			field.Label = "Admin email"
 		default:
 			field.Category = "Configuration"
 			field.Label = humanizeKey(key)
