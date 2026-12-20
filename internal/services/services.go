@@ -82,6 +82,28 @@ type RouteSpec struct {
 	Port       int
 }
 
+// ConfigField describes one operator-configurable field for a managed service
+// kind. The catalog API exposes these definitions so the frontend renders the
+// create/configure modal dynamically without per-service hardcoded forms.
+type ConfigField struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Type        string `json:"type"` // "text" | "email" | "password"
+	Placeholder string `json:"placeholder,omitempty"`
+	Hint        string `json:"hint,omitempty"`
+	Default     string `json:"default,omitempty"`
+	Required    bool   `json:"required,omitempty"`
+}
+
+// CatalogEntry is the API representation of one registered managed service.
+type CatalogEntry struct {
+	Kind         string        `json:"kind"`
+	Label        string        `json:"label"`
+	ImageHint    string        `json:"imageHint"`
+	Description  string        `json:"description"`
+	ConfigFields []ConfigField `json:"configFields,omitempty"`
+}
+
 // Definition is one managed service kind: everything the shared render,
 // credential and routing machinery needs to know about it. Templates declare
 // their exposed services by compose service name; the renderer attaches the
@@ -93,6 +115,9 @@ type Definition struct {
 	Description string
 	// Note is shown in the credentials payload for the kind.
 	Note string
+	// ConfigFields declares optional/required inputs rendered dynamically in
+	// the UI when creating this managed service (e.g. admin email).
+	ConfigFields []ConfigField
 	// TemplateFile is the embedded compose template (templates/<file>).
 	TemplateFile string
 	// Routes are the Traefik-published endpoints, in publish order.
@@ -199,6 +224,59 @@ func Kinds() []string {
 		out = append(out, def.Kind)
 	}
 	return out
+}
+
+// Catalog returns metadata and dynamic config fields for every registered
+// managed service kind, sorted deterministically by kind.
+func Catalog() []CatalogEntry {
+	out := make([]CatalogEntry, 0, len(catalog))
+	for _, def := range catalog {
+		var fields []ConfigField
+		if len(def.ConfigFields) > 0 {
+			fields = append([]ConfigField(nil), def.ConfigFields...)
+		}
+		out = append(out, CatalogEntry{
+			Kind:         def.Kind,
+			Label:        def.Label,
+			ImageHint:    def.ImageHint,
+			Description:  def.Description,
+			ConfigFields: fields,
+		})
+	}
+	return out
+}
+
+// ApplyConfig validates and merges user-supplied config values onto generated
+// secrets before rendering and sealing. Unknown keys are ignored; blank
+// optional fields leave the auto-generated values intact.
+func ApplyConfig(kind string, secrets *Secrets, config map[string]string) error {
+	def, ok := DefinitionFor(kind)
+	if !ok || secrets == nil {
+		return nil
+	}
+	if secrets.Values == nil {
+		secrets.Values = map[string]string{}
+	}
+	for _, field := range def.ConfigFields {
+		val := strings.TrimSpace(config[field.Key])
+		if val == "" {
+			val = strings.TrimSpace(field.Default)
+		}
+		if val == "" {
+			if field.Required && strings.TrimSpace(secrets.Values[field.Key]) == "" {
+				return fmt.Errorf("%s is required", field.Label)
+			}
+			continue
+		}
+		if field.Type == "email" && (!strings.Contains(val, "@") || !strings.Contains(val, ".")) {
+			return fmt.Errorf("%s must be a valid email address", field.Label)
+		}
+		secrets.Values[field.Key] = val
+	}
+	if def.Credentials != nil {
+		secrets.Credentials = def.Credentials(secrets.Values)
+	}
+	return nil
 }
 
 func randomAlnum(n int) (string, error) {

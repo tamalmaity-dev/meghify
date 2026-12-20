@@ -363,6 +363,7 @@ func (s *Server) Router() http.Handler {
 			// Members can see the service list and runtime logs; mutating
 			// managed infrastructure and reading secrets stay admin-only.
 			r.Get("/", s.listServices)
+			r.Get("/catalog", s.listServiceCatalog)
 			r.Get("/{id}", s.getService)
 			r.Get("/{id}/logs", s.serviceLogs)
 			r.Get("/{id}/metrics", s.serviceMetrics)

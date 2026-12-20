@@ -17,7 +17,7 @@ services:
       - PUBLIC_URL=${SERVICE_URL_DIRECTUS}
       - KEY=$SERVICE_HEX_128_KEY
       - SECRET=$SERVICE_HEX_128_SECRET
-      - ADMIN_EMAIL=${SERVICE_USER_ADMIN}@meghify.local
+      - ADMIN_EMAIL=$SERVICE_ADMIN_EMAIL
       - ADMIN_PASSWORD=$SERVICE_PASSWORD_ADMIN
       - DB_CLIENT=postgres
       - DB_HOST=postgresql
@@ -28,8 +28,8 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - WEBSOCKETS_ENABLED=true
-      - WEBSOCKETS_REST_AUTH=static
-      - WEBSOCKETS_GRAPHQL_AUTH=static
+      - WEBSOCKETS_REST_AUTH=handshake
+      - WEBSOCKETS_GRAPHQL_AUTH=handshake
       - IP_TRUST_PROXY=${IP_TRUST_PROXY:-true}
       - CORS_ENABLED=${CORS_ENABLED:-true}
       - CORS_ORIGIN=${CORS_ORIGIN}
