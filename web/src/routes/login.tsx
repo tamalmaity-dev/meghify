@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { api, ApiError } from "@/lib/api";
 import { copyToClipboard } from "@/lib/utils";
 import { BrandMark, ThemeToggle } from "@/components/app-shell";
-import { DatabaseSetupPage } from "@/components/database-setup";
+import { DatabaseSetupPage } from "@/components/resources/databases/setup";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";

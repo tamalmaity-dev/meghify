@@ -29,16 +29,16 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { api, ApiError } from "@/lib/api";
 import { PageHeader } from "@/components/app-shell";
-import { DatabaseStartupLogsModal } from "@/components/database-startup-logs";
-import { ContainerMetrics } from "@/components/container-metrics";
-import { ContainerFiles } from "@/components/container-files";
+import { DatabaseStartupLogsModal } from "@/components/resources/databases/startup-logs";
+import { ContainerMetrics } from "@/components/resources/shared/container-metrics";
+import { ContainerFiles } from "@/components/resources/shared/container-files";
 import {
   DatabaseDeploymentLogs,
   DatabasePersistentStorage,
-} from "@/components/database-panels";
-import { RuntimeLogs } from "@/components/runtime-logs";
+} from "@/components/resources/databases/panels";
+import { RuntimeLogs } from "@/components/resources/shared/runtime-logs";
 import { XTerminal } from "@/components/terminal";
-import { ResourceLimitsEditor } from "@/components/resource-limits";
+import { ResourceLimitsEditor } from "@/components/resources/shared/resource-limits";
 import { DATABASE_CARDS } from "@/routes/projects.$projectId";
 import { useSession } from "@/lib/session";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";

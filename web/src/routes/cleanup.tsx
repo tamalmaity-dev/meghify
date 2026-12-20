@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { api, formatBytes } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { PageHeader } from "@/components/app-shell";
-import { DockerCleanupPanel } from "@/components/docker-cleanup";
+import { DockerCleanupPanel } from "@/components/resources/docker/cleanup-panel";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
