@@ -26,6 +26,7 @@ import { PageHeader } from "@/components/app-shell";
 import { RuntimeLogs } from "@/components/resources/shared/runtime-logs";
 import { XTerminal } from "@/components/terminal";
 import {
+  applyServiceSettings,
   parseComposeEnv,
   parseComposeVolumes,
 } from "@/components/resources/services/compose";
@@ -120,6 +121,18 @@ export function ServiceDetailPage() {
   const invalidate = async () => {
     await queryClient.invalidateQueries({ queryKey: ["service", serviceId] });
     await queryClient.invalidateQueries({ queryKey: ["services"] });
+  };
+
+  /** Persists one compose service's image/restart edits into the definition. */
+  const saveComposeServiceSettings = async (
+    serviceName: string,
+    settings: { image: string; restart: string },
+  ): Promise<boolean> => {
+    const next = applyServiceSettings(composeQuery.data?.compose ?? "", serviceName, settings);
+    if (next === (composeQuery.data?.compose ?? "")) return true;
+    const ok = await saveComposeText(next);
+    if (ok) toast.success(`${serviceName} saved — redeploy to apply`);
+    return ok;
   };
 
   /** Persists an edited compose definition; the stack picks it up on next deploy. */
@@ -476,9 +489,21 @@ export function ServiceDetailPage() {
               service={service}
               label={label}
               composeProject={composeProject}
+              compose={composeText}
+              isAdmin={isAdmin}
               runningContainers={runningContainers}
               stoppedContainers={stoppedContainers}
               onOpenMetrics={() => setSection("metrics")}
+              onOpenLogs={(name) => {
+                setLogContainer(name);
+                setSection("runtimeLogs");
+              }}
+              onOpenTerminal={(name) => {
+                setTerminalContainer(name);
+                setSection("terminal");
+              }}
+              onOpenDomains={() => setSection("domains")}
+              onSaveComposeService={saveComposeServiceSettings}
             />
           )}
 

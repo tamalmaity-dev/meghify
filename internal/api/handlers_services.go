@@ -41,11 +41,14 @@ type servicePayload struct {
 	APIURL           string    `json:"apiUrl,omitempty"`
 	// PendingRedeploy is true when the saved compose differs from the
 	// definition the last successful deploy applied.
-	PendingRedeploy       bool                   `json:"pendingRedeploy,omitempty"`
-	SuggestedEndpointHost string                 `json:"suggestedEndpointHost,omitempty"`
-	Containers            []serviceContainerRow  `json:"containers,omitempty"`
-	ConfigFields          []services.ConfigField `json:"configFields,omitempty"`
-	ConfigValues          map[string]string      `json:"configValues,omitempty"`
+	PendingRedeploy       bool                  `json:"pendingRedeploy,omitempty"`
+	SuggestedEndpointHost string                `json:"suggestedEndpointHost,omitempty"`
+	Containers            []serviceContainerRow `json:"containers,omitempty"`
+	// ExposedServices lists compose service names published through the
+	// proxy (defaults to the kind's routed services for managed kinds).
+	ExposedServices []string               `json:"exposedServices,omitempty"`
+	ConfigFields    []services.ConfigField `json:"configFields,omitempty"`
+	ConfigValues    map[string]string      `json:"configValues,omitempty"`
 }
 
 func (s *Server) servicePayload(ctx context.Context, service *db.Service, withContainers bool) servicePayload {
@@ -81,6 +84,15 @@ func (s *Server) servicePayload(ctx context.Context, service *db.Service, withCo
 	}
 	if withContainers {
 		payload.Containers = s.serviceContainerRows(ctx, service)
+	}
+	if def, ok := services.DefinitionFor(service.Kind); ok {
+		seen := map[string]bool{}
+		for _, route := range def.Routes {
+			if !seen[route.Service] {
+				seen[route.Service] = true
+				payload.ExposedServices = append(payload.ExposedServices, route.Service)
+			}
+		}
 	}
 	if def, ok := services.DefinitionFor(service.Kind); ok && len(def.ConfigFields) > 0 {
 		payload.ConfigFields = append([]services.ConfigField(nil), def.ConfigFields...)

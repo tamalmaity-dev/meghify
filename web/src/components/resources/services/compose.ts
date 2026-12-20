@@ -323,3 +323,175 @@ export function parseComposeVolumes(compose: string): ParsedVolumeMount[] {
   }
   return mounts;
 }
+
+/** One compose service definition parsed from a stack definition. */
+export interface ComposeServiceDef {
+  name: string;
+  image: string;
+  restart: string;
+}
+
+const SERVICE_BRANDS: Record<string, string> = {
+  appwrite: "Appwrite",
+  supabase: "Supabase",
+  directus: "Directus",
+  pocketbase: "PocketBase",
+  postgresql: "PostgreSQL",
+  postgres: "Postgres",
+  clickhouse: "ClickHouse",
+  mariadb: "MariaDB",
+  mysql: "MySQL",
+  redis: "Redis",
+  minio: "MinIO",
+  envoy: "Envoy",
+  kong: "Kong",
+  realtime: "Realtime",
+  db: "DB",
+  api: "API",
+};
+
+/** "appwrite-console" -> "Appwrite Console", "supabase-db" -> "Supabase DB". */
+export function humanizeServiceName(name: string): string {
+  return name
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => {
+      const brand = SERVICE_BRANDS[part.toLowerCase()];
+      if (brand) return brand;
+      return part.charAt(0).toUpperCase() + part.slice(1);
+    })
+    .join(" ");
+}
+
+/**
+ * Parses each compose service's image and restart policy. Values come from
+ * the first `image:`/`restart:` key at service level; template defaults
+ * (restart unset = Docker default "no") read as empty.
+ */
+export function parseComposeServices(compose: string): ComposeServiceDef[] {
+  const services: ComposeServiceDef[] = [];
+  const lines = compose.split(/\r?\n/);
+  let inServices = false;
+  let serviceIndent = -1;
+  let current: ComposeServiceDef | null = null;
+
+  for (const raw of lines) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = indentOf(raw);
+    if (indent === 0) {
+      inServices = trimmed === "services:";
+      serviceIndent = -1;
+      current = null;
+      continue;
+    }
+    if (!inServices) continue;
+    if (serviceIndent === -1) {
+      serviceIndent = indent;
+    }
+    if (indent === serviceIndent && trimmed.endsWith(":")) {
+      current = { name: trimmed.slice(0, -1).replace(/^["']|["']$/g, ""), image: "", restart: "" };
+      services.push(current);
+      continue;
+    }
+    if (!current || indent <= serviceIndent) continue;
+    if (indent !== serviceIndent + 2) continue;
+    if (trimmed.startsWith("image:") && current.image === "") {
+      current.image = trimmed.slice("image:".length).trim().replace(/^["']|["']$/g, "");
+    } else if (trimmed.startsWith("restart:") && current.restart === "") {
+      current.restart = trimmed.slice("restart:".length).trim().replace(/^["']|["']$/g, "");
+    }
+  }
+  return services;
+}
+
+/**
+ * Rewrites one compose service's image and restart policy in place.
+ * Restart "no"/"" removes the line (Compose default); other values are set
+ * (inserted after the image line when absent).
+ */
+export function applyServiceSettings(
+  compose: string,
+  serviceName: string,
+  settings: { image?: string; restart?: string },
+): string {
+  const lines = compose.split("\n");
+  const isBlankOrComment = (idx: number) => {
+    const t = lines[idx].trim();
+    return t === "" || t.startsWith("#");
+  };
+
+  const servicesIdx = lines.findIndex(
+    (line) => indentOf(line) === 0 && line.trim() === "services:",
+  );
+  if (servicesIdx === -1) return compose;
+
+  let servicesEnd = lines.length;
+  for (let i = servicesIdx + 1; i < lines.length; i++) {
+    if (!isBlankOrComment(i) && indentOf(lines[i]) === 0) {
+      servicesEnd = i;
+      break;
+    }
+  }
+  let serviceIndent = -1;
+  for (let i = servicesIdx + 1; i < servicesEnd; i++) {
+    if (!isBlankOrComment(i)) {
+      serviceIndent = indentOf(lines[i]);
+      break;
+    }
+  }
+  if (serviceIndent === -1) return compose;
+
+  let headerIdx = -1;
+  let blockEnd = servicesEnd;
+  for (let i = servicesIdx + 1; i < servicesEnd; i++) {
+    if (isBlankOrComment(i) || indentOf(lines[i]) !== serviceIndent) continue;
+    const name = lines[i].trim().replace(/:\s*$/, "").replace(/^["']|["']$/g, "");
+    if (name === serviceName) {
+      headerIdx = i;
+      continue;
+    }
+    if (headerIdx !== -1) {
+      blockEnd = i;
+      break;
+    }
+  }
+  if (headerIdx === -1) return compose;
+
+  const keyIndent = serviceIndent + 2;
+  const pad = " ".repeat(keyIndent);
+  const findKey = (key: string) => {
+    for (let i = headerIdx + 1; i < blockEnd; i++) {
+      if (!isBlankOrComment(i) && indentOf(lines[i]) === keyIndent && lines[i].trim().startsWith(key + ":")) {
+        return i;
+      }
+    }
+    return -1;
+  };
+
+  let imageIdx = findKey("image");
+  if (settings.image != null && settings.image.trim() !== "") {
+    const value = settings.image.trim();
+    if (imageIdx !== -1) {
+      lines[imageIdx] = `${pad}image: ${value}`;
+    } else {
+      imageIdx = headerIdx + 1;
+      lines.splice(imageIdx, 0, `${pad}image: ${value}`);
+      blockEnd += 1;
+    }
+  }
+
+  if (settings.restart != null) {
+    const restartIdx = findKey("restart");
+    const value = settings.restart.trim();
+    if (value === "" || value === "no") {
+      if (restartIdx !== -1) lines.splice(restartIdx, 1);
+    } else if (restartIdx !== -1) {
+      lines[restartIdx] = `${pad}restart: ${value}`;
+    } else {
+      const insertAt = imageIdx !== -1 ? imageIdx + 1 : headerIdx + 1;
+      lines.splice(insertAt, 0, `${pad}restart: ${value}`);
+    }
+  }
+  return lines.join("\n");
+}
