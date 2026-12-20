@@ -65,6 +65,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
+import { DomainFields } from "@/components/resources/shared/domain-fields";
 import { StatusBadge } from "@/components/ui/badge";
 import { Table, TableToolbar, Td, Th, Tr } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
@@ -1440,99 +1441,32 @@ function DomainsCard({
           </>
         }
       >
-        <div className="space-y-3">
-          <div className="grid grid-cols-[110px_minmax(0,1fr)_96px] gap-3">
-            <div>
-              <Label htmlFor="domain-protocol">Protocol</Label>
-              <Select
-                id="domain-protocol"
-                value={form.protocol}
-                onChange={(event) => setForm({ ...form, protocol: event.target.value })}
-              >
-                <option value="https">https</option>
-                <option value="http">http</option>
-              </Select>
-            </div>
-            <div>
-              <Label htmlFor="domain-host">Domain</Label>
-              <Input
-                id="domain-host"
-                value={form.host}
-                onChange={(event) => setForm({ ...form, host: event.target.value })}
-                placeholder="app.example.com"
-                autoFocus
-              />
-            </div>
-            <div>
-              <Label htmlFor="domain-port">Port</Label>
-              <Input
-                id="domain-port"
-                value={form.port}
-                onChange={(event) => setForm({ ...form, port: event.target.value })}
-                placeholder={String(app.port)}
-              />
-              <p className="mt-1 text-[10.5px] text-faint">
-                Leave blank to follow the application's container port.
-              </p>
-            </div>
-          </div>
-          <div>
-            <Label htmlFor="domain-path">Path</Label>
-            <Input
-              id="domain-path"
-              value={form.path}
-              onChange={(event) => setForm({ ...form, path: event.target.value })}
-              placeholder="/api/v3"
-            />
-            <p className="mt-1 text-[10.5px] text-faint">
-              Optional path prefix routed to this application; leave empty for every path.
-            </p>
-          </div>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div>
-              <Label htmlFor="domain-indexing">Search engine indexing</Label>
-              <Select
-                id="domain-indexing"
-                value={form.searchIndexing ? "enabled" : "disabled"}
-                onChange={(event) =>
-                  setForm({ ...form, searchIndexing: event.target.value === "enabled" })
-                }
-              >
-                <option value="enabled">Indexable</option>
-                <option value="disabled">No index</option>
-              </Select>
-            </div>
-            <div>
-              <Label htmlFor="domain-www">WWW redirect</Label>
-              <Select
-                id="domain-www"
-                value={form.wwwRedirect}
-                onChange={(event) => setForm({ ...form, wwwRedirect: event.target.value })}
-              >
-                <option value="">No redirect</option>
-                <option value="www">Redirect to www</option>
-                <option value="non-www">Redirect to non-www</option>
-              </Select>
-              <p className="mt-1 text-[10.5px] text-faint">
-                Both names must resolve to this server.
-              </p>
-            </div>
-            <div>
-              <Label htmlFor="domain-https">HTTP â†’ HTTPS</Label>
-              <Select
-                id="domain-https"
-                value={form.redirectHttps ? "enabled" : "disabled"}
-                onChange={(event) =>
-                  setForm({ ...form, redirectHttps: event.target.value === "enabled" })
-                }
-              >
-                <option value="enabled">Enabled</option>
-                <option value="disabled">Disabled</option>
-              </Select>
-            </div>
-          </div>
-          {save.isError && <p className="text-[11px] text-danger">{errorText(save.error)}</p>}
-        </div>
+        <DomainFields
+          value={{
+            protocol: form.protocol,
+            domain: form.host,
+            port: form.port,
+            path: form.path,
+            searchIndexing: form.searchIndexing,
+            wwwRedirect: form.wwwRedirect,
+            redirectHttps: form.redirectHttps,
+          }}
+          onChange={(next) =>
+            setForm({
+              ...form,
+              protocol: next.protocol,
+              host: next.domain,
+              port: next.port,
+              path: next.path,
+              searchIndexing: next.searchIndexing,
+              wwwRedirect: next.wwwRedirect,
+              redirectHttps: next.redirectHttps ?? form.redirectHttps,
+            })
+          }
+          showRedirectHttps
+          portPlaceholder={String(app.port)}
+        />
+        {save.isError && <p className="text-[11px] text-danger">{errorText(save.error)}</p>}
       </Modal>
 
       <Modal

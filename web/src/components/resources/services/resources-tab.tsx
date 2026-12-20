@@ -54,6 +54,7 @@ export function ServiceResourcesTab({
   onOpenTerminal,
   onOpenDomains,
   onSaveComposeService,
+  onSaveGzip,
 }: {
   service: Service;
   label: string;
@@ -70,6 +71,7 @@ export function ServiceResourcesTab({
     serviceName: string,
     settings: { image: string; restart: string },
   ) => Promise<boolean>;
+  onSaveGzip?: (enabled: boolean) => Promise<boolean>;
 }) {
   const containers = service.containers ?? [];
   const [selected, setSelected] = useState<string | null>(null);
@@ -262,8 +264,10 @@ export function ServiceResourcesTab({
           container={selectedGroup.containers[0]}
           exposed={exposed.has(selectedGroup.service)}
           endpointHost={service.endpointHost}
+          gzipEnabled={service.gzipEnabled ?? true}
           isAdmin={isAdmin}
           onSave={onSaveComposeService}
+          onSaveGzip={onSaveGzip}
           onOpenTerminal={(name) => {
             setSelected(null);
             onOpenTerminal(name);

@@ -504,6 +504,17 @@ export function ServiceDetailPage() {
               }}
               onOpenDomains={() => setSection("domains")}
               onSaveComposeService={saveComposeServiceSettings}
+              onSaveGzip={async (enabled) => {
+                try {
+                  await api.put<Service>(`/services/${serviceId}`, { gzipEnabled: enabled });
+                  toast.success("Gzip setting saved");
+                  await invalidate();
+                  return true;
+                } catch (error) {
+                  toast.error(errorText(error));
+                  return false;
+                }
+              }}
             />
           )}
 

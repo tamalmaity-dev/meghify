@@ -5,18 +5,29 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 
 	"github.com/tamalmaity-dev/meghify/internal/db"
 	"github.com/tamalmaity-dev/meghify/internal/services"
 )
 
+// ServiceRouteOptions carries the per-service proxy options from the
+// Domains settings (gzip compression, search indexing, www redirect).
+type ServiceRouteOptions struct {
+	Gzip           bool
+	SearchIndexing bool
+	WWWRedirect    string
+}
+
 // ServiceDynamicConfigYAML renders Traefik file-provider routing for a
 // managed one-click service. Every route gets its own load-balancer service
 // and HTTP/HTTPS router pair; longer path prefixes win in Traefik's rule
 // priority, so Appwrite's /v1/realtime reaches realtime while /v1 reaches the
-// API and / reaches the console.
-func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, certResolver bool) string {
+// API and / reaches the console. Shared middlewares mirror application
+// domains: gzip compression, the robots header when indexing is off, and
+// the www/apex redirect when configured.
+func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, certResolver bool, opts ServiceRouteOptions) string {
 	slug := "svc-" + sanitizeName(serviceID)
 	out := &strings.Builder{}
 	out.WriteString("# Dynamic routing for service " + serviceID + ", managed by meghify.\n")
@@ -24,13 +35,49 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 	if host == "" || len(routes) == 0 {
 		return out.String()
 	}
+	canonical, alternate := WWWRedirectHosts(host, opts.WWWRedirect)
+
+	var middlewares []string
+	var middlewareDefs strings.Builder
+	if opts.Gzip {
+		middlewares = append(middlewares, slug+"-gzip")
+		middlewareDefs.WriteString("    " + slug + "-gzip:\n      compress: {}\n")
+	}
+	if !opts.SearchIndexing {
+		middlewares = append(middlewares, slug+"-robots")
+		middlewareDefs.WriteString("    " + slug + "-robots:\n      headers:\n        customResponseHeaders:\n          X-Robots-Tag: none\n")
+	}
+	if alternate != "" {
+		middlewares = append(middlewares, slug+"-www")
+		middlewareDefs.WriteString("    " + slug + "-www:\n      redirectRegex:\n" +
+			"        regex: " + yamlString("^https?://"+regexp.QuoteMeta(alternate)+"(.*)") + "\n" +
+			"        replacement: " + yamlString("https://"+canonical+"$1") + "\n" +
+			"        permanent: true\n")
+	}
+	writeMiddlewares := func() {
+		if len(middlewares) == 0 {
+			return
+		}
+		out.WriteString("      middlewares:\n")
+		for _, name := range middlewares {
+			out.WriteString("        - " + name + "\n")
+		}
+	}
+
 	out.WriteString("http:\n")
+	if middlewareDefs.Len() > 0 {
+		out.WriteString("  middlewares:\n")
+		out.WriteString(middlewareDefs.String())
+	}
 	out.WriteString("  routers:\n")
 	for i, route := range routes {
 		if route.ContainerName == "" || route.Port <= 0 {
 			continue
 		}
-		rule := "Host(`" + host + "`)"
+		rule := "Host(`" + canonical + "`)"
+		if alternate != "" {
+			rule = "(Host(`" + canonical + "`) || Host(`" + alternate + "`))"
+		}
 		if prefix := strings.TrimSpace(route.PathPrefix); prefix != "" && prefix != "/" {
 			rule += " && PathPrefix(`" + prefix + "`)"
 		}
@@ -39,6 +86,7 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 		out.WriteString("      entryPoints:\n        - https\n")
 		out.WriteString("      rule: " + yamlString(rule) + "\n")
 		out.WriteString("      service: " + key + "\n")
+		writeMiddlewares()
 		if certResolver {
 			out.WriteString("      tls:\n        certResolver: letsencrypt\n")
 		} else {
@@ -48,6 +96,7 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 		out.WriteString("      entryPoints:\n        - http\n")
 		out.WriteString("      rule: " + yamlString(rule) + "\n")
 		out.WriteString("      service: " + key + "\n")
+		writeMiddlewares()
 	}
 	out.WriteString("  services:\n")
 	for i, route := range routes {
@@ -90,7 +139,7 @@ func (p *Pipeline) ServiceRoutes(ctx context.Context, nodeID, serviceID, host st
 		if proxy == nil {
 			return nil
 		}
-		content := ServiceDynamicConfigYAML(serviceID, "", nil, p.ACMEEmail(ctx) != "")
+		content := ServiceDynamicConfigYAML(serviceID, "", nil, p.ACMEEmail(ctx) != "", ServiceRouteOptions{})
 		return target.client.CopyToContainer(ctx, proxy.ID, proxyDynDir+"/", tarEntry(fileName, 0o644, content))
 	}
 	if err := target.client.EnsureVolume(ctx, proxyCfgVolume); err != nil {
@@ -112,13 +161,32 @@ func (p *Pipeline) ServiceRoutes(ctx context.Context, nodeID, serviceID, host st
 			return errors.New("the proxy container is missing")
 		}
 	}
-	content := ServiceDynamicConfigYAML(serviceID, host, routes, p.ACMEEmail(ctx) != "")
+	content := ServiceDynamicConfigYAML(serviceID, host, routes, p.ACMEEmail(ctx) != "", p.serviceRouteOptions(ctx, serviceID))
 	return target.client.CopyToContainer(ctx, proxy.ID, proxyDynDir+"/", tarEntry(fileName, 0o644, content))
 }
 
 // ClearServiceRoutes removes a managed service's public routing file.
 func (p *Pipeline) ClearServiceRoutes(ctx context.Context, nodeID, serviceID string) error {
 	return p.ServiceRoutes(ctx, nodeID, serviceID, "", nil)
+}
+
+// serviceRouteOptions loads the row's proxy options for routing renders.
+// Defaults (gzip + indexing on) apply when the row cannot be read, matching
+// the column defaults for rows created before the options existed.
+func (p *Pipeline) serviceRouteOptions(ctx context.Context, serviceID string) ServiceRouteOptions {
+	opts := ServiceRouteOptions{Gzip: true, SearchIndexing: true}
+	if p.store == nil {
+		return opts
+	}
+	service, err := p.store.Resources.ServiceByID(ctx, serviceID)
+	if err != nil || service == nil {
+		return opts
+	}
+	return ServiceRouteOptions{
+		Gzip:           service.GzipEnabled,
+		SearchIndexing: service.SearchIndexing,
+		WWWRedirect:    service.WWWRedirect,
+	}
 }
 
 // ManagedServiceRoutes applies the current host and route list from a service

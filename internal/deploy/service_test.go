@@ -9,11 +9,11 @@ import (
 )
 
 func TestServiceDynamicConfigYAML(t *testing.T) {
-	empty := ServiceDynamicConfigYAML("svc-1", "", services.ExposedRoutes(services.KindSupabase, "svc-1"), true)
+	empty := ServiceDynamicConfigYAML("svc-1", "", services.ExposedRoutes(services.KindSupabase, "svc-1"), true, ServiceRouteOptions{Gzip: true, SearchIndexing: true})
 	if strings.Contains(empty, "routers:") {
 		t.Errorf("empty host must render a comment-only file:\n%s", empty)
 	}
-	yaml := ServiceDynamicConfigYAML("abc-123", "APP.example.com:443", services.ExposedRoutes(services.KindAppwrite, "abc-123"), true)
+	yaml := ServiceDynamicConfigYAML("abc-123", "APP.example.com:443", services.ExposedRoutes(services.KindAppwrite, "abc-123"), true, ServiceRouteOptions{Gzip: true, SearchIndexing: true})
 	for _, want := range []string{
 		"https-svc-abc-123-0:",
 		"http-svc-abc-123-0:",
@@ -29,12 +29,41 @@ func TestServiceDynamicConfigYAML(t *testing.T) {
 			t.Errorf("yaml missing %q:\n%s", want, yaml)
 		}
 	}
-	noCert := ServiceDynamicConfigYAML("abc-123", "app.example.com", services.ExposedRoutes(services.KindSupabase, "abc-123"), false)
+	noCert := ServiceDynamicConfigYAML("abc-123", "app.example.com", services.ExposedRoutes(services.KindSupabase, "abc-123"), false, ServiceRouteOptions{})
 	if !strings.Contains(noCert, "tls: {}") || strings.Contains(noCert, "certResolver") {
 		t.Errorf("expected bare tls when no ACME resolver:\n%s", noCert)
 	}
 	if !strings.Contains(noCert, "http://meghify-svc-abc-123-envoy:8000") {
 		t.Error("supabase route should target envoy on port 8000")
+	}
+}
+
+func TestServiceDynamicConfigYAMLDomainOptions(t *testing.T) {
+	routes := services.ExposedRoutes(services.KindPocketBase, "abc-123")
+	yaml := ServiceDynamicConfigYAML("abc-123", "example.com", routes, true, ServiceRouteOptions{
+		Gzip: true, SearchIndexing: false, WWWRedirect: "non-www",
+	})
+	for _, want := range []string{
+		"svc-abc-123-gzip:",
+		"compress: {}",
+		"svc-abc-123-robots:",
+		"X-Robots-Tag: none",
+		"svc-abc-123-www:",
+		"redirectRegex:",
+		"Host(`example.com`) || Host(`www.example.com`)",
+		"https://example.com$1",
+	} {
+		if !strings.Contains(yaml, want) {
+			t.Errorf("yaml missing %q:\n%s", want, yaml)
+		}
+	}
+	plain := ServiceDynamicConfigYAML("abc-123", "example.com", routes, true, ServiceRouteOptions{})
+	if strings.Contains(plain, "compress:") || strings.Contains(plain, "redirectRegex:") {
+		t.Errorf("default options must not emit gzip/www middlewares:\n%s", plain)
+	}
+	// SearchIndexing defaults off in the zero options: robots header appears.
+	if !strings.Contains(plain, "X-Robots-Tag: none") {
+		t.Errorf("zero options should emit the robots header:\n%s", plain)
 	}
 }
 

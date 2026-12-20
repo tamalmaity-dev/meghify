@@ -30,8 +30,10 @@ export function ContainerSettingsDialog({
   container,
   exposed,
   endpointHost,
+  gzipEnabled = true,
   isAdmin,
   onSave,
+  onSaveGzip,
   onOpenTerminal,
   onOpenLogs,
   onOpenDomains,
@@ -45,29 +47,42 @@ export function ContainerSettingsDialog({
   container?: ServiceContainerRow;
   exposed: boolean;
   endpointHost?: string;
+  /** Service-level proxy gzip setting (only editable on exposed routes). */
+  gzipEnabled?: boolean;
   isAdmin: boolean;
   onSave: (serviceName: string, settings: { image: string; restart: string }) => Promise<boolean>;
+  onSaveGzip?: (enabled: boolean) => Promise<boolean>;
   onOpenTerminal: (containerName: string) => void;
   onOpenLogs: (containerName: string) => void;
   onOpenDomains: () => void;
 }) {
   const [image, setImage] = useState("");
   const [restart, setRestart] = useState("no");
+  const [gzip, setGzip] = useState(gzipEnabled);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setImage(definition?.image ?? container?.image ?? "");
     setRestart(definition?.restart?.trim() ? definition.restart.trim() : "no");
-  }, [open, serviceName, definition, container]);
+    setGzip(gzipEnabled);
+  }, [open, serviceName, definition, container, gzipEnabled]);
 
+  const gzipDirty = Boolean(onSaveGzip) && exposed && gzip !== gzipEnabled;
   const dirty =
     image.trim() !== (definition?.image ?? container?.image ?? "") ||
-    restart !== (definition?.restart?.trim() ? definition.restart.trim() : "no");
+    restart !== (definition?.restart?.trim() ? definition.restart.trim() : "no") ||
+    gzipDirty;
 
   const save = async () => {
     setSaving(true);
-    const ok = await onSave(serviceName, { image: image.trim(), restart });
+    let ok = true;
+    if (gzipDirty && onSaveGzip) {
+      ok = (await onSaveGzip(gzip)) && ok;
+    }
+    if (ok) {
+      ok = await onSave(serviceName, { image: image.trim(), restart });
+    }
     setSaving(false);
     if (ok) onClose();
   };
@@ -180,6 +195,26 @@ export function ContainerSettingsDialog({
               className="w-full"
             />
           </div>
+          {exposed && onSaveGzip && (
+            <div>
+              <Label>Gzip compression</Label>
+              <Dropdown
+                value={gzip ? "enabled" : "disabled"}
+                options={[
+                  { value: "enabled", label: "Enabled" },
+                  { value: "disabled", label: "Disabled" },
+                ]}
+                onChange={(v) => setGzip(v === "enabled")}
+                disabled={!isAdmin}
+                ariaLabel="Gzip compression"
+                align="left"
+                className="w-full"
+              />
+              <p className="mt-1 text-[10.5px] text-faint">
+                Compresses responses at the proxy for this service&apos;s routes.
+              </p>
+            </div>
+          )}
           <div>
             <Label>Service status</Label>
             <div className="flex h-8 items-center gap-2 rounded-lg border border-line/85 bg-recessed px-2.5 text-[12.5px] text-ink">

@@ -1,5 +1,9 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Globe, LayoutGrid, Settings2 } from "lucide-react";
+import { toast } from "sonner";
+import { api } from "@/lib/api";
+import { servicesApi } from "./api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -9,7 +13,8 @@ import type { Service } from "@/lib/types";
 import type { ServiceFormState } from "./helpers";
 import { EndpointRow } from "./shared-rows";
 import { humanizeServiceName } from "./compose";
-import { DomainSettingsDialog, type ExposedRoute } from "./domain-settings-dialog";
+import { DomainSettingsDialog } from "@/components/resources/shared/domain-settings-dialog";
+import type { ExposedRoute } from "@/lib/types";
 
 /**
  * Domains tab. Managed services publish one hostname through Traefik with a
@@ -35,6 +40,7 @@ export function ServiceDomainsTab({
   saving: boolean;
   onSave: () => void;
 }) {
+  const queryClient = useQueryClient();
   const [selectedRoute, setSelectedRoute] = useState<ExposedRoute | null>(null);
   const routes = service.exposedServices ?? [];
 
@@ -75,12 +81,18 @@ export function ServiceDomainsTab({
                       </span>
                     </span>
                   </Td>
-                  <Td className="max-w-56 truncate font-mono text-[11.5px] text-muted">
+                  <Td className="max-w-56 truncate font-mono text-[11.5px]">
                     {service.endpointHost ? (
-                      <span className="inline-flex items-center gap-1.5">
-                        <Globe className="h-3 w-3 shrink-0 text-faint" />
+                      <a
+                        href={`https://${service.endpointHost}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        onClick={(event) => event.stopPropagation()}
+                        className="inline-flex items-center gap-1.5 font-medium text-brand hover:underline"
+                      >
+                        <Globe className="h-3 w-3 shrink-0" />
                         https://{service.endpointHost}
-                      </span>
+                      </a>
                     ) : (
                       <span className="text-faint">not set</span>
                     )}
@@ -114,10 +126,51 @@ export function ServiceDomainsTab({
           <DomainSettingsDialog
             open={selectedRoute !== null}
             onClose={() => setSelectedRoute(null)}
-            serviceId={service.id}
-            route={selectedRoute}
-            endpointHost={service.endpointHost ?? ""}
+            serviceLabel={humanizeServiceName(selectedRoute.service)}
+            serviceHint="One hostname serves every route of this service — changing it here updates them all."
+            values={{
+              protocol: "https",
+              domain: service.endpointHost ?? "",
+              port: String(selectedRoute.port),
+              path: selectedRoute.path,
+              searchIndexing: service.searchIndexing ?? true,
+              wwwRedirect: service.wwwRedirect ?? "",
+            }}
             isAdmin={isAdmin}
+            portEditable={false}
+            pathEditable={false}
+            protocolEditable={false}
+            onRegenerate={async () => {
+              try {
+                const data = await api.post<{ endpointHost: string }>(
+                  `/services/${service.id}/regenerate-host`,
+                );
+                return data.endpointHost;
+              } catch {
+                toast.error("Could not regenerate hostname");
+                return null;
+              }
+            }}
+            onSave={async (values) => {
+              try {
+                await servicesApi.update(service.id, {
+                  endpointHost: values.domain.trim(),
+                  searchIndexing: values.searchIndexing,
+                  wwwRedirect: values.wwwRedirect,
+                });
+                toast.success(
+                  values.domain.trim() !== (service.endpointHost ?? "")
+                    ? "Domain saved — stack redeploying with the new hostname"
+                    : "Domain settings saved",
+                );
+                await queryClient.invalidateQueries({ queryKey: ["service", service.id] });
+                await queryClient.invalidateQueries({ queryKey: ["services"] });
+                return true;
+              } catch (error) {
+                toast.error(error instanceof Error ? error.message : "Could not save domain");
+                return false;
+              }
+            }}
           />
         )}
       </>

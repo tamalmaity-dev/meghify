@@ -50,6 +50,9 @@ type servicePayload struct {
 	// PendingRedeploy is true when the saved compose differs from the
 	// definition the last successful deploy applied.
 	PendingRedeploy       bool                  `json:"pendingRedeploy,omitempty"`
+	GzipEnabled           bool                  `json:"gzipEnabled"`
+	SearchIndexing        bool                  `json:"searchIndexing"`
+	WWWRedirect           string                `json:"wwwRedirect"`
 	SuggestedEndpointHost string                `json:"suggestedEndpointHost,omitempty"`
 	Containers            []serviceContainerRow `json:"containers,omitempty"`
 	// ExposedServices lists the compose services published through the
@@ -71,6 +74,9 @@ func (s *Server) servicePayload(ctx context.Context, service *db.Service, withCo
 		Description:      service.Description,
 		EndpointHost:     service.EndpointHost,
 		LastOperationLog: service.LastOperationLog,
+		GzipEnabled:      service.GzipEnabled,
+		SearchIndexing:   service.SearchIndexing,
+		WWWRedirect:      service.WWWRedirect,
 		CreatedAt:        service.CreatedAt,
 		UpdatedAt:        service.UpdatedAt,
 	}
@@ -288,13 +294,15 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	service := &db.Service{
-		ID:            db.NewID(),
-		EnvironmentID: req.EnvironmentID,
-		NodeID:        strings.TrimSpace(req.NodeID),
-		Name:          name,
-		Kind:          kind,
-		Status:        db.StatusIdle,
-		Description:   strings.TrimSpace(req.Description),
+		ID:             db.NewID(),
+		EnvironmentID:  req.EnvironmentID,
+		NodeID:         strings.TrimSpace(req.NodeID),
+		Name:           name,
+		Kind:           kind,
+		Status:         db.StatusIdle,
+		Description:    strings.TrimSpace(req.Description),
+		GzipEnabled:    true,
+		SearchIndexing: true,
 	}
 	if kind == services.KindCompose {
 		service.Compose = req.Compose
@@ -386,6 +394,11 @@ type updateServiceRequest struct {
 	Description  *string           `json:"description"`
 	EndpointHost *string           `json:"endpointHost"`
 	Config       map[string]string `json:"config,omitempty"`
+	// Proxy domain options (Domains dialog / container settings). Nil means
+	// unchanged; routing-only changes re-push Traefik routes, no redeploy.
+	GzipEnabled    *bool   `json:"gzipEnabled,omitempty"`
+	SearchIndexing *bool   `json:"searchIndexing,omitempty"`
+	WWWRedirect    *string `json:"wwwRedirect,omitempty"`
 }
 
 func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
@@ -401,6 +414,28 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 	}
 	if name := strings.TrimSpace(req.Name); name != "" {
 		existing.Name = name
+	}
+	routingChanged := false
+	if req.GzipEnabled != nil && *req.GzipEnabled != existing.GzipEnabled {
+		existing.GzipEnabled = *req.GzipEnabled
+		routingChanged = true
+	}
+	if req.SearchIndexing != nil && *req.SearchIndexing != existing.SearchIndexing {
+		existing.SearchIndexing = *req.SearchIndexing
+		routingChanged = true
+	}
+	if req.WWWRedirect != nil {
+		mode := strings.TrimSpace(*req.WWWRedirect)
+		switch mode {
+		case "", "www", "non-www":
+			if mode != existing.WWWRedirect {
+				existing.WWWRedirect = mode
+				routingChanged = true
+			}
+		default:
+			writeError(w, http.StatusBadRequest, "wwwRedirect must be one of: '', 'www', 'non-www'")
+			return
+		}
 	}
 	if req.Description != nil {
 		existing.Description = strings.TrimSpace(*req.Description)
@@ -521,6 +556,13 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 		if err := s.enqueueServiceDeploy(ctx, existing); err != nil {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
+		}
+	} else if routingChanged {
+		// Proxy-only options (gzip/indexing/www): re-push the route file,
+		// no stack redeploy needed.
+		if warning := s.syncManagedRoutes(ctx, existing); warning != "" {
+			_ = s.store.Resources.PatchServiceOperation(ctx, existing.ID, warning)
+			existing.LastOperationLog = warning
 		}
 	}
 	s.audit(ctx, r, "service.update", "service", existing.ID, nil)

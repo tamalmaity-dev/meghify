@@ -409,6 +409,12 @@ export interface S3AccessKey {
   revokedAt?: string;
 }
 
+export interface ExposedRoute {
+  service: string;
+  path: string;
+  port: number;
+}
+
 export interface ServiceContainerRow {
   name: string;
   service: string;
@@ -447,7 +453,10 @@ export interface Service {
   suggestedEndpointHost?: string;
   containers?: ServiceContainerRow[];
   /** Compose services published through the proxy, with route path/port. */
-  exposedServices?: { service: string; path: string; port: number }[];
+  exposedServices?: ExposedRoute[];
+  gzipEnabled?: boolean;
+  searchIndexing?: boolean;
+  wwwRedirect?: string;
   configFields?: ServiceConfigField[];
   configValues?: Record<string, string>;
   createdAt: string;

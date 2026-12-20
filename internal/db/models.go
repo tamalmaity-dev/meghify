@@ -283,9 +283,15 @@ type Service struct {
 	// DeployedComposeHash is the hash of Compose at the last successful
 	// deploy; empty for services deployed before it was tracked. Saved
 	// edits whose hash differs are pending a redeploy.
-	DeployedComposeHash string    `json:"-"`
-	CreatedAt           time.Time `json:"createdAt"`
-	UpdatedAt           time.Time `json:"updatedAt"`
+	DeployedComposeHash string `json:"-"`
+	// Proxy options for the service's public routes (Domains tab):
+	// gzip compression, search-engine indexing, www/apex redirect
+	// ("" | "www" | "non-www"). Defaults on/on/none.
+	GzipEnabled    bool      `json:"gzipEnabled"`
+	SearchIndexing bool      `json:"searchIndexing"`
+	WWWRedirect    string    `json:"wwwRedirect"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
 }
 
 // Database is a provisioned database instance.
