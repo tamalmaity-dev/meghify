@@ -435,12 +435,16 @@ type Section = (typeof SECTIONS)[number]["key"];
 const KIND_LABELS: Record<string, string> = {
   appwrite: "Appwrite",
   supabase: "Supabase",
+  directus: "Directus",
+  pocketbase: "PocketBase",
   compose: "Docker Compose",
 };
 
 const KIND_MONOGRAMS: Record<string, string> = {
   appwrite: "Aw",
   supabase: "Sb",
+  directus: "Di",
+  pocketbase: "Pb",
   compose: "Dc",
 };
 
@@ -811,7 +815,11 @@ export function ServiceDetailPage() {
       ? "bg-pink-500/15 text-pink-600 dark:text-pink-300"
       : service.kind === "supabase"
         ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
-        : "bg-brand/15 text-brand";
+        : service.kind === "directus"
+          ? "bg-violet-500/15 text-violet-600 dark:text-violet-300"
+          : service.kind === "pocketbase"
+            ? "bg-amber-500/15 text-amber-600 dark:text-amber-300"
+            : "bg-brand/15 text-brand";
 
   return (
     <>
@@ -999,7 +1007,7 @@ export function ServiceDetailPage() {
                       onChange={(event) =>
                         setForm({ ...form, endpointHost: event.target.value })
                       }
-                      placeholder={service.suggestedEndpointHost || "appwrite.example.com"}
+                      placeholder={service.suggestedEndpointHost || `${service.kind}.example.com`}
                       className="font-mono"
                       spellCheck={false}
                     />
@@ -1332,7 +1340,7 @@ export function ServiceDetailPage() {
                             "Open the console to create the first administrator account and your first project."}
                         </p>
                       </>
-                    ) : (
+                    ) : creds.kind === "supabase" ? (
                       <>
                         <EndpointRow
                           label="Dashboard & API URL"
@@ -1347,6 +1355,26 @@ export function ServiceDetailPage() {
                           <CredentialRow label="JWT secret" value={creds.jwtSecret} multiline />
                           <CredentialRow label="Postgres password" value={creds.postgresPassword} />
                           <CredentialRow label="Environment snippet" value={creds.envSnippet} multiline />
+                        </div>
+                        {creds.note && (
+                          <p className="rounded-lg border border-line/60 bg-recessed/35 px-3 py-2 text-[11.5px] leading-relaxed text-muted">
+                            {creds.note}
+                          </p>
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <EndpointRow
+                          label="Dashboard & API URL"
+                          value={creds.dashboardUrl || creds.endpoint}
+                          href={creds.dashboardUrl || creds.endpoint}
+                        />
+                        <div className="grid gap-2">
+                          <CredentialRow label="Admin email" value={creds.username} />
+                          <CredentialRow label="Admin password" value={creds.password} />
+                          {creds.postgresPassword && (
+                            <CredentialRow label="Postgres password" value={creds.postgresPassword} />
+                          )}
                         </div>
                         {creds.note && (
                           <p className="rounded-lg border border-line/60 bg-recessed/35 px-3 py-2 text-[11.5px] leading-relaxed text-muted">
@@ -2073,8 +2101,8 @@ export function ServiceDetailPage() {
                     options={[
                       {
                         value: "",
-                        label: `Default (${service.kind === "supabase" ? "envoy" : "api"})`,
-                        searchText: `default ${service.kind === "supabase" ? "envoy" : "api"}`,
+                        label: `Default (${service.kind === "supabase" ? "envoy" : (service.kind === "directus" ? "directus" : service.kind === "pocketbase" ? "pocketbase" : "api")})`,
+                        searchText: `default ${service.kind === "supabase" ? "envoy" : (service.kind === "directus" ? "directus" : service.kind === "pocketbase" ? "pocketbase" : "api")}`,
                         dotClass: running ? "bg-ok" : "bg-faint",
                       },
                       ...[...containers]

@@ -95,6 +95,22 @@ const SERVICE_CARDS = [
     monogram: "Sb",
     iconClass: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
   },
+  {
+    kind: "directus",
+    title: "Directus",
+    description:
+      "Headless CMS that wraps your database with a dynamic API and admin app — Data Studio, granular roles, file storage and workflows, on PostgreSQL + Redis.",
+    monogram: "Di",
+    iconClass: "bg-violet-500/15 text-violet-600 dark:text-violet-300",
+  },
+  {
+    kind: "pocketbase",
+    title: "PocketBase",
+    description:
+      "Open-source realtime backend in a single file — SQLite database, Auth, file storage, admin dashboard and REST/realtime APIs.",
+    monogram: "Pb",
+    iconClass: "bg-amber-500/15 text-amber-600 dark:text-amber-300",
+  },
 ];
 
 interface SourceCard {
@@ -794,7 +810,10 @@ export function ProjectDetailPage() {
   const filteredServiceCards = useMemo(
     () =>
       SERVICE_CARDS.filter((card) =>
-        matches(card.title, `${card.description} appwrite supabase backend baas managed service`),
+        matches(
+          card.title,
+          `${card.description} appwrite supabase directus pocketbase backend baas cms managed service`,
+        ),
       ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [query],
@@ -1938,7 +1957,7 @@ export function ProjectDetailPage() {
       <Modal
         open={serviceForm !== null}
         onClose={() => setServiceForm(null)}
-        title={`Configure ${serviceForm?.kind === "supabase" ? "Supabase" : "Appwrite"}`}
+        title={`Configure ${SERVICE_CARDS.find((card) => card.kind === serviceForm?.kind)?.title ?? "service"}`}
         description="Meghify generates the stack definition, config files and credentials, then deploys it in the background. The public URL and credentials appear on the service page."
         footer={
           <>
@@ -2028,8 +2047,8 @@ export function ProjectDetailPage() {
                   ))}
               </Select>
               <p className="mt-1 text-[10.5px] text-faint">
-                The server cannot be changed after deployment. Appwrite and Supabase run several
-                containers and require Docker socket access for their bundled components.
+                The server cannot be changed after deployment. Managed services run several
+                containers and may require Docker socket access for their bundled components.
               </p>
             </div>
             {createManagedService.isError && (
