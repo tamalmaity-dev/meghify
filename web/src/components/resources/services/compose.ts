@@ -254,54 +254,6 @@ export function applyEnvEntriesToCompose(
   return lines.join("\n");
 }
 
-export interface DatabaseCredItem {
-  id: string;
-  label: string;
-  value: string;
-  secret: boolean;
-}
-
-const DB_CRED_MATCHERS: {
-  key: RegExp;
-  label: (service: string) => string;
-  secret: boolean;
-}[] = [
-  { key: /^POSTGRES_USER$/i, label: () => "PostgreSQL - User", secret: false },
-  { key: /^POSTGRES_PASSWORD$/i, label: () => "PostgreSQL - Password", secret: true },
-  { key: /^(MARIADB_USER|MYSQL_USER)$/i, label: () => "MariaDB / MySQL - User", secret: false },
-  { key: /^(MARIADB_PASSWORD|MYSQL_PASSWORD)$/i, label: () => "MariaDB / MySQL - Password", secret: true },
-  { key: /^(MARIADB_ROOT_PASSWORD|MYSQL_ROOT_PASSWORD)$/i, label: () => "MariaDB / MySQL - Root Password", secret: true },
-  { key: /^_APP_DB_USER$/i, label: () => "Database - User", secret: false },
-  { key: /^_APP_DB_PASS$/i, label: () => "Database - Password", secret: true },
-  { key: /^_APP_DB_ROOT_PASS$/i, label: () => "Database - Root Password", secret: true },
-  { key: /^CLICKHOUSE_USER$/i, label: () => "ClickHouse - User", secret: false },
-  { key: /^CLICKHOUSE_PASSWORD$/i, label: () => "ClickHouse - Password", secret: true },
-  { key: /^(REDIS_PASSWORD|_APP_REDIS_PASS)$/i, label: () => "Redis - Password", secret: true },
-];
-
-/** Extracts database username/password entries from parsed compose env vars. */
-export function extractDatabaseCredentials(entries: ParsedEnvEntry[]): DatabaseCredItem[] {
-  const seen = new Set<string>();
-  const out: DatabaseCredItem[] = [];
-  for (const matcher of DB_CRED_MATCHERS) {
-    for (const entry of entries) {
-      if (!matcher.key.test(entry.key)) continue;
-      const val = entry.value.trim();
-      if (!val || /^\$\{.*\}$/.test(val)) continue;
-      const label = matcher.label(entry.service);
-      if (seen.has(label)) continue;
-      seen.add(label);
-      out.push({
-        id: `${entry.service}:${entry.key}`,
-        label,
-        value: val,
-        secret: matcher.secret,
-      });
-    }
-  }
-  return out;
-}
-
 export interface ParsedVolumeMount {
   service: string;
   source: string;

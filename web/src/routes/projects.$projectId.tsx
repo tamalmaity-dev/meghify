@@ -1879,7 +1879,7 @@ export function ProjectDetailPage() {
               <CardHeader>
                 <CardTitle>Managed services</CardTitle>
                 <span className="text-[11px] text-faint">
-                  One-click Appwrite and Supabase stacks with generated credentials and public URLs
+                  One-click stacks with generated credentials and public URLs — configure, then deploy
                 </span>
               </CardHeader>
               <CardContent>
