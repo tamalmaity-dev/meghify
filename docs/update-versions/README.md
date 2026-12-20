@@ -5,6 +5,7 @@ update, and anything to watch out for.
 
 | Version | Released | Highlights |
 |---|---|---|
+| [0.52.5](0.52.5.md) | 2026-12-21 | Fix: `Dropdown` DOM-measured positioning (no floating gap when opening above triggers inside modals), keyboard nav, capture-phase `Escape`, `z-[70]`, `popover-in` animation; shadcn-style polish on `Button`, `Input`, `Badge` (`variant`), `Tooltip`, and new `@/components/ui` barrel |
 | [0.52.4](0.52.4.md) | 2026-12-21 | Fix: PocketBase root redirect looped forever (`/_/_/…`, ERR_TOO_MANY_REDIRECTS) — the regex also matched its own `/_/` target. Anchored to the exact bare root (optional query only) so it can't self-match; regenerated hostnames route correctly |
 | [0.52.3](0.52.3.md) | 2026-12-21 | Fixes: update-completion banner no longer sticks after auto-refresh/Refresh; **Dropdown menus render in a portal** (fixed, flip/clamp) so cards/modals can't clip them; domain dialog **Protocol is editable** (https/http via `tls_enabled` migration 032, routing-only) and **Service application is renameable** (compose key + depends_on rewritten); PocketBase bare `/` redirects to `/_/` |
 | [0.52.2](0.52.2.md) | 2026-12-21 | Fix: stalled updates are recoverable in-panel — **Reset status** now also clears the server snapshot, transcript and apply lockout (`POST /update/reset`) so retry works; download failures print `!!` curl errors into the update terminal instead of dying silently; CLI refresh window 6s→15s; page auto-reloads once (loop-guarded) when the new version is live |
