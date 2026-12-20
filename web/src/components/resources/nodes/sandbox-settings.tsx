@@ -42,17 +42,7 @@ function autoCache(memTotal: number): number | null {
 }
 
 /** Parses "512m", "2g", "1.5gb" or plain bytes into bytes; null if invalid. */
-function parseSize(text: string): number | null {
-  const match = text
-    .trim()
-    .toLowerCase()
-    .match(/^([0-9]+(?:\.[0-9]+)?)\s*(k|kb|kib|m|mb|mib|g|gb|gib)?$/);
-  if (!match) return null;
-  const value = parseFloat(match[1]);
-  const unit = match[2] ?? "";
-  const mult = unit.startsWith("g") ? GIB : unit.startsWith("m") ? 1 << 20 : unit.startsWith("k") ? 1 << 10 : 1;
-  return Math.round(value * mult);
-}
+import { parseSize } from "@/shared/lib/format";
 
 function formatCPU(cores: number): string {
   return `${cores} core${cores === 1 ? "" : "s"}`;

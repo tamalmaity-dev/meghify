@@ -436,7 +436,7 @@ function Tile({ label, value, hint }: { label: string; value: string; hint: stri
   );
 }
 
-function Badge({
+function TooltipBadge({
   label,
   tip,
   className,
@@ -557,34 +557,34 @@ function ImageTable({
                 <Td align="right">
                   <div className="flex flex-wrap justify-end gap-1">
                     {row.active ? (
-                      <Badge
+                      <TooltipBadge
                         label="Active"
                         tip="A running container was created from this image — protected from deletion."
                         className="bg-ok/10 text-ok"
                       />
                     ) : (
-                      <Badge
+                      <TooltipBadge
                         label="Unused"
                         tip="No running container uses this image."
                         className="bg-subtle text-muted"
                       />
                     )}
                     {row.system && (
-                      <Badge
+                      <TooltipBadge
                         label="System"
                         tip="Panel infrastructure image (sandbox, proxy, helper or terminal) — needed by Meghify and cannot be deleted here."
                         className="bg-brand/10 text-brand"
                       />
                     )}
                     {row.stoppedRef && (
-                      <Badge
+                      <TooltipBadge
                         label="Stopped container"
                         tip="Only stopped containers reference this image; the engine refuses deletion until they are removed."
                         className="bg-warn/10 text-warn"
                       />
                     )}
                     {row.managed && (
-                      <Badge
+                      <TooltipBadge
                         label="Panel-built"
                         tip="Built by Meghify (panel label or the meghify.local registry)."
                         className="bg-subtle text-faint"

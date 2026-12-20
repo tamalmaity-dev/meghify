@@ -611,8 +611,4 @@ function submitLabel(
   return busy === "complete" ? "Initializing database…" : "Use PostgreSQL & continue";
 }
 
-function errorMessage(err: unknown, fallback: string): string {
-  if (err instanceof ApiError) return err.message;
-  if (err instanceof Error && err.message) return err.message;
-  return fallback;
-}
+import { errorMessage } from "@/shared/lib/errors";

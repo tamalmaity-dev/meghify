@@ -7,14 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 
-async function copyText(value: string, label: string) {
-  try {
-    await navigator.clipboard.writeText(value);
-    toast.success(`${label} copied`);
-  } catch {
-    toast.error("Clipboard is unavailable. Select the value and copy it manually.");
-  }
-}
+import { copyWithToast as copyText } from "@/shared/hooks/use-copy";
 
 function ApiAccessPage() {
   const [issuedToken, setIssuedToken] = useState("");

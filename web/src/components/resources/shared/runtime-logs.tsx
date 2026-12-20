@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Dropdown } from "@/components/ui/dropdown";
 import { TableToolbar } from "@/components/ui/table";
+import { fetchStream } from "@/shared/api/stream";
 import { cn } from "@/lib/utils";
 
 const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]/g;
@@ -18,7 +19,7 @@ const LOG_TIMESTAMP_PREFIX =
   /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)\s+/;
 
 /** Splits a leading RFC3339 timestamp (Docker log timestamps) from the message. */
-function splitLogTimestamp(line: string): { ts: string | null; rest: string } {
+export function splitLogTimestamp(line: string): { ts: string | null; rest: string } {
   const match = LOG_TIMESTAMP_PREFIX.exec(line);
   return match ? { ts: match[1], rest: line.slice(match[0].length) } : { ts: null, rest: line };
 }
@@ -26,7 +27,7 @@ function splitLogTimestamp(line: string): { ts: string | null; rest: string } {
 const LOG_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /** Human-readable log timestamp: 2026-Dec-08 18:46:57 (browser-local time). */
-function formatLogTimestamp(ts: string): string {
+export function formatLogTimestamp(ts: string): string {
   const date = new Date(ts);
   if (Number.isNaN(date.getTime())) return ts;
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -34,14 +35,14 @@ function formatLogTimestamp(ts: string): string {
 }
 
 /** The line as shown in the viewer/download for the current toggle state. */
-function visibleLogLine(line: string, showTimestamps: boolean): string {
+export function visibleLogLine(line: string, showTimestamps: boolean): string {
   const clean = stripAnsi(line);
   const { ts, rest } = splitLogTimestamp(clean);
   if (!ts) return clean;
   return showTimestamps ? `${formatLogTimestamp(ts)} ${rest}` : rest;
 }
 
-function initialShowTimestamps(): boolean {
+export function initialShowTimestamps(): boolean {
   try {
     return window.localStorage.getItem("meghify.log-timestamps") === "1";
   } catch {
@@ -49,7 +50,7 @@ function initialShowTimestamps(): boolean {
   }
 }
 
-function TimestampsToggle({
+export function TimestampsToggle({
   checked,
   onChange,
 }: {
@@ -93,7 +94,7 @@ function highlight(line: string, needle: string): string[] {
 }
 
 /** One log line with search highlighting and optional timestamp. */
-function LogLine({
+export function LogLine({
   line,
   needle,
   showTimestamps,
@@ -165,23 +166,12 @@ export function RuntimeLogs({
     const controller = new AbortController();
     (async () => {
       try {
-        const response = await fetch(
+        const response = await fetchStream(
           `${logsPath}?timestamps=1&tail=${encodeURIComponent(tail)}${follow ? "&follow=1" : ""}${
             container ? `&container=${encodeURIComponent(container)}` : ""
           }`,
-          { credentials: "same-origin", signal: controller.signal },
+          { signal: controller.signal },
         );
-        if (!response.ok) {
-          let message = `request failed with ${response.status}`;
-          try {
-            const body = (await response.json()) as { error?: string };
-            if (body.error) message = body.error;
-          } catch {
-            // Keep the generic message for non-JSON errors.
-          }
-          setError(message);
-          return;
-        }
         if (!response.body) return;
         const reader = response.body.getReader();
         const decoder = new TextDecoder();

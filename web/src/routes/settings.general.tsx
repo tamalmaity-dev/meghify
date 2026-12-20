@@ -4,7 +4,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
-import { copyToClipboard } from "@/lib/utils";
 import { useSession } from "@/lib/session";
 import { useInstanceSettings } from "@/lib/instance";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -12,13 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import type { InstanceSettings, PanelBackupList } from "@/lib/types";
 
-async function copyText(value: string, label: string) {
-  if (await copyToClipboard(value)) {
-    toast.success(`${label} copied`);
-  } else {
-    toast.error("Clipboard is unavailable. Select the value and copy it manually.");
-  }
-}
+import { copyWithToast as copyText } from "@/shared/hooks/use-copy";
 
 /** A network-address field masked by default, with show/hide and copy. */
 function MaskedIPField({

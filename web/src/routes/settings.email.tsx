@@ -10,14 +10,7 @@ import { Input, Label, Select, Switch } from "@/components/ui/input";
 import { useInstanceSettings } from "@/lib/instance";
 import type { EmailSettings } from "@/lib/types";
 
-async function copyText(value: string, label: string) {
-  try {
-    await navigator.clipboard.writeText(value);
-    toast.success(`${label} copied`);
-  } catch {
-    toast.error("Clipboard is unavailable. Select the value and copy it manually.");
-  }
-}
+import { copyWithToast as copyText } from "@/shared/hooks/use-copy";
 
 interface EmailForm {
   enabled: boolean;

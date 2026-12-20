@@ -79,13 +79,10 @@ interface DbForm {
   publicPort: string;
 }
 
+import { copyWithToast } from "@/shared/hooks/use-copy";
+
 async function copyText(label: string, value: string) {
-  try {
-    await navigator.clipboard.writeText(value);
-    toast.success(`${label} copied`);
-  } catch {
-    toast.error("Clipboard is unavailable on this origin.");
-  }
+  await copyWithToast(value, label);
 }
 
 /**

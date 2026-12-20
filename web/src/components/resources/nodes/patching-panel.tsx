@@ -11,7 +11,7 @@ import {
   Wrench,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api, ApiError, formatDate } from "@/lib/api";
+import { api, formatDate } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Select } from "@/components/ui/input";
@@ -20,9 +20,8 @@ import { Table, Td, Th, Tr } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
 import type { PatchRun, PatchStatus } from "@/lib/types";
 
-function errorMessage(error: unknown, fallback: string) {
-  return error instanceof ApiError ? error.message : fallback;
-}
+import { errorMessage } from "@/shared/lib/errors";
+import { formatDuration } from "@/shared/lib/format";
 
 function timeAgo(iso: string | undefined): string {
   if (!iso) return "Never";
@@ -34,13 +33,6 @@ function timeAgo(iso: string | undefined): string {
   if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
   const days = Math.floor(hours / 24);
   return `${days} day${days === 1 ? "" : "s"} ago`;
-}
-
-function formatDuration(ms: number) {
-  if (ms <= 0) return "—";
-  const seconds = Math.floor(ms / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
 /**
