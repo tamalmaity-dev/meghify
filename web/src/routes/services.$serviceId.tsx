@@ -65,6 +65,7 @@ export function ServiceDetailPage() {
     SECTIONS.some((s) => s.key === initialSection) ? (initialSection as Section) : "general",
   );
   const [form, setForm] = useState({ name: "", description: "", endpointHost: "" });
+  const [configDraft, setConfigDraft] = useState<Record<string, string>>({});
   const [composeOpen, setComposeOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [revealCredentials, setRevealCredentials] = useState(false);
@@ -85,6 +86,7 @@ export function ServiceDetailPage() {
         description: service.description ?? "",
         endpointHost: service.endpointHost ?? "",
       });
+      setConfigDraft({ ...(service.configValues ?? {}) });
     }
   }, [service?.id, service?.updatedAt]);
 
@@ -136,14 +138,26 @@ export function ServiceDetailPage() {
   };
 
   const save = useMutation({
-    mutationFn: () =>
-      api.put<Service>(`/services/${serviceId}`, {
+    mutationFn: () => {
+      const configPayload: Record<string, string> = {};
+      for (const field of service?.configFields ?? []) {
+        const val = (configDraft[field.key] ?? "").trim();
+        if (field.type === "password") {
+          if (val !== "") configPayload[field.key] = val;
+        } else if (val !== (service?.configValues?.[field.key] ?? "")) {
+          configPayload[field.key] = val;
+        }
+      }
+      return api.put<Service>(`/services/${serviceId}`, {
         name: form.name.trim(),
         description: form.description,
         endpointHost: form.endpointHost.trim(),
-      }),
+        config: Object.keys(configPayload).length > 0 ? configPayload : undefined,
+      });
+    },
     onSuccess: async () => {
-      toast.success("Service details saved");
+      toast.success("Service configuration saved");
+      await queryClient.invalidateQueries({ queryKey: ["service-compose", serviceId] });
       await invalidate();
     },
     onError: (error) => toast.error(errorText(error)),
@@ -241,10 +255,16 @@ export function ServiceDetailPage() {
 
   const deploying = service.status === "deploying";
   const running = service.status === "running";
+  const configDirty = (service.configFields ?? []).some((field) => {
+    const draftVal = (configDraft[field.key] ?? "").trim();
+    if (field.type === "password") return draftVal !== "";
+    return draftVal !== (service.configValues?.[field.key] ?? "");
+  });
   const dirty =
     form.name.trim() !== service.name ||
     form.description !== (service.description ?? "") ||
-    form.endpointHost.trim() !== (service.endpointHost ?? "");
+    form.endpointHost.trim() !== (service.endpointHost ?? "") ||
+    configDirty;
   const runningContainers = containers.filter((c) => c.state === "running").length;
   const stoppedContainers = containers.length - runningContainers;
   const composeProject = `meghify-svc-${service.id.slice(0, 8)}`;
@@ -374,6 +394,8 @@ export function ServiceDetailPage() {
               service={service}
               form={form}
               onFormChange={setForm}
+              configDraft={configDraft}
+              onConfigChange={setConfigDraft}
               isAdmin={isAdmin}
               label={label}
               monogram={monogram}

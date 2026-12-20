@@ -1,16 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import type { Service, ServiceCredentials } from "@/lib/types";
+import type { Service, ServiceConfigField, ServiceCredentials } from "@/lib/types";
 
-export interface ServiceConfigField {
-  key: string;
-  label: string;
-  type: "text" | "email" | "password";
-  placeholder?: string;
-  hint?: string;
-  default?: string;
-  required?: boolean;
-}
+export type { ServiceConfigField };
 
 export interface ServiceCatalogEntry {
   kind: string;

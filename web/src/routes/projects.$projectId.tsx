@@ -1939,7 +1939,10 @@ export function ProjectDetailPage() {
         nodes={nodes.data ?? []}
         onChange={setServiceForm}
         onClose={() => setServiceForm(null)}
-        onCreated={() => setView("resources")}
+        onCreated={(created) => {
+          setView("resources");
+          void navigate({ to: "/services/$serviceId", params: { serviceId: created.id } });
+        }}
       />
 
       <Modal

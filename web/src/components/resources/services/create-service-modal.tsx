@@ -1,5 +1,3 @@
-import { useEffect, useState } from "react";
-import { Eye, EyeOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
@@ -17,13 +15,11 @@ export interface ServiceFormDraft {
 }
 
 /**
- * Reusable, schema-driven managed service creation modal.
- * Any service-specific inputs (e.g. Directus/PocketBase admin email or
- * optional password) are loaded dynamically from `GET /api/services/catalog`
- * so adding a new service requires zero per-service frontend form code.
- *
- * Services are created inside the project in `idle` state (`deploy: false`)
- * so the operator stays on the project page and clicks Deploy when ready.
+ * Lightweight managed service creation modal.
+ * Service-specific fields (e.g. Directus/PocketBase admin email & optional
+ * password) are edited inside the **Service configuration** card on the
+ * service detail page once created (`deploy: false`), keeping one unified
+ * schema-driven editor across every managed service.
  */
 export function CreateServiceModal({
   value,
@@ -43,39 +39,11 @@ export function CreateServiceModal({
   onCreated: (service: Service) => void;
 }) {
   const catalogQuery = useServiceCatalog();
-  const [configValues, setConfigValues] = useState<Record<string, string>>({});
-  const [showPasswords, setShowPasswords] = useState<Record<string, boolean>>({});
-
   const entry = catalogQuery.data?.find((item) => item.kind === value?.kind);
-  const fields = entry?.configFields ?? [];
-
-  useEffect(() => {
-    if (!value) {
-      setConfigValues({});
-      setShowPasswords({});
-      return;
-    }
-    const defaults: Record<string, string> = {};
-    for (const field of fields) {
-      if (field.default) defaults[field.key] = field.default;
-    }
-    setConfigValues(defaults);
-    setShowPasswords({});
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value?.kind, value !== null, catalogQuery.data]);
-
-  const missingRequired = fields.some(
-    (field) => field.required && !(configValues[field.key] ?? "").trim(),
-  );
 
   const create = useApiMutation<void, Service>({
     mutationFn: () => {
       if (!value) throw new Error("No service selected");
-      const config: Record<string, string> = {};
-      for (const field of fields) {
-        const raw = (configValues[field.key] ?? "").trim();
-        if (raw) config[field.key] = raw;
-      }
       return servicesApi.create({
         environmentId,
         kind: value.kind,
@@ -83,12 +51,12 @@ export function CreateServiceModal({
         nodeId: value.nodeId,
         endpointHost: value.endpointHost.trim(),
         description: value.description.trim(),
-        config: Object.keys(config).length > 0 ? config : undefined,
         deploy: false,
       });
     },
     invalidates: [serviceKeys.all],
-    success: (created) => `${created.name} added — open it and click Deploy when ready`,
+    success: (created) =>
+      `${created.name} created — review Service configuration and click Deploy when ready`,
     onSuccess: (created) => {
       onClose();
       onCreated(created);
@@ -100,7 +68,7 @@ export function CreateServiceModal({
       open={value !== null}
       onClose={onClose}
       title={`Configure ${entry?.label ?? title}`}
-      description="Meghify prepares the stack definition, config files and credentials inside this project. Open the service and click Deploy whenever you are ready."
+      description="Meghify prepares the stack definition, config files and auto-generated credentials, then opens the service page so you can complete configuration and click Deploy."
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={create.isPending}>
@@ -110,15 +78,11 @@ export function CreateServiceModal({
             loading={create.isPending}
             variant="primary"
             disabled={
-              !value ||
-              value.name.trim() === "" ||
-              environmentId === "" ||
-              missingRequired ||
-              create.isPending
+              !value || value.name.trim() === "" || environmentId === "" || create.isPending
             }
             onClick={() => create.mutate()}
           >
-            {create.isPending ? "Creating…" : "Create service"}
+            {create.isPending ? "Creating…" : "Create & configure"}
           </Button>
         </>
       }
@@ -134,57 +98,6 @@ export function CreateServiceModal({
               autoFocus
             />
           </FormField>
-
-          {fields.map((field) => {
-            const isPassword = field.type === "password";
-            const visible = isPassword && Boolean(showPasswords[field.key]);
-            return (
-              <FormField
-                key={field.key}
-                label={field.required ? `${field.label} *` : field.label}
-                htmlFor={`service-cfg-${field.key}`}
-                hint={field.hint}
-              >
-                <div className="relative">
-                  <Input
-                    id={`service-cfg-${field.key}`}
-                    type={isPassword ? (visible ? "text" : "password") : field.type}
-                    value={configValues[field.key] ?? ""}
-                    onChange={(event) =>
-                      setConfigValues((prev) => ({
-                        ...prev,
-                        [field.key]: event.target.value,
-                      }))
-                    }
-                    placeholder={field.placeholder}
-                    className={isPassword ? "pr-9" : undefined}
-                    autoComplete="off"
-                  />
-                  {isPassword && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon"
-                      className="absolute top-1/2 right-1 h-7 w-7 -translate-y-1/2"
-                      title={visible ? "Hide password" : "Show password"}
-                      onClick={() =>
-                        setShowPasswords((prev) => ({
-                          ...prev,
-                          [field.key]: !prev[field.key],
-                        }))
-                      }
-                    >
-                      {visible ? (
-                        <EyeOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" />
-                      )}
-                    </Button>
-                  )}
-                </div>
-              </FormField>
-            );
-          })}
 
           <FormField label="Description" htmlFor="service-description">
             <Input

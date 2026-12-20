@@ -416,6 +416,16 @@ export interface ServiceContainerRow {
   state: string;
 }
 
+export interface ServiceConfigField {
+  key: string;
+  label: string;
+  type: "text" | "email" | "password";
+  placeholder?: string;
+  hint?: string;
+  default?: string;
+  required?: boolean;
+}
+
 export interface Service {
   id: string;
   environmentId: string;
@@ -436,6 +446,8 @@ export interface Service {
   apiUrl?: string;
   suggestedEndpointHost?: string;
   containers?: ServiceContainerRow[];
+  configFields?: ServiceConfigField[];
+  configValues?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
 }

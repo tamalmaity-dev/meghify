@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
+import { FormField } from "@/shared/ui/form-field";
 import { cn } from "@/lib/utils";
 import type { Service } from "@/lib/types";
 import type { DatabaseCredItem } from "./compose";
@@ -14,6 +15,8 @@ export function ServiceGeneralTab({
   service,
   form,
   onFormChange,
+  configDraft,
+  onConfigChange,
   isAdmin,
   label,
   monogram,
@@ -27,6 +30,8 @@ export function ServiceGeneralTab({
   service: Service;
   form: ServiceFormState;
   onFormChange: (next: ServiceFormState) => void;
+  configDraft: Record<string, string>;
+  onConfigChange: (next: Record<string, string>) => void;
   isAdmin: boolean;
   label: string;
   monogram: string;
@@ -38,7 +43,10 @@ export function ServiceGeneralTab({
   onOpenCompose: () => void;
 }) {
   const [revealedDbCreds, setRevealedDbCreds] = useState<Record<string, boolean>>({});
+  const [revealedConfigKeys, setRevealedConfigKeys] = useState<Record<string, boolean>>({});
   const containers = service.containers ?? [];
+  const configFields = service.configFields ?? [];
+  const showServiceConfig = isAdmin && (configFields.length > 0 || dbCreds.length > 0);
 
   return (
     <>
@@ -167,64 +175,127 @@ export function ServiceGeneralTab({
         </CardContent>
       </Card>
 
-      {isAdmin && dbCreds.length > 0 && (
+      {showServiceConfig && (
         <Card>
           <CardHeader>
             <CardTitle>Service configuration</CardTitle>
             <span className="text-[11px] text-faint">
-              Database credentials detected in this stack
+              Saved to the database &amp; applied to Docker Compose on deploy
             </span>
           </CardHeader>
-          <CardContent>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {dbCreds.map((item) => {
-                const shown = !item.secret || Boolean(revealedDbCreds[item.id]);
-                return (
-                  <div key={item.id} className="space-y-1.5">
-                    <Label>{item.label}</Label>
-                    <div className="flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-line bg-recessed px-2.5 py-1.5">
-                      <span
-                        className={cn(
-                          "min-w-0 flex-1 truncate font-mono text-[12px]",
-                          shown ? "text-ink" : "tracking-wider text-faint",
+          <CardContent className="space-y-4">
+            {configFields.length > 0 && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                {configFields.map((field) => {
+                  const isPassword = field.type === "password";
+                  const visible = isPassword && Boolean(revealedConfigKeys[field.key]);
+                  return (
+                    <FormField
+                      key={field.key}
+                      label={field.required ? `${field.label} *` : field.label}
+                      htmlFor={`svc-cfg-${field.key}`}
+                      hint={field.hint}
+                    >
+                      <div className="relative">
+                        <Input
+                          id={`svc-cfg-${field.key}`}
+                          type={isPassword ? (visible ? "text" : "password") : field.type}
+                          value={configDraft[field.key] ?? ""}
+                          disabled={!isAdmin}
+                          onChange={(event) =>
+                            onConfigChange({
+                              ...configDraft,
+                              [field.key]: event.target.value,
+                            })
+                          }
+                          placeholder={field.placeholder}
+                          className={isPassword ? "pr-9" : undefined}
+                          autoComplete="off"
+                        />
+                        {isPassword && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="absolute top-1/2 right-1 h-7 w-7 -translate-y-1/2"
+                            title={visible ? "Hide password" : "Show password"}
+                            onClick={() =>
+                              setRevealedConfigKeys((prev) => ({
+                                ...prev,
+                                [field.key]: !prev[field.key],
+                              }))
+                            }
+                          >
+                            {visible ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                          </Button>
                         )}
-                      >
-                        {shown ? item.value : "••••••••••••••••"}
-                      </span>
-                      {item.secret && (
+                      </div>
+                    </FormField>
+                  );
+                })}
+              </div>
+            )}
+
+            {dbCreds.length > 0 && (
+              <div
+                className={cn(
+                  "grid gap-3 sm:grid-cols-2",
+                  configFields.length > 0 && "border-t border-line/50 pt-4",
+                )}
+              >
+                {dbCreds.map((item) => {
+                  const shown = !item.secret || Boolean(revealedDbCreds[item.id]);
+                  return (
+                    <div key={item.id} className="space-y-1.5">
+                      <Label>{item.label}</Label>
+                      <div className="flex items-center gap-1.5 rounded-[var(--radius-sm)] border border-line bg-recessed px-2.5 py-1.5">
+                        <span
+                          className={cn(
+                            "min-w-0 flex-1 truncate font-mono text-[12px]",
+                            shown ? "text-ink" : "tracking-wider text-faint",
+                          )}
+                        >
+                          {shown ? item.value : "••••••••••••••••"}
+                        </span>
+                        {item.secret && (
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-6 w-6 shrink-0"
+                            title={shown ? "Hide value" : "Reveal value"}
+                            onClick={() =>
+                              setRevealedDbCreds((prev) => ({
+                                ...prev,
+                                [item.id]: !prev[item.id],
+                              }))
+                            }
+                          >
+                            {shown ? (
+                              <EyeOff className="h-3.5 w-3.5" />
+                            ) : (
+                              <Eye className="h-3.5 w-3.5" />
+                            )}
+                          </Button>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon"
                           className="h-6 w-6 shrink-0"
-                          title={shown ? "Hide value" : "Reveal value"}
-                          onClick={() =>
-                            setRevealedDbCreds((prev) => ({
-                              ...prev,
-                              [item.id]: !prev[item.id],
-                            }))
-                          }
+                          title={`Copy ${item.label}`}
+                          onClick={() => void copyText(item.label, item.value)}
                         >
-                          {shown ? (
-                            <EyeOff className="h-3.5 w-3.5" />
-                          ) : (
-                            <Eye className="h-3.5 w-3.5" />
-                          )}
+                          <Copy className="h-3.5 w-3.5" />
                         </Button>
-                      )}
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        className="h-6 w-6 shrink-0"
-                        title={`Copy ${item.label}`}
-                        onClick={() => void copyText(item.label, item.value)}
-                      >
-                        <Copy className="h-3.5 w-3.5" />
-                      </Button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </CardContent>
         </Card>
       )}
