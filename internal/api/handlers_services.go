@@ -140,7 +140,12 @@ func (s *Server) servicePayload(ctx context.Context, service *db.Service, withCo
 			}
 		}
 	}
-	payload.PendingRedeploy = service.DeployedComposeHash != "" &&
+	// While a deploy is already running its saved definition is being
+	// applied — don't also flag it as pending (the badge would flash next
+	// to "deploying" after saving a hostname/env change that auto-queued
+	// a redeploy). It returns if that deploy fails.
+	payload.PendingRedeploy = service.Status != db.StatusDeploying &&
+		service.DeployedComposeHash != "" &&
 		db.ServiceComposeHash(service.Compose) != service.DeployedComposeHash
 	return payload
 }

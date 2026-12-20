@@ -308,7 +308,7 @@ export function ServiceDetailPage() {
         description={`${label} managed service${service.description ? ` - ${service.description}` : ""}`}
         actions={
           <div className="flex items-center gap-2">
-            {service.pendingRedeploy && (
+            {service.pendingRedeploy && service.status !== "deploying" && (
               <span title="Saved compose or environment changes are not deployed yet">
                 <Badge className="border-warn/25 bg-warn/12 text-warn">Pending redeploy</Badge>
               </span>

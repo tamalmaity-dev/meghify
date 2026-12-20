@@ -188,6 +188,31 @@ func TestManagedServiceHostUpdateKeepsSecretsAndRerenders(t *testing.T) {
 	if pending, err := server.store.Jobs.PendingCount(context.Background()); err != nil || pending == 0 {
 		t.Errorf("host change with changed compose did not queue a redeploy (pending=%d, err=%v)", pending, err)
 	}
+	var updatePayload servicePayload
+	if err := json.Unmarshal(updateRec.Body.Bytes(), &updatePayload); err != nil {
+		t.Fatal(err)
+	}
+	if updatePayload.PendingRedeploy {
+		t.Error("pending-redeploy badge must stay hidden while the auto-queued redeploy is in flight")
+	}
+	// A saved-but-undeployed definition is only flagged once no deploy is
+	// running (e.g. after a config/env save that does not auto-deploy).
+	ctx := context.Background()
+	if err := server.store.Resources.PatchServiceDeployedHash(ctx, created.ID, "old-deployed-hash"); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.store.Resources.PatchServiceStatus(ctx, created.ID, db.StatusRunning); err != nil {
+		t.Fatal(err)
+	}
+	getRec := httptest.NewRecorder()
+	router.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, "/services/"+created.ID, nil))
+	var getPayload servicePayload
+	if err := json.Unmarshal(getRec.Body.Bytes(), &getPayload); err != nil {
+		t.Fatal(err)
+	}
+	if !getPayload.PendingRedeploy {
+		t.Error("saved-but-undeployed definition should flag pending redeploy when running")
+	}
 }
 
 func drainPendingJobs(t *testing.T, server *Server) {
