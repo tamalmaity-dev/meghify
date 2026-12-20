@@ -458,6 +458,10 @@ export interface Service {
   searchIndexing?: boolean;
   wwwRedirect?: string;
   tlsEnabled?: boolean;
+  redirectHttps?: boolean;
+  /** "matches", "mismatch" or "" when never checked. */
+  dnsStatus?: string;
+  dnsCheckedAt?: string;
   configFields?: ServiceConfigField[];
   configValues?: Record<string, string>;
   createdAt: string;

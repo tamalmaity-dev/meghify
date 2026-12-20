@@ -292,9 +292,16 @@ type Service struct {
 	WWWRedirect    string `json:"wwwRedirect"`
 	// TlsEnabled serves the public routes over HTTPS (Let's Encrypt);
 	// false serves plain HTTP only (domain dialog protocol choice).
-	TlsEnabled bool      `json:"tlsEnabled"`
-	CreatedAt  time.Time `json:"createdAt"`
-	UpdatedAt  time.Time `json:"updatedAt"`
+	TlsEnabled bool `json:"tlsEnabled"`
+	// RedirectHTTPS sends plain-HTTP requests for the service host to
+	// HTTPS (routing-only option, same as application domains).
+	RedirectHTTPS bool `json:"redirectHttps"`
+	// DNSStatus is the cached outcome of the last DNS check for the
+	// public hostname: "matches", "mismatch" or "" (never checked).
+	DNSStatus    string     `json:"dnsStatus"`
+	DNSCheckedAt *time.Time `json:"dnsCheckedAt,omitempty"`
+	CreatedAt    time.Time  `json:"createdAt"`
+	UpdatedAt    time.Time  `json:"updatedAt"`
 }
 
 // Database is a provisioned database instance.

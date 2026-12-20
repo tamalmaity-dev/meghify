@@ -368,6 +368,8 @@ func (s *Server) Router() http.Handler {
 			r.Get("/{id}", s.getService)
 			r.Get("/{id}/logs", s.serviceLogs)
 			r.Get("/{id}/metrics", s.serviceMetrics)
+			r.Post("/{id}/check-domain", s.checkServiceDomain)
+			r.Post("/{id}/certificate", s.checkServiceCertificate)
 			r.Group(func(r chi.Router) {
 				r.Use(s.authMW.RequireAdmin)
 				r.Post("/", s.createService)

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tamalmaity-dev/meghify/internal/db"
 	"github.com/tamalmaity-dev/meghify/internal/deploy"
@@ -96,6 +97,69 @@ func (s *Server) randomEndpointHost(ctx context.Context, prefix, name, nodeID st
 		return ""
 	}
 	return fmt.Sprintf("%s.%s.sslip.io", hostPrefix, ip)
+}
+
+// serviceHostname returns the service's public hostname without scheme/port.
+func serviceHostname(service *db.Service) string {
+	if service == nil {
+		return ""
+	}
+	host := strings.SplitN(service.EndpointHost, ":", 2)[0]
+	return strings.TrimSuffix(strings.TrimSpace(host), ".")
+}
+
+// checkServiceDomain resolves the service's public hostname and compares it
+// with the public IPv4 of the node that serves the stack (mirrors the
+// application domain DNS check column). The outcome is cached on the row so
+// the Domains tab can show it across reloads.
+func (s *Server) checkServiceDomain(w http.ResponseWriter, r *http.Request) {
+	service, ok := s.serviceFromParam(w, r)
+	if !ok {
+		return
+	}
+	host := serviceHostname(service)
+	if host == "" {
+		writeError(w, http.StatusBadRequest, "service has no public hostname")
+		return
+	}
+	status := "mismatch"
+	if want := s.s3NodeIPv4(r.Context(), service.NodeID); want != "" {
+		lookupCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		if addresses, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host); err == nil {
+			for _, address := range addresses {
+				if address.IP.String() == want {
+					status = "matches"
+					break
+				}
+			}
+		}
+	}
+	now := time.Now().UTC()
+	if err := s.store.Resources.PatchServiceDomainCheck(r.Context(), service.ID, status, now); err != nil {
+		mapError(w, err)
+		return
+	}
+	service.DNSStatus = status
+	service.DNSCheckedAt = &now
+	s.audit(r.Context(), r, "service.dns_check", "service", service.ID, map[string]any{"status": status})
+	writeJSON(w, http.StatusOK, s.servicePayload(r.Context(), service, false))
+}
+
+// checkServiceCertificate inspects the live TLS certificate presented on the
+// service's public hostname (the same diagnostic applications expose in
+// their Domains tab).
+func (s *Server) checkServiceCertificate(w http.ResponseWriter, r *http.Request) {
+	service, ok := s.serviceFromParam(w, r)
+	if !ok {
+		return
+	}
+	host := serviceHostname(service)
+	if host == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"host": "", "error": "service has no public hostname"})
+		return
+	}
+	writeJSON(w, http.StatusOK, inspectLiveCertificate(host))
 }
 
 // serviceConfiguration derives the structured configuration panel entries

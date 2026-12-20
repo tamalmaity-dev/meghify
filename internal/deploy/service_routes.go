@@ -22,6 +22,9 @@ type ServiceRouteOptions struct {
 	// TLSEnabled publishes HTTPS routers (Let's Encrypt); false serves the
 	// plain-HTTP routers only (domain dialog protocol = http).
 	TLSEnabled bool
+	// RedirectHTTPS makes the plain-HTTP routers redirect to HTTPS
+	// (routing-only toggle in the Domains tab, like application domains).
+	RedirectHTTPS bool
 }
 
 // ServiceDynamicConfigYAML renders Traefik file-provider routing for a
@@ -58,6 +61,14 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 			"        replacement: " + yamlString("https://"+canonical+"$1") + "\n" +
 			"        permanent: true\n")
 	}
+	// Plain-HTTP requests redirect to HTTPS (before other middlewares) when
+	// the service publishes TLS and the redirect toggle is on.
+	var httpMiddlewares []string
+	if opts.TLSEnabled && opts.RedirectHTTPS {
+		httpMiddlewares = append(httpMiddlewares, slug+"-redirect-https")
+		middlewareDefs.WriteString("    " + slug + "-redirect-https:\n      redirectScheme:\n" +
+			"        scheme: https\n        permanent: true\n")
+	}
 	// Per-route root redirects (e.g. PocketBase "/" -> "/_"): bare-root
 	// requests bounce to the dashboard path instead of the container's
 	// API-style 404. The regex anchors to the exact root (optional query
@@ -75,10 +86,14 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 			"        replacement: " + yamlString("https://"+canonical+route.RedirectTo+"$1") + "\n" +
 			"        permanent: true\n")
 	}
-	writeMiddlewares := func(routeIndex int) {
-		names := middlewares
+	writeMiddlewares := func(routeIndex int, plainHTTP bool) {
+		names := make([]string, 0, len(middlewares)+2)
+		if plainHTTP {
+			names = append(names, httpMiddlewares...)
+		}
+		names = append(names, middlewares...)
 		if redirect, ok := rootRedirects[routeIndex]; ok {
-			names = append(append([]string{}, middlewares...), redirect)
+			names = append(names, redirect)
 		}
 		if len(names) == 0 {
 			return
@@ -112,7 +127,7 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 			out.WriteString("      entryPoints:\n        - https\n")
 			out.WriteString("      rule: " + yamlString(rule) + "\n")
 			out.WriteString("      service: " + key + "\n")
-			writeMiddlewares(i)
+			writeMiddlewares(i, false)
 			if certResolver {
 				out.WriteString("      tls:\n        certResolver: letsencrypt\n")
 			} else {
@@ -123,7 +138,7 @@ func ServiceDynamicConfigYAML(serviceID, host string, routes []services.Route, c
 		out.WriteString("      entryPoints:\n        - http\n")
 		out.WriteString("      rule: " + yamlString(rule) + "\n")
 		out.WriteString("      service: " + key + "\n")
-		writeMiddlewares(i)
+		writeMiddlewares(i, true)
 	}
 	out.WriteString("  services:\n")
 	for i, route := range routes {
@@ -201,7 +216,7 @@ func (p *Pipeline) ClearServiceRoutes(ctx context.Context, nodeID, serviceID str
 // Defaults (gzip + indexing on) apply when the row cannot be read, matching
 // the column defaults for rows created before the options existed.
 func (p *Pipeline) serviceRouteOptions(ctx context.Context, serviceID string) ServiceRouteOptions {
-	opts := ServiceRouteOptions{Gzip: true, SearchIndexing: true, TLSEnabled: true}
+	opts := ServiceRouteOptions{Gzip: true, SearchIndexing: true, TLSEnabled: true, RedirectHTTPS: true}
 	if p.store == nil {
 		return opts
 	}
@@ -214,6 +229,7 @@ func (p *Pipeline) serviceRouteOptions(ctx context.Context, serviceID string) Se
 		SearchIndexing: service.SearchIndexing,
 		WWWRedirect:    service.WWWRedirect,
 		TLSEnabled:     service.TlsEnabled,
+		RedirectHTTPS:  service.RedirectHTTPS,
 	}
 }
 

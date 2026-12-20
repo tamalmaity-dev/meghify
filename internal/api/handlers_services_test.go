@@ -53,6 +53,8 @@ func newManagedServiceTestServer(t *testing.T) (*Server, http.Handler, string) {
 		r.Delete("/{id}", server.deleteService)
 		r.Post("/{id}/deploy", server.deployService)
 		r.Post("/{id}/regenerate-host", server.regenerateServiceHost)
+		r.Post("/{id}/check-domain", server.checkServiceDomain)
+		r.Post("/{id}/certificate", server.checkServiceCertificate)
 		r.Get("/{id}/credentials", server.serviceCredentials)
 	})
 	return server, router, "env-1"
@@ -324,6 +326,98 @@ func TestPocketBaseRegeneratedHostSavesAndStaysBare(t *testing.T) {
 	}
 	if creds.Endpoint != wantBase || creds.DashboardURL != wantBase {
 		t.Fatalf("credentials payload should use the new bare host: %+v", creds)
+	}
+}
+
+func TestServiceDomainDiagnosticsAndRedirectToggle(t *testing.T) {
+	server, router, envID := newManagedServiceTestServer(t)
+	ctx := context.Background()
+	if err := server.store.SetSetting(ctx, settingPublicIPv4, "203.0.113.10"); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/services",
+		strings.NewReader(`{"environmentId":"`+envID+`","kind":"pocketbase","name":"pocketbase","endpointHost":"app.example.com"}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d: %s", rec.Code, rec.Body.String())
+	}
+	var created servicePayload
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if !created.RedirectHTTPS {
+		t.Fatal("new services must default to HTTP->HTTPS redirect enabled")
+	}
+	if err := server.store.Resources.PatchServiceStatus(ctx, created.ID, db.StatusRunning); err != nil {
+		t.Fatal(err)
+	}
+	drainPendingJobs(t, server)
+
+	// Hostname routing options toggle through a routing-only save: no
+	// deploy queued, status untouched.
+	offRec := httptest.NewRecorder()
+	router.ServeHTTP(offRec, httptest.NewRequest(http.MethodPut, "/services/"+created.ID,
+		strings.NewReader(`{"redirectHttps":false}`)))
+	if offRec.Code != http.StatusOK {
+		t.Fatalf("redirect toggle = %d: %s", offRec.Code, offRec.Body.String())
+	}
+	var offPayload servicePayload
+	if err := json.Unmarshal(offRec.Body.Bytes(), &offPayload); err != nil {
+		t.Fatal(err)
+	}
+	if offPayload.RedirectHTTPS || offPayload.Status != db.StatusRunning {
+		t.Fatalf("redirect toggle should be routing-only: %+v", offPayload)
+	}
+	if pending, err := server.store.Jobs.PendingCount(ctx); err != nil || pending != 0 {
+		t.Fatalf("redirect toggle queued a deploy (pending=%d, err=%v)", pending, err)
+	}
+	stored, err := server.store.Resources.ServiceByID(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.RedirectHTTPS {
+		t.Fatal("redirectHttps was not persisted")
+	}
+
+	// DNS check compares the resolved host with the node public IPv4;
+	// localhost resolves to 127.0.0.1, so against 203.0.113.10 it is a
+	// mismatch (deterministic, no external DNS dependency).
+	stored.EndpointHost = "localhost"
+	if err := server.store.Resources.UpdateService(ctx, stored); err != nil {
+		t.Fatal(err)
+	}
+	checkRec := httptest.NewRecorder()
+	router.ServeHTTP(checkRec, httptest.NewRequest(http.MethodPost, "/services/"+created.ID+"/check-domain", nil))
+	if checkRec.Code != http.StatusOK {
+		t.Fatalf("check-domain = %d: %s", checkRec.Code, checkRec.Body.String())
+	}
+	var checked servicePayload
+	if err := json.Unmarshal(checkRec.Body.Bytes(), &checked); err != nil {
+		t.Fatal(err)
+	}
+	if checked.DNSStatus != "mismatch" || checked.DNSCheckedAt == nil {
+		t.Fatalf("dns check not reflected in payload: %+v", checked)
+	}
+	stored, err = server.store.Resources.ServiceByID(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.DNSStatus != "mismatch" || stored.DNSCheckedAt == nil {
+		t.Fatalf("dns check not persisted: %+v", stored)
+	}
+
+	// Live certificate inspection answers with the DomainCertificate shape.
+	certRec := httptest.NewRecorder()
+	router.ServeHTTP(certRec, httptest.NewRequest(http.MethodPost, "/services/"+created.ID+"/certificate", nil))
+	if certRec.Code != http.StatusOK {
+		t.Fatalf("certificate = %d: %s", certRec.Code, certRec.Body.String())
+	}
+	var cert map[string]any
+	if err := json.Unmarshal(certRec.Body.Bytes(), &cert); err != nil {
+		t.Fatal(err)
+	}
+	if cert["host"] != "localhost" {
+		t.Fatalf("certificate host = %v, want localhost", cert["host"])
 	}
 }
 

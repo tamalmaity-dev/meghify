@@ -19,7 +19,6 @@ import (
 	"github.com/tamalmaity-dev/meghify/internal/github"
 )
 
-
 func (s *Server) listApplications(w http.ResponseWriter, r *http.Request) {
 	apps, err := s.store.Applications.ListApplications(r.Context())
 	if err != nil {
@@ -790,13 +789,18 @@ func (s *Server) checkDomainCertificate(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	host := strings.TrimSuffix(strings.TrimSpace(strings.SplitN(domain.Host, ":", 2)[0]), ".")
-	result := map[string]any{"host": host}
 	if host == "" {
-		result["error"] = "domain has no hostname"
-		writeJSON(w, http.StatusOK, result)
+		writeJSON(w, http.StatusOK, map[string]any{"host": host, "error": "domain has no hostname"})
 		return
 	}
+	writeJSON(w, http.StatusOK, inspectLiveCertificate(host))
+}
 
+// inspectLiveCertificate dials host:443 and reports the certificate the
+// proxy actually presents, mirroring the DomainCertificate payload used by
+// application and managed-service domains.
+func inspectLiveCertificate(host string) map[string]any {
+	result := map[string]any{"host": host}
 	dialer := &net.Dialer{Timeout: 8 * time.Second}
 	insecure, err := tls.DialWithDialer(dialer, "tcp", net.JoinHostPort(host, "443"), &tls.Config{
 		ServerName:         host,
@@ -804,15 +808,13 @@ func (s *Server) checkDomainCertificate(w http.ResponseWriter, r *http.Request) 
 	})
 	if err != nil {
 		result["error"] = err.Error()
-		writeJSON(w, http.StatusOK, result)
-		return
+		return result
 	}
 	state := insecure.ConnectionState()
 	insecure.Close()
 	if len(state.PeerCertificates) == 0 {
 		result["error"] = "the server did not present a certificate"
-		writeJSON(w, http.StatusOK, result)
-		return
+		return result
 	}
 	cert := state.PeerCertificates[0]
 	now := time.Now()
@@ -837,7 +839,7 @@ func (s *Server) checkDomainCertificate(w http.ResponseWriter, r *http.Request) 
 	if verifyErr != nil && valid {
 		result["verifyError"] = verifyErr.Error()
 	}
-	writeJSON(w, http.StatusOK, result)
+	return result
 }
 
 func (s *Server) checkApplicationDomains(w http.ResponseWriter, r *http.Request) {

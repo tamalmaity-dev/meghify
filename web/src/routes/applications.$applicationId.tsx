@@ -35,7 +35,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { api, formatDate, streamEvents } from "@/lib/api";
+import { api, streamEvents } from "@/lib/api";
 import { useSession } from "@/lib/session";
 import { PageHeader } from "@/components/app-shell";
 import { XTerminal } from "@/components/terminal";
@@ -67,6 +67,8 @@ import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
 import { DomainFields } from "@/components/resources/shared/domain-fields";
+import { AcmeInfoBanner, DnsStatusPill } from "@/components/resources/shared/domain-status";
+import { TlsCertificateModal } from "@/components/resources/shared/tls-certificate-modal";
 import { StatusBadge } from "@/components/ui/badge";
 import { Table, TableToolbar, Td, Th, Tr } from "@/components/ui/table";
 import { cn } from "@/lib/utils";
@@ -1074,7 +1076,6 @@ function DomainsCard({
   domains: Domain[];
 }) {
   const queryClient = useQueryClient();
-  const { acmeEmail } = useSession();
   const [query, setQuery] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Domain | null>(null);
@@ -1271,18 +1272,7 @@ function DomainsCard({
               <option value="disabled">Disabled</option>
             </Select>
           </div>
-          <div className="flex items-start gap-2 border-b border-line/50 bg-recessed/35 px-3.5 py-2 text-[10.5px] leading-5 text-muted">
-            <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ok" />
-            <span>
-              HTTPS certificates are requested automatically once DNS matches. Let's Encrypt
-              account:{" "}
-              <span className="font-mono text-[10px] text-ink">
-                {acmeEmail || "not configured"}
-              </span>
-              . The panel uses <code className="font-mono text-[10px] text-ink">ACME_EMAIL</code> when set,
-              otherwise the first admin's signup email. Ports 80/443 must be open.
-            </span>
-          </div>
+          <AcmeInfoBanner />
 
           {domains.length === 0 ? (
             <p className="px-4 py-6 text-center text-[12px] text-muted">
@@ -1350,22 +1340,10 @@ function DomainsCard({
                     />
                   </Td>
                   <Td>
-                    {domain.dnsStatus === "matches" ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-ok/25 bg-ok/12 px-2 py-0.5 text-[10.5px] font-medium text-ok">
-                        <span className="h-1.5 w-1.5 rounded-full bg-ok" />
-                        DNS matches
-                      </span>
-                    ) : domain.dnsStatus === "mismatch" ? (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-danger/25 bg-danger/12 px-2 py-0.5 text-[10.5px] font-medium text-danger">
-                        <span className="h-1.5 w-1.5 rounded-full bg-danger" />
-                        DNS mismatch
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-full border border-line/70 bg-subtle/75 px-2 py-0.5 text-[10.5px] font-medium text-muted">
-                        <span className="h-1.5 w-1.5 rounded-full bg-faint" />
-                        Not checked
-                      </span>
-                    )}
+                    <DnsStatusPill
+                      status={domain.dnsStatus}
+                      checkedAt={domain.dnsCheckedAt}
+                    />
                   </Td>
                   <Td align="right">
                     <div className="flex items-center justify-end gap-1">
@@ -1470,73 +1448,11 @@ function DomainsCard({
         {save.isError && <p className="text-[11px] text-danger">{errorText(save.error)}</p>}
       </Modal>
 
-      <Modal
+      <TlsCertificateModal
         open={certificateOpen}
         onClose={() => setCertificateOpen(false)}
-        title="TLS certificate"
-        description={
-          certificate
-            ? `Live certificate presented by ${certificate.host}:443`
-            : "Live TLS inspection"
-        }
-        footer={
-          <Button variant="primary" onClick={() => setCertificateOpen(false)}>
-            Close
-          </Button>
-        }
-      >
-        {certificate && (
-          <div className="space-y-3 text-[11.5px]">
-            {certificate.error ? (
-              <div className="flex items-start gap-2 rounded-md border border-danger/30 bg-danger/10 px-3 py-2 text-danger">
-                <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                <span>{certificate.error}</span>
-              </div>
-            ) : (
-              <>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-medium",
-                      certificate.trusted && certificate.valid
-                        ? "bg-ok/10 text-ok"
-                        : "bg-warn/10 text-warn",
-                    )}
-                  >
-                    <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                    {certificate.trusted && certificate.valid
-                      ? "Trusted certificate"
-                      : certificate.valid
-                        ? "Untrusted certificate"
-                        : "Invalid certificate"}
-                  </span>
-                  <span className="text-faint">
-                    {certificate.valid ? "Hostname and dates are valid" : "Check DNS and proxy logs"}
-                  </span>
-                </div>
-                <div className="divide-y divide-line/50 rounded-lg border border-line/70 bg-recessed/40 px-3 py-2">
-                  <Row label="Host" value={certificate.host} />
-                  <Row label="Issuer" value={certificate.issuerCommonName || certificate.issuer || "-"} />
-                  <Row label="Subject" value={certificate.subject || "-"} />
-                  <Row label="Valid from" value={formatDate(certificate.notBefore)} />
-                  <Row label="Valid until" value={formatDate(certificate.notAfter)} />
-                  <Row label="DNS names" value={(certificate.dnsNames ?? []).join(", ") || "-"} />
-                </div>
-                {!certificate.trusted && (
-                  <div className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn/10 px-3 py-2 text-warn">
-                    <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>
-                      Browsers will not trust this certificate. The proxy may still be serving its
-                      fallback certificate, or Let&apos;s Encrypt has not finished issuing one yet.
-                      {certificate.verifyError ? ` ${certificate.verifyError}` : ""}
-                    </span>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        )}
-      </Modal>
+        certificate={certificate}
+      />
     </>
   );
 }

@@ -38,6 +38,31 @@ func TestServiceDynamicConfigYAML(t *testing.T) {
 	}
 }
 
+func TestServiceDynamicConfigYAMLTLSRedirect(t *testing.T) {
+	routes := services.ExposedRoutes(services.KindPocketBase, "abc-123")
+	yaml := ServiceDynamicConfigYAML("abc-123", "example.com", routes, true, ServiceRouteOptions{
+		TLSEnabled: true, RedirectHTTPS: true, SearchIndexing: true, Gzip: true,
+	})
+	if !strings.Contains(yaml, "svc-abc-123-redirect-https:\n      redirectScheme:\n        scheme: https\n        permanent: true") {
+		t.Fatalf("missing redirectScheme middleware:\n%s", yaml)
+	}
+	if got := strings.Count(yaml, "- svc-abc-123-redirect-https"); got != 1 {
+		t.Fatalf("HTTP-to-HTTPS redirect must be attached to the plain-HTTP router only, found %d:\n%s", got, yaml)
+	}
+	off := ServiceDynamicConfigYAML("abc-123", "example.com", routes, true, ServiceRouteOptions{
+		TLSEnabled: true, RedirectHTTPS: false, SearchIndexing: true, Gzip: true,
+	})
+	if strings.Contains(off, "redirect-https") {
+		t.Fatalf("redirect middleware must be absent when RedirectHTTPS is off:\n%s", off)
+	}
+	noTLS := ServiceDynamicConfigYAML("abc-123", "example.com", routes, true, ServiceRouteOptions{
+		TLSEnabled: false, RedirectHTTPS: true, SearchIndexing: true, Gzip: true,
+	})
+	if strings.Contains(noTLS, "redirect-https") {
+		t.Fatalf("redirect middleware must be absent without TLS:\n%s", noTLS)
+	}
+}
+
 func TestServiceDynamicConfigYAMLDomainOptions(t *testing.T) {
 	routes := services.ExposedRoutes(services.KindPocketBase, "abc-123")
 	yaml := ServiceDynamicConfigYAML("abc-123", "example.com", routes, true, ServiceRouteOptions{

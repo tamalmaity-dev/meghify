@@ -54,6 +54,9 @@ type servicePayload struct {
 	SearchIndexing        bool                  `json:"searchIndexing"`
 	WWWRedirect           string                `json:"wwwRedirect"`
 	TlsEnabled            bool                  `json:"tlsEnabled"`
+	RedirectHTTPS         bool                  `json:"redirectHttps"`
+	DNSStatus             string                `json:"dnsStatus"`
+	DNSCheckedAt          *time.Time            `json:"dnsCheckedAt,omitempty"`
 	SuggestedEndpointHost string                `json:"suggestedEndpointHost,omitempty"`
 	Containers            []serviceContainerRow `json:"containers,omitempty"`
 	// ExposedServices lists the compose services published through the
@@ -79,6 +82,9 @@ func (s *Server) servicePayload(ctx context.Context, service *db.Service, withCo
 		SearchIndexing:   service.SearchIndexing,
 		WWWRedirect:      service.WWWRedirect,
 		TlsEnabled:       service.TlsEnabled,
+		RedirectHTTPS:    service.RedirectHTTPS,
+		DNSStatus:        service.DNSStatus,
+		DNSCheckedAt:     service.DNSCheckedAt,
 		CreatedAt:        service.CreatedAt,
 		UpdatedAt:        service.UpdatedAt,
 	}
@@ -315,6 +321,7 @@ func (s *Server) createService(w http.ResponseWriter, r *http.Request) {
 		GzipEnabled:    true,
 		SearchIndexing: true,
 		TlsEnabled:     true,
+		RedirectHTTPS:  true,
 	}
 	if kind == services.KindCompose {
 		service.Compose = req.Compose
@@ -412,6 +419,7 @@ type updateServiceRequest struct {
 	SearchIndexing *bool   `json:"searchIndexing,omitempty"`
 	WWWRedirect    *string `json:"wwwRedirect,omitempty"`
 	TlsEnabled     *bool   `json:"tlsEnabled,omitempty"`
+	RedirectHTTPS  *bool   `json:"redirectHttps,omitempty"`
 }
 
 func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
@@ -439,6 +447,10 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TlsEnabled != nil && *req.TlsEnabled != existing.TlsEnabled {
 		existing.TlsEnabled = *req.TlsEnabled
+		routingChanged = true
+	}
+	if req.RedirectHTTPS != nil && *req.RedirectHTTPS != existing.RedirectHTTPS {
+		existing.RedirectHTTPS = *req.RedirectHTTPS
 		routingChanged = true
 	}
 	if req.WWWRedirect != nil {
@@ -546,6 +558,11 @@ func (s *Server) updateService(w http.ResponseWriter, r *http.Request) {
 		// and skip the stack redeploy entirely.
 		composeChanged = rendered.Compose != existing.Compose ||
 			string(bundleJSON) != existing.Assets
+		if hostChanged {
+			// DNS status belongs to the previous hostname.
+			existing.DNSStatus = ""
+			existing.DNSCheckedAt = nil
+		}
 		existing.EndpointHost = nextHost
 		existing.Compose = rendered.Compose
 		existing.Assets = string(bundleJSON)
