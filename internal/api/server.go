@@ -375,6 +375,7 @@ func (s *Server) Router() http.Handler {
 				r.Post("/{id}/deploy", s.deployService)
 				r.Post("/{id}/stop", s.stopService)
 				r.Get("/{id}/terminal", s.serviceTerminal)
+				r.Get("/{id}/configuration", s.serviceConfiguration)
 				r.Get("/{id}/credentials", s.serviceCredentials)
 				r.Get("/{id}/compose", s.serviceCompose)
 				r.Get("/{id}/deploy-log", s.serviceDeployLog)
