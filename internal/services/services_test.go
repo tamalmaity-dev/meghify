@@ -284,6 +284,7 @@ func TestCatalogEveryKindRenders(t *testing.T) {
 		}
 		assertNoBareMagic(t, compose)
 		assertNoSingleDollar(t, compose)
+		assertNoEmptyEnvBlock(t, compose)
 
 		// A freshly created stack is fully configured by the panel: the
 		// configuration panel must not ask the operator for optional
@@ -302,6 +303,34 @@ func TestCatalogEveryKindRenders(t *testing.T) {
 	}
 	if IsManaged(KindCompose) || IsManaged("nope") {
 		t.Fatal("compose/unknown kinds must not read as managed")
+	}
+}
+
+// assertNoEmptyEnvBlock fails when a rendered compose has an `environment:`
+// header with no entries under it — Compose rejects that ("must be a
+// mapping"), which is how PocketBase broke when its only env entry was the
+// stripped SERVICE_URL routing directive.
+func assertNoEmptyEnvBlock(t *testing.T, compose string) {
+	t.Helper()
+	lines := strings.Split(compose, "\n")
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "environment:" {
+			continue
+		}
+		indent := len(line) - len(strings.TrimLeft(line, " \t"))
+		empty := true
+		for j := i + 1; j < len(lines); j++ {
+			trimmed := strings.TrimSpace(lines[j])
+			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+				continue
+			}
+			nextIndent := len(lines[j]) - len(strings.TrimLeft(lines[j], " \t"))
+			empty = nextIndent <= indent
+			break
+		}
+		if empty {
+			t.Errorf("empty environment block at compose line %d", i+1)
+		}
 	}
 }
 
@@ -332,5 +361,27 @@ func assertNoSingleDollar(t *testing.T, compose string) {
 		}
 		t.Errorf("line %d has an unescaped single $ (Compose would interpolate it): %s", line, compose[start:i+end])
 		return
+	}
+}
+
+func TestPruneEmptyEnvBlocks(t *testing.T) {
+	lines := []string{
+		"services:",
+		"  pocketbase:",
+		"    image: ghcr.io/coollabsio/pocketbase:0.42.2",
+		"    environment:",
+		"    volumes:",
+		"      - pocketbase-data:/app/pb_data",
+		"  app:",
+		"    environment:",
+		"      - FOO=bar",
+	}
+	out := pruneEmptyEnvBlocks(lines)
+	joined := strings.Join(out, "\n")
+	if strings.Contains(joined, "pocketbase:\n    image: ghcr.io/coollabsio/pocketbase:0.42.2\n    environment:") {
+		t.Fatalf("empty environment block survived pruning:\n%s", joined)
+	}
+	if !strings.Contains(joined, "- FOO=bar") {
+		t.Fatalf("non-empty environment block was pruned:\n%s", joined)
 	}
 }

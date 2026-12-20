@@ -10,6 +10,7 @@ services:
     image: ghcr.io/coollabsio/pocketbase:0.42.2
     environment:
       - SERVICE_URL_POCKETBASE_8080
+      - TZ=${TZ:-UTC}
     volumes:
       - pocketbase-data:/app/pb_data
       - pocketbase-hooks:/app/pb_hooks

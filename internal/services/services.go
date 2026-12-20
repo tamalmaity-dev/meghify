@@ -461,6 +461,7 @@ func Render(kind, serviceID, host string, values map[string]string) (*Rendered, 
 			prepared = appendExposedService(prepared, containerName)
 		}
 	}
+	prepared = pruneEmptyEnvBlocks(prepared)
 
 	out, assets, err := extractInlineAssets(prepared, kind, serviceID, magic)
 	if err != nil {
@@ -663,6 +664,35 @@ func interpolateAssetLine(line string, lookup map[string]string) string {
 		i++
 	}
 	return b.String()
+}
+
+// pruneEmptyEnvBlocks drops `environment:` block headers that have no
+// entries left (e.g. a service whose only env entry was the stripped
+// SERVICE_URL routing directive). Compose rejects an empty environment
+// value ("must be a mapping"), so the header must go with its last entry.
+func pruneEmptyEnvBlocks(lines []string) []string {
+	out := make([]string, 0, len(lines))
+	for i, line := range lines {
+		if strings.TrimSpace(line) == "environment:" {
+			indent := leadingSpaces(line)
+			empty := true
+			for j := i + 1; j < len(lines); j++ {
+				trimmed := strings.TrimSpace(lines[j])
+				if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+					continue
+				}
+				if leadingSpaces(lines[j]) > indent {
+					empty = false
+				}
+				break
+			}
+			if empty {
+				continue
+			}
+		}
+		out = append(out, line)
+	}
+	return out
 }
 
 func appendExposedService(lines []string, containerName string) []string {
