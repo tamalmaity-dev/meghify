@@ -40,7 +40,7 @@ export function ServiceGeneralTab({
       {service.status === "error" && service.lastOperationLog && (
         <div className="rounded-lg border border-danger/30 bg-danger/8 px-3.5 py-3 text-[12px] text-danger">
           <div className="font-medium">Last operation failed</div>
-          <p className="mt-1 break-words whitespace-pre-wrap">{service.lastOperationLog}</p>
+          <p className="mt-1 whitespace-pre-wrap">{service.lastOperationLog}</p>
         </div>
       )}
 
