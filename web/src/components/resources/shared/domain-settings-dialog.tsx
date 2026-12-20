@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
@@ -45,12 +45,18 @@ export function DomainSettingsDialog({
   const [labelDraft, setLabelDraft] = useState(serviceLabel);
   const [saving, setSaving] = useState(false);
   const [regenerating, setRegenerating] = useState(false);
+  const wasOpen = useRef(false);
 
+  // Seed the draft only when the dialog opens. `values` is an inline object
+  // rebuilt on every parent render, so syncing on every change would wipe a
+  // freshly regenerated hostname (or any in-progress edit) whenever the
+  // service query refetches in the background — e.g. the 2.5s deploy poll.
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpen.current) {
       setDraft(values);
       setLabelDraft(serviceLabel);
     }
+    wasOpen.current = open;
   }, [open, values, serviceLabel]);
 
   const labelValid =

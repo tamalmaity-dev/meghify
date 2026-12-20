@@ -85,13 +85,13 @@ export function ServiceDomainsTab({
                   <Td className="max-w-56 truncate font-mono text-[11.5px]">
                     {service.endpointHost ? (
                       <Link
-                        href={service.consoleUrl ?? `https://${service.endpointHost}`}
+                        href={service.publicUrl ?? `https://${service.endpointHost}`}
                         external
                         onClick={(event) => event.stopPropagation()}
                         className="inline-flex items-center gap-1.5 font-mono text-[11.5px]"
                       >
                         <Globe className="h-3 w-3 shrink-0" />
-                        {service.consoleUrl ?? `https://${service.endpointHost}`}
+                        {service.publicUrl ?? `https://${service.endpointHost}`}
                       </Link>
                     ) : (
                       <span className="text-faint">not set</span>
@@ -172,7 +172,7 @@ export function ServiceDomainsTab({
                 }
                 toast.success(
                   hostChanged
-                    ? "Domain saved — stack redeploying with the new hostname"
+                    ? "Hostname saved — service reconnecting on the new domain"
                     : "Domain settings saved — redeploy to apply",
                 );
                 await queryClient.invalidateQueries({ queryKey: ["service", service.id] });
@@ -244,8 +244,8 @@ export function ServiceDomainsTab({
         <div className="space-y-2.5 rounded-xl border border-line/60 bg-recessed/35 p-3.5">
           <EndpointRow
             label="Console URL"
-            value={service.consoleUrl ?? ""}
-            href={service.consoleUrl}
+            value={service.consoleUrl ?? service.publicUrl ?? ""}
+            href={service.consoleUrl ?? service.publicUrl}
           />
           <EndpointRow
             label="API endpoint"

@@ -57,6 +57,14 @@ func (p *Pipeline) DeployService(ctx context.Context, serviceID string) error {
 	// Stamp the definition that was just applied: saved edits made after
 	// this point hash differently and surface as pending a redeploy.
 	_ = p.store.Resources.PatchServiceDeployedHash(ctx, service.ID, db.ServiceComposeHash(service.Compose))
+	// Re-apply public routes once the stack is up. Saving a domain change
+	// pushes routes immediately, but the containers are recreated by this
+	// deploy; pushing again here guarantees the new hostname is connected
+	// to the freshly started stack instead of racing the recreate.
+	if err := p.ManagedServiceRoutes(ctx, service); err != nil {
+		_ = p.store.Resources.PatchServiceOperation(ctx, service.ID,
+			"Deployment succeeded. Routing warning: "+err.Error())
+	}
 	return nil
 }
 

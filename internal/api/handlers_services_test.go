@@ -52,6 +52,7 @@ func newManagedServiceTestServer(t *testing.T) (*Server, http.Handler, string) {
 		r.Put("/{id}", server.updateService)
 		r.Delete("/{id}", server.deleteService)
 		r.Post("/{id}/deploy", server.deployService)
+		r.Post("/{id}/regenerate-host", server.regenerateServiceHost)
 		r.Get("/{id}/credentials", server.serviceCredentials)
 	})
 	return server, router, "env-1"
@@ -74,6 +75,13 @@ func TestCreateManagedServiceGeneratesStackAndCredentials(t *testing.T) {
 			}
 			if payload.Kind != kind || payload.EndpointHost != "backend.example.com" {
 				t.Fatalf("unexpected payload: %+v", payload)
+			}
+			// Panel links show the clean bare hostname for every kind,
+			// including PocketBase whose admin UI lives at /_/ (the proxy
+			// root redirects there instead of exposing the subpath in URLs).
+			if payload.PublicURL != "https://backend.example.com" ||
+				payload.ConsoleURL != "https://backend.example.com" {
+				t.Fatalf("unexpected public/console urls: %+v", payload)
 			}
 			if payload.Status != db.StatusDeploying {
 				t.Fatalf("status = %q, want deploying", payload.Status)
@@ -120,6 +128,12 @@ func TestCreateManagedServiceGeneratesStackAndCredentials(t *testing.T) {
 			if creds.Endpoint != "https://backend.example.com" {
 				t.Fatalf("endpoint = %q", creds.Endpoint)
 			}
+			if creds.ConsoleURL != "" && creds.ConsoleURL != "https://backend.example.com" {
+				t.Fatalf("consoleUrl = %q, want bare host", creds.ConsoleURL)
+			}
+			if creds.DashboardURL != "" && creds.DashboardURL != "https://backend.example.com" {
+				t.Fatalf("dashboardUrl = %q, want bare host", creds.DashboardURL)
+			}
 			if kind == services.KindSupabase && (creds.Username == "" || creds.Password == "" || creds.AnonKey == "" || creds.ServiceRoleKey == "") {
 				t.Fatalf("incomplete supabase credentials: %+v", creds)
 			}
@@ -164,6 +178,81 @@ func TestManagedServiceHostUpdateKeepsSecretsAndRerenders(t *testing.T) {
 	}
 	if after.Status != db.StatusDeploying {
 		t.Errorf("status after host change = %q, want deploying", after.Status)
+	}
+}
+
+func TestPocketBaseRegeneratedHostSavesAndStaysBare(t *testing.T) {
+	server, router, envID := newManagedServiceTestServer(t)
+	ctx := context.Background()
+	if err := server.store.SetSetting(ctx, settingPublicIPv4, "203.0.113.10"); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/services",
+		strings.NewReader(`{"environmentId":"`+envID+`","kind":"pocketbase","name":"pocketbase","endpointHost":"pocketbase-old.203.0.113.10.sslip.io"}`)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d: %s", rec.Code, rec.Body.String())
+	}
+	var created servicePayload
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+
+	regenRec := httptest.NewRecorder()
+	router.ServeHTTP(regenRec, httptest.NewRequest(http.MethodPost, "/services/"+created.ID+"/regenerate-host", nil))
+	if regenRec.Code != http.StatusOK {
+		t.Fatalf("regenerate = %d: %s", regenRec.Code, regenRec.Body.String())
+	}
+	var regen struct {
+		EndpointHost string `json:"endpointHost"`
+	}
+	if err := json.Unmarshal(regenRec.Body.Bytes(), &regen); err != nil {
+		t.Fatal(err)
+	}
+	if regen.EndpointHost == "" || regen.EndpointHost == created.EndpointHost ||
+		!strings.HasSuffix(regen.EndpointHost, ".203.0.113.10.sslip.io") {
+		t.Fatalf("unexpected regenerated host %q (old %q)", regen.EndpointHost, created.EndpointHost)
+	}
+
+	saveRec := httptest.NewRecorder()
+	router.ServeHTTP(saveRec, httptest.NewRequest(http.MethodPut, "/services/"+created.ID,
+		strings.NewReader(`{"endpointHost":"`+regen.EndpointHost+`","searchIndexing":true,"wwwRedirect":"","tlsEnabled":true}`)))
+	if saveRec.Code != http.StatusOK {
+		t.Fatalf("save = %d: %s", saveRec.Code, saveRec.Body.String())
+	}
+	var saved servicePayload
+	if err := json.Unmarshal(saveRec.Body.Bytes(), &saved); err != nil {
+		t.Fatal(err)
+	}
+	wantBase := "https://" + regen.EndpointHost
+	if saved.EndpointHost != regen.EndpointHost || saved.PublicURL != wantBase || saved.ConsoleURL != wantBase {
+		t.Fatalf("saved service does not expose the new bare hostname: %+v", saved)
+	}
+	if strings.Contains(saved.ConsoleURL, "/_/") || strings.Contains(saved.PublicURL, "/_/") {
+		t.Fatalf("panel URLs must not expose PocketBase's /_/ dashboard subpath: %+v", saved)
+	}
+	if saved.Status != db.StatusDeploying {
+		t.Fatalf("status after host save = %q, want deploying", saved.Status)
+	}
+	stored, err := server.store.Resources.ServiceByID(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.EndpointHost != regen.EndpointHost {
+		t.Fatalf("stored endpointHost = %q, want %q", stored.EndpointHost, regen.EndpointHost)
+	}
+
+	credsRec := httptest.NewRecorder()
+	router.ServeHTTP(credsRec, httptest.NewRequest(http.MethodGet, "/services/"+created.ID+"/credentials", nil))
+	if credsRec.Code != http.StatusOK {
+		t.Fatalf("credentials = %d: %s", credsRec.Code, credsRec.Body.String())
+	}
+	var creds serviceCredentialsPayload
+	if err := json.Unmarshal(credsRec.Body.Bytes(), &creds); err != nil {
+		t.Fatal(err)
+	}
+	if creds.Endpoint != wantBase || creds.DashboardURL != wantBase {
+		t.Fatalf("credentials payload should use the new bare host: %+v", creds)
 	}
 }
 

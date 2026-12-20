@@ -128,9 +128,10 @@ type Definition struct {
 	Routes []RouteSpec
 	// DefaultRole names the container role (log/terminal default target).
 	DefaultRole string
-	// DashboardPath is appended to the public base URL for dashboard links
-	// when the admin UI does not live at "/" (PocketBase serves it at /_/;
-	// its root path answers API-style 404s). Empty means the root.
+	// DashboardPath is the subpath of the kind's admin UI when it does not
+	// live at "/" (PocketBase serves it at /_/; its root path is API-only).
+	// The route renderer redirects bare-root visits there; panel URLs still
+	// display the clean bare hostname.
 	DashboardPath string
 	// Generate creates the sealed secret set once at create time.
 	Generate func() (*Secrets, error)
@@ -220,8 +221,8 @@ func ExposedRoutes(kind, serviceID string) []Route {
 	return routes
 }
 
-// DashboardPath returns the kind's dashboard path suffix ("" for kinds
-// whose admin UI lives at the root).
+// DashboardPath returns the kind's dashboard subpath ("" for kinds whose
+// admin UI lives at the root). It drives the proxy root redirect only.
 func DashboardPath(kind string) string {
 	if def, ok := DefinitionFor(kind); ok {
 		return def.DashboardPath
