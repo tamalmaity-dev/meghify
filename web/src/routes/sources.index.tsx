@@ -8,6 +8,7 @@ import { displayHost } from "@/lib/utils";
 import { PageHeader } from "@/components/app-shell";
 import { GitHubAppDialog } from "@/components/github-app-dialog";
 import { Card, CardContent } from "@/components/ui/card";
+import { Link as UiLink } from "@/components/ui/link";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { GitHubApp, GitHubInstallation } from "@/lib/types";
@@ -204,7 +205,7 @@ export function SourcesPage() {
 
                       <div className="mt-3 flex items-center justify-end gap-2 border-t border-line/50 pt-2.5">
                         {app.configured && app.slug && !connected && (
-                          <a
+                          <UiLink
                             href={`${webBase(app)}/apps/${app.slug}/installations/new?state=${app.id}`}
                             target="_blank"
                             rel="noreferrer"
@@ -212,7 +213,7 @@ export function SourcesPage() {
                             <Button variant="neutral" size="sm">
                               Install
                             </Button>
-                          </a>
+                          </UiLink>
                         )}
                         <Link to="/sources/$appId" params={{ appId: app.id }}>
                           <Button variant="neutral" size="sm">

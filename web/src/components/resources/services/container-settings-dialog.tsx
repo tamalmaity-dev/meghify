@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Globe, ScrollText, TerminalSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Link } from "@/components/ui/link";
 import { Dropdown } from "@/components/ui/dropdown";
 import { Input, Label } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
@@ -159,14 +160,14 @@ export function ContainerSettingsDialog({
             {exposed && endpointHost ? (
               <>
                 Public at{" "}
-                <a
+                <Link
                   className="font-mono font-medium text-brand hover:underline"
                   href={`https://${endpointHost}`}
                   target="_blank"
                   rel="noreferrer"
                 >
                   {endpointHost}
-                </a>{" "}
+                </Link>{" "}
                 through the service route.
               </>
             ) : exposed ? (

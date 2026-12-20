@@ -37,6 +37,7 @@ import { ConfigurePanel } from "@/components/resources/s3/configure-panel";
 import { BucketsPanel } from "@/components/resources/s3/buckets-panel";
 import { ENGINE_LABELS, copyText, errorText } from "@/components/resources/s3/helpers";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Link as UiLink } from "@/components/ui/link";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/input";
 import { DestructiveDeleteDialog, Modal, resourceCleanupOptions } from "@/components/ui/modal";
@@ -383,7 +384,7 @@ export function S3StorageDetailPage() {
                         <span className="w-52 shrink-0 text-[12px] text-muted">{row.label}</span>
                         <span className="min-w-0 flex-1">
                           {row.href ? (
-                            <a
+                            <UiLink
                               href={row.href}
                               target="_blank"
                               rel="noreferrer"
@@ -391,7 +392,7 @@ export function S3StorageDetailPage() {
                               title={row.value}
                             >
                               {row.value}
-                            </a>
+                            </UiLink>
                           ) : (
                             <span className="block truncate font-mono text-[12px] text-ink" title={row.value}>
                               {row.value || "â€”"}

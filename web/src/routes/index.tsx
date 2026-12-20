@@ -19,6 +19,7 @@ import { PageHeader } from "@/components/app-shell";
 import { SystemMetrics } from "@/components/resources/nodes/system-metrics";
 import { DockerDiskUsage } from "@/components/resources/docker/disk-card";
 import { Button } from "@/components/ui/button";
+import { Link as UiLink } from "@/components/ui/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { StatusBadge, EmptyState, LiveIndicator } from "@/components/ui/badge";
 import { SectionHeading } from "@/components/ui/section";
@@ -292,14 +293,14 @@ function UpdateAvailableBanner() {
         </p>
       </div>
       {status.releaseUrl && (
-        <a
+        <UiLink
           href={status.releaseUrl}
           target="_blank"
           rel="noreferrer"
           className="inline-flex items-center gap-1 text-[12px] font-medium text-brand hover:underline"
         >
           Release notes <ExternalLink className="h-3 w-3" />
-        </a>
+        </UiLink>
       )}
       <Link to="/settings/update">
         <Button variant="primary" size="sm">

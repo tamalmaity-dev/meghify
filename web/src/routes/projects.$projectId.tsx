@@ -33,6 +33,7 @@ import { GitHubAppDialog } from "@/components/github-app-dialog";
 import { DatabaseStartupLogsModal } from "@/components/resources/databases/startup-logs";
 import { ProjectResources } from "@/components/resources/projects/resource-list";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Link as UiLink } from "@/components/ui/link";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { CreateServiceModal, type ServiceFormDraft } from "@/components/resources/services";
@@ -987,12 +988,12 @@ export function ProjectDetailPage() {
                               </Button>
                             </Link>
                           ) : installUrl !== "" && attached.length === 0 ? (
-                            <a href={installUrl} target="_blank" rel="noreferrer">
+                            <UiLink href={installUrl} target="_blank" rel="noreferrer">
                               <Button variant="neutral" size="sm">
                                 <ExternalLink className="h-3.5 w-3.5" />
                                 Install on GitHub
                               </Button>
-                            </a>
+                            </UiLink>
                           ) : null}
                         </div>
                       </div>

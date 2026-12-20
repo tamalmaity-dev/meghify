@@ -4,6 +4,7 @@ import { Eye, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { Link } from "@/components/ui/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Table, Td, Th, Tr } from "@/components/ui/table";
@@ -168,14 +169,14 @@ export function ConfigurePanel({
                 <p className="mt-1 text-[11px] text-faint">
                   Admin UI:{" "}
                   {storage.adminEndpoint ? (
-                    <a
+                    <Link
                       href={storage.adminEndpoint}
                       target="_blank"
                       rel="noreferrer"
                       className="font-mono text-brand underline decoration-brand/35 underline-offset-2 hover:text-brand/80"
                     >
                       {storage.adminEndpoint}
-                    </a>
+                    </Link>
                   ) : (
                     <span className="font-mono text-muted">
                       {storage.adminLoopbackPort

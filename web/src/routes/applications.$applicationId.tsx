@@ -62,6 +62,7 @@ import { ContainerMetrics } from "@/components/resources/shared/container-metric
 import { ResourceLimitsEditor, type ResourceLimitValues } from "@/components/resources/shared/resource-limits";
 import { ContainerFiles } from "@/components/resources/shared/container-files";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Link } from "@/components/ui/link";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select, Textarea } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
@@ -620,14 +621,14 @@ function GitHubCard({ app, applicationId }: { app: Application; applicationId: s
           <div className="flex items-center justify-between gap-3">
             <span className="text-muted">Repository</span>
             {webUrl ? (
-              <a
+              <Link
                 href={webUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="truncate font-mono text-[11.5px] text-brand hover:underline"
               >
                 {app.repositoryFullName || webUrl}
-              </a>
+              </Link>
             ) : (
               <span className="truncate font-mono text-[11.5px] text-ink">
                 {app.repositoryFullName || "-"}
@@ -698,14 +699,14 @@ function AccessCard({
           {publicHost ? (
             <div className="mt-1.5 flex items-center justify-between gap-3 rounded-lg border border-line/60 bg-recessed px-3 py-2.5">
               <div className="min-w-0">
-                <a
+                <Link
                   href={`${scheme}://${publicHost}`}
                   target="_blank"
                   rel="noreferrer"
                   className="block truncate font-mono text-[12px] text-brand hover:underline"
                 >
                   {publicHost}
-                </a>
+                </Link>
                 <div className="text-[10.5px] text-muted">
                   {domains.length > 1
                     ? `${domains.length} domains attached`
@@ -1310,7 +1311,7 @@ function DomainsCard({
                   <Td>
                     <span className="flex min-w-0 items-center gap-2">
                       <Globe className="h-3.5 w-3.5 shrink-0 text-faint" />
-                      <a
+                      <Link
                         href={`${domain.tlsEnabled ? "https" : "http"}://${domain.host}${domain.path ?? ""}`}
                         target="_blank"
                         rel="noreferrer"
@@ -1318,7 +1319,7 @@ function DomainsCard({
                       >
                         {domain.tlsEnabled ? "https" : "http"}://{domain.host}
                         {domain.path ?? ""}
-                      </a>
+                      </Link>
                     </span>
                   </Td>
                   <Td>
@@ -2317,14 +2318,14 @@ function DomainLinks({
 
   if (links.length === 1) {
     return (
-      <a
+      <Link
         href={external(primary)}
         target="_blank"
         rel="noreferrer"
         className="text-[12px] text-brand hover:underline"
       >
         {label}
-      </a>
+      </Link>
     );
   }
 
@@ -2343,7 +2344,7 @@ function DomainLinks({
       {open && (
         <div className="absolute left-0 z-40 mt-1.5 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-line/80 bg-base py-1 shadow-[var(--shadow-dropdown)]">
           {ordered.map((link) => (
-            <a
+            <Link
               key={`${link.host}${link.path}`}
               href={external(link)}
               target="_blank"
@@ -2352,7 +2353,7 @@ function DomainLinks({
             >
               <Globe className="h-3.5 w-3.5 shrink-0 text-faint" />
               <span className="truncate">{external(link)}</span>
-            </a>
+            </Link>
           ))}
           {onManage && (
             <>

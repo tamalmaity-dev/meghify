@@ -1,5 +1,6 @@
 import { Copy, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Link } from "@/components/ui/link";
 import { cn } from "@/lib/utils";
 import { copyText } from "./helpers";
 
@@ -19,7 +20,7 @@ export function EndpointRow({
       <span className="w-48 shrink-0 text-[12px] text-muted">{label}</span>
       <span className="min-w-0 flex-1">
         {href ? (
-          <a
+          <Link
             href={href}
             target="_blank"
             rel="noreferrer"
@@ -28,7 +29,7 @@ export function EndpointRow({
           >
             <span className="truncate">{value}</span>
             <ExternalLink className="h-3 w-3 shrink-0" />
-          </a>
+          </Link>
         ) : (
           <span className="block truncate font-mono text-[12px] text-ink" title={value}>
             {value || "-"}

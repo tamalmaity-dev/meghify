@@ -130,7 +130,10 @@ export function Dropdown<T extends string = string>({
           role="listbox"
           aria-label={ariaLabel}
           className={cn(
-            "absolute z-40 mt-1.5 w-full min-w-52 overflow-hidden rounded-xl border border-line/80",
+            // Width follows content (at least the trigger's), capped to the
+            // viewport — a fixed min-width made small triggers (line-count
+            // pickers, icon-adjacent selects) overflow their containers.
+            "absolute z-40 mt-1.5 w-auto min-w-full max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-line/80",
             "bg-base shadow-[var(--shadow-dropdown)]",
             align === "right" ? "right-0" : "left-0",
           )}

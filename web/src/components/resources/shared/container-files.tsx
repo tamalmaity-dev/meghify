@@ -18,6 +18,7 @@ import {
 import { toast } from "sonner";
 import { API_BASE, api, formatBytes } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { Link } from "@/components/ui/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
@@ -446,7 +447,7 @@ export function ContainerFiles({
                                   Open
                                 </button>
                                 {!entry.dir && !readOnly && (
-                                  <a
+                                  <Link
                                     href={`${API_BASE}${basePath}/files/download?path=${encodeURIComponent(target)}`}
                                     download={entry.name}
                                     onClick={() => setRowMenu(null)}
@@ -454,7 +455,7 @@ export function ContainerFiles({
                                   >
                                     <Download className="h-3.5 w-3.5 text-muted" />
                                     Download
-                                  </a>
+                                  </Link>
                                 )}
                                 {!readOnly && (
                                   <button

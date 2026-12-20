@@ -3,6 +3,7 @@ import { ExternalLink, Save } from "lucide-react";
 import { toast } from "sonner";
 import { formatBytes } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { Link } from "@/components/ui/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -117,7 +118,7 @@ export function ResourceLimitsEditor({
     <Card>
       <CardHeader>
         <CardTitle>Resource limits</CardTitle>
-        <a
+        <Link
           href="https://docs.docker.com/engine/containers/resource_constraints/#cpu"
           target="_blank"
           rel="noreferrer"
@@ -125,7 +126,7 @@ export function ResourceLimitsEditor({
         >
           Docker CPU constraints
           <ExternalLink className="h-3 w-3" />
-        </a>
+        </Link>
       </CardHeader>
       <CardContent className="space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">

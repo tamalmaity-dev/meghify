@@ -19,6 +19,7 @@ import { api } from "@/lib/api";
 import { copyToClipboard, displayHost } from "@/lib/utils";
 import { PageHeader } from "@/components/app-shell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Link as UiLink } from "@/components/ui/link";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Textarea } from "@/components/ui/input";
 import { ConfirmDialog, Modal } from "@/components/ui/modal";
@@ -314,7 +315,7 @@ export function SourceDetailPage() {
             <CardHeader>
               <CardTitle>General</CardTitle>
               {source.slug && (
-                <a
+                <UiLink
                   href={`${base}/apps/${source.slug}`}
                   target="_blank"
                   rel="noreferrer"
@@ -322,7 +323,7 @@ export function SourceDetailPage() {
                 >
                   App settings on GitHub
                   <ExternalLink className="h-3 w-3" />
-                </a>
+                </UiLink>
               )}
             </CardHeader>
             <CardContent>
@@ -526,12 +527,12 @@ export function SourceDetailPage() {
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-2 border-t border-line/50 pt-3">
-                <a href={installUrl} target="_blank" rel="noreferrer">
+                <UiLink href={installUrl} target="_blank" rel="noreferrer">
                   <Button variant="primary" size="sm">
                     <ExternalLink className="h-3.5 w-3.5" />
                     {attached.length === 0 ? "Install on GitHub" : "Manage on GitHub"}
                   </Button>
-                </a>
+                </UiLink>
                 <span className="text-[10.5px] text-faint">
                   Grant access to more repositories any time on GitHub; press Refresh afterwards.
                 </span>

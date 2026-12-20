@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner";
 import { api, ApiError, formatDate } from "@/lib/api";
 import { Badge, LiveIndicator } from "@/components/ui/badge";
+import { Link } from "@/components/ui/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/modal";
@@ -75,7 +76,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     const link = /^\[([^\]]+)\]\(([^)\s]+)\)$/.exec(part);
     if (link) {
       return (
-        <a
+        <Link
           key={key}
           href={link[2]}
           target="_blank"
@@ -83,7 +84,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
           className="font-medium text-brand hover:underline"
         >
           {link[1]}
-        </a>
+        </Link>
       );
     }
     return <span key={key}>{part}</span>;
@@ -189,14 +190,14 @@ export function WhatsNewCard() {
           <p className="text-[12px] text-muted">
             Couldn't load the release notes right now.{" "}
             {data?.url && (
-              <a
+              <Link
                 href={data.url}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 font-medium text-brand hover:underline"
               >
                 Read them on GitHub <ExternalLink className="h-3 w-3" />
-              </a>
+              </Link>
             )}
           </p>
         ) : body ? (
@@ -205,14 +206,14 @@ export function WhatsNewCard() {
           <p className="text-[12px] text-muted">
             No notes were published for this release.{" "}
             {data?.url && (
-              <a
+              <Link
                 href={data.url}
                 target="_blank"
                 rel="noreferrer"
                 className="inline-flex items-center gap-1 font-medium text-brand hover:underline"
               >
                 Read the release on GitHub <ExternalLink className="h-3 w-3" />
-              </a>
+              </Link>
             )}
           </p>
         )}
@@ -428,14 +429,14 @@ export function UpdateCard({
                   </span>
                 </p>
                 {status.releaseUrl && (
-                  <a
+                  <Link
                     href={status.releaseUrl}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex items-center gap-1 font-medium text-brand hover:underline"
                   >
                     Release notes <ExternalLink className="h-3 w-3" />
-                  </a>
+                  </Link>
                 )}
               </div>
 

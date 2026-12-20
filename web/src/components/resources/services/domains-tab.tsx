@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { api } from "@/lib/api";
 import { servicesApi } from "./api";
 import { Button } from "@/components/ui/button";
+import { Link } from "@/components/ui/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 import { LiveIndicator } from "@/components/ui/badge";
@@ -83,7 +84,7 @@ export function ServiceDomainsTab({
                   </Td>
                   <Td className="max-w-56 truncate font-mono text-[11.5px]">
                     {service.endpointHost ? (
-                      <a
+                      <Link
                         href={`https://${service.endpointHost}`}
                         target="_blank"
                         rel="noreferrer"
@@ -92,7 +93,7 @@ export function ServiceDomainsTab({
                       >
                         <Globe className="h-3 w-3 shrink-0" />
                         https://{service.endpointHost}
-                      </a>
+                      </Link>
                     ) : (
                       <span className="text-faint">not set</span>
                     )}

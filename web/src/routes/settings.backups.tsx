@@ -18,6 +18,7 @@ import {
 import { toast } from "sonner";
 import { api, formatBytes } from "@/lib/api";
 import { Badge, EmptyState, LiveIndicator } from "@/components/ui/badge";
+import { Link } from "@/components/ui/link";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
@@ -479,7 +480,7 @@ export function BackupsPage() {
                   </Td>
                   <Td align="right">
                     <span className="inline-flex items-center gap-1">
-                      <a
+                      <Link
                         href={`/api/panel-backups/${encodeURIComponent(backup.name)}`}
                         download
                         title="Download backup"
@@ -487,7 +488,7 @@ export function BackupsPage() {
                         className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-line/70 bg-base text-muted transition-colors hover:border-brand/40 hover:text-ink"
                       >
                         <Download className="h-3.5 w-3.5" />
-                      </a>
+                      </Link>
                       <Button
                         variant="ghost"
                         size="icon"
